@@ -1,0 +1,93 @@
+package main
+
+import (
+	"context"
+	"log"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/cyi-cc/fun"
+
+	"github.com/cyi-cc/vivid2api/backend/internal/config"
+	"github.com/cyi-cc/vivid2api/backend/internal/handler"
+	"github.com/cyi-cc/vivid2api/backend/internal/platform"
+	"github.com/cyi-cc/vivid2api/backend/internal/service"
+)
+
+// mustWired 装配失败即退出:基础设施缺一不可,粘性错误由 fun 容器返回。
+func mustWired[T any](v *T, err error) *T {
+	if err != nil {
+		log.Fatalf("boot: wired %T failed: %v", v, err)
+	}
+	return v
+}
+
+func mustBindRoute(f *fun.Fun, method, path string, h fun.RouteHandler) {
+	if err := f.BindRoute(method, path, h); err != nil {
+		log.Fatalf("boot: bind route %s %s failed: %v", method, path, err)
+	}
+}
+
+func main() {
+	cfg := mustWired(fun.Wired[config.Config]())
+	f := fun.GetFun()
+
+	for _, binding := range []error{
+		f.BindGuard(&service.AuthGuard{}),
+		f.BindService(&service.AuthSvc{}),
+		f.BindService(&service.DashboardSvc{}),
+		f.BindService(&service.AccountSvc{}),
+		f.BindService(&service.ChannelSvc{}),
+		f.BindService(&service.TokenSvc{}),
+		f.BindService(&service.ModelSvc{}),
+		f.BindService(&service.LogSvc{}),
+		f.BindService(&service.UserSvc{}),
+		f.BindService(&service.SystemSvc{}),
+	} {
+		if binding != nil {
+			log.Fatal(binding)
+		}
+	}
+
+	mustBindRoute(f, "GET", "/livez", handler.Livez)
+	mustBindRoute(f, "GET", "/healthz", handler.Livez)
+	mustBindRoute(f, "GET", "/readyz", handler.Readyz(mustWired(fun.Wired[platform.RustFS]())))
+
+	// /v1 上游协议面：号池对 vividai 渠道暴露的接入点（uploads/models/balance/generate）。
+	db := mustWired(fun.Wired[platform.DB]())
+	if err := handler.RegisterV1Routes(f, &handler.V1{
+		Q:      db.Q,
+		RustFS: mustWired(fun.Wired[platform.RustFS]()),
+		Up:     mustWired(fun.Wired[service.UpstreamClient]()),
+		Cfg:    mustWired(fun.Wired[config.Config]()),
+	}); err != nil {
+		log.Fatalf("boot: bind v1 routes failed: %v", err)
+	}
+
+	// 本地 blobs 兜底存储清理：产物/参考图签名链接 30 分钟有效
+	// （对齐 vivid presignTTL），实体多留 15 分钟宽限后回收。
+	go func() {
+		ticker := time.NewTicker(15 * time.Minute)
+		defer ticker.Stop()
+		for range ticker.C {
+			cutoff := time.Now().Add(-45 * time.Minute).UTC().Format("2006-01-02 15:04:05")
+			_ = db.Q.DeleteBlobsBefore(context.Background(), cutoff)
+		}
+	}()
+
+	addr := ":" + cfg.Port
+	log.Printf("server starting on %s", addr)
+	go f.StartOn(addr)
+
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
+	<-ch
+	log.Println("shutting down")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := f.Shutdown(ctx); err != nil {
+		log.Printf("shutdown: %v", err)
+	}
+}

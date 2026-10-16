@@ -1,0 +1,20 @@
+-- name: InsertRequestLog :one
+INSERT INTO request_logs
+    (token_id, channel_id, account_id, upstream_url, model, prompt_tokens, completion_tokens, cost, duration_ms, status, client_ip, error)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id;
+
+-- name: ListRequestLogs :many
+SELECT * FROM request_logs
+ORDER BY id DESC
+LIMIT ? OFFSET ?;
+
+-- name: CountRequestLogs :one
+SELECT COUNT(*) FROM request_logs;
+
+-- name: RequestLogStats :one
+SELECT count(*) AS calls,
+       COALESCE(sum(cost), 0) AS cost,
+       COALESCE(sum(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0) AS failed
+FROM request_logs
+WHERE created_at >= ?;

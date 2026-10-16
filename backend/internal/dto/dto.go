@@ -1,0 +1,42 @@
+package dto
+
+// RPC 视图约定：fun 不支持 float64——金额一律"分"(int64)，
+// 比率一律"基点"(1/100%，int64)。DB 里是 REAL，服务层负责换算。
+
+// TokenView 令牌管理列表项
+type TokenView struct {
+	ID              int64  `json:"id"`
+	Name            string `json:"name"`
+	KeyPrefix       string `json:"keyPrefix"`
+	QuotaTotalCents int64  `json:"quotaTotalCents"`
+	QuotaUsedCents  int64  `json:"quotaUsedCents"`
+	ExpireAt        string `json:"expireAt"`
+	Enabled         bool   `json:"enabled"`
+	CreatedAt       int64  `json:"createdAt"` // Unix 秒
+}
+
+// LogView 调用日志列表项
+type LogView struct {
+	ID          int64  `json:"id"`
+	CreatedAt   string `json:"createdAt"`
+	TokenName   string `json:"tokenName"`
+	AccountName string `json:"accountName"`
+	UpstreamURL string `json:"upstreamUrl"`
+	Model       string `json:"model"`
+	DurationMs  int64  `json:"durationMs"`
+	Status      string `json:"status"`
+	ClientIP    string `json:"clientIp"`
+	Error       string `json:"error"`
+}
+
+// DashboardStatsView 仪表盘顶部统计卡
+type DashboardStatsView struct {
+	TodayCalls     int64 `json:"todayCalls"`
+	TodayFailed    int64 `json:"todayFailed"`
+	FailureRateBp  int64 `json:"failureRateBp"`
+	ActiveAccounts int64 `json:"activeAccounts"`
+	TotalAccounts  int64 `json:"totalAccounts"`
+	QuotaRemaining int64 `json:"quotaRemaining"`
+	ModelCount     int64 `json:"modelCount"`
+	EnabledModels  int64 `json:"enabledModels"`
+}
