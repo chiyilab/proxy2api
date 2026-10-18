@@ -165,10 +165,6 @@ func (s *ModelSvc) testRun(ctx context.Context, cred, kind, model, prompt, quali
 }
 
 func (s *ModelSvc) putTestBlob(ctx context.Context, key, mime string, data []byte) error {
-	if s.RustFS != nil && s.RustFS.Available() {
-		_, err := s.RustFS.UploadObject(s.RustFS.PrivateBucket, key, data, mime)
-		return err
-	}
 	return s.DB.Q.PutBlob(ctx, store.PutBlobParams{Key: key, Mime: mime, Data: data})
 }
 

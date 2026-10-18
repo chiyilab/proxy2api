@@ -379,9 +379,8 @@ func (s *ChannelSvc) ImportModels(d dto.ImportChannelModelsDto) error {
 
 type ModelSvc struct {
 	fun.Ctx
-	DB     *platform.DB
-	RustFS *platform.RustFS
-	Cfg    *config.Config `fun:"auto"`
+	DB  *platform.DB
+	Cfg *config.Config `fun:"auto"`
 }
 
 // List 模型行：spec 解码 + 本端成功调用数（号池内模型，不绑渠道）。
@@ -542,9 +541,8 @@ func (s *TokenSvc) Regenerate() (dto.TokenCreatedView, error) {
 
 type SystemSvc struct {
 	fun.Ctx
-	DB     *platform.DB
-	RustFS *platform.RustFS
-	Cfg    *config.Config `fun:"auto"`
+	DB  *platform.DB
+	Cfg *config.Config `fun:"auto"`
 }
 
 func (s *SystemSvc) Info() (dto.SystemInfoView, error) {
@@ -557,12 +555,8 @@ func (s *SystemSvc) Info() (dto.SystemInfoView, error) {
 	if err != nil {
 		return dto.SystemInfoView{}, err
 	}
-	storage := "sqlite"
-	if s.RustFS != nil && s.RustFS.Available() {
-		storage = "rustfs"
-	}
 	return dto.SystemInfoView{
-		Storage: storage, Models: int64(len(models)), Accounts: int64(len(accounts)),
+		Storage: "sqlite", Models: int64(len(models)), Accounts: int64(len(accounts)),
 		Version: "v0.1.0", StartedAt: startedAt.Format("2006-01-02 15:04:05"),
 	}, nil
 }

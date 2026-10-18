@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -24,7 +23,6 @@ import (
 
 	"github.com/cyi-cc/vivid2api/backend/internal/config"
 	"github.com/cyi-cc/vivid2api/backend/internal/dto"
-	"github.com/cyi-cc/vivid2api/backend/internal/platform"
 	"github.com/cyi-cc/vivid2api/backend/internal/provider"
 	"github.com/cyi-cc/vivid2api/backend/internal/provider/chatgpt"
 	"github.com/cyi-cc/vivid2api/backend/internal/service"
@@ -33,7 +31,7 @@ import (
 
 // /v1 协议面（号池对 vividai 渠道暴露的标准上游契约）：
 //
-//	POST /v1/uploads   参考素材预签名（RustFS 私有桶 PUT 直传）
+//	POST /v1/uploads   参考素材预签名（本端 PUT 短链，存 blobs）
 //	GET  /v1/models    可售模型：映射 public_name + 上游规格
 //	GET  /v1/balance   池余额：全部启用渠道上游余额之和
 //	POST /v1/generate  生成：选号 → refs 重传 → NDJSON 流转发
@@ -53,7 +51,6 @@ const (
 
 type V1 struct {
 	Q      *store.Queries
-	RustFS *platform.RustFS
 	Up     *service.UpstreamClient
 	Cfg    *config.Config
 
@@ -186,8 +183,7 @@ func v1Uploads(v1 *V1) func(*fun.RouteCtx) error {
 		}
 		uuid := randHex(16)
 		key := fmt.Sprintf("%d/refs/%s.%s", token.ID, uuid, ext)
-		// 不走 RustFS 预签名直传（RustFS 不对外暴露）：签发本端
-		// PUT /v1/upload/{key} 的 HMAC 短链，由服务端转发进私有桶。
+		// 签发本端 PUT /v1/upload/{key} 的 HMAC 短链，服务端收存进 blobs 表。
 		url := v1.signedURL(c, "PUT", "/v1/upload/"+key, presignTTL)
 		v1JSON(c, http.StatusOK, dto.PresignView{
 			Uuid:      uuid,
@@ -250,26 +246,13 @@ func v1FileGet(v1 *V1) func(*fun.RouteCtx) error {
 	}
 }
 
-// ---- 本地对象存取：RustFS 可用走私有桶，否则落 blobs 表 ----
+// ---- 本地对象存取：产物/参考图全部落 blobs 表，经 /v1/file 签名链出 ----
 
 func (v1 *V1) putBlob(key, mime string, data []byte) error {
-	if v1.RustFS != nil && v1.RustFS.Available() {
-		_, err := v1.RustFS.UploadObject(v1.RustFS.PrivateBucket, key, data, mime)
-		return err
-	}
 	return v1.Q.PutBlob(context.Background(), store.PutBlobParams{Key: key, Mime: mime, Data: data})
 }
 
 func (v1 *V1) getBlob(key string) ([]byte, string, error) {
-	if v1.RustFS != nil && v1.RustFS.Available() {
-		obj, err := v1.RustFS.GetObject(v1.RustFS.PrivateBucket, key, "")
-		if err != nil {
-			return nil, "", err
-		}
-		defer obj.Body.Close() //nolint:errcheck
-		data, err := io.ReadAll(obj.Body)
-		return data, obj.ContentType, err
-	}
 	row, err := v1.Q.GetBlob(context.Background(), key)
 	if err != nil {
 		return nil, "", err
@@ -277,7 +260,7 @@ func (v1 *V1) getBlob(key string) ([]byte, string, error) {
 	return row.Data, row.Mime, nil
 }
 
-// ---- HMAC 短链：方法+路径+过期签名，RustFS 不出网 ----
+// ---- HMAC 短链：方法+路径+过期签名 ----
 
 func (v1 *V1) signedURL(c *fun.RouteCtx, method, path string, ttl time.Duration) string {
 	exp := time.Now().Add(ttl).Unix()
@@ -685,7 +668,7 @@ func (v1 *V1) runAccount(ctx context.Context, c *fun.RouteCtx, account *store.Pr
 	}
 }
 
-// storeResult 产物写存储（RustFS 或本地 blobs 表）→ 本端 /v1/file/{key}
+// storeResult 产物写 blobs 表 → 本端 /v1/file/{key} 签名链
 // HMAC 短链（vivid 侧直接 fetch，不暴露底层存储地址）。
 func (v1 *V1) storeResult(ctx context.Context, c *fun.RouteCtx, content, ext, mime string) (string, error) {
 	key := fmt.Sprintf("results/%s.%s", randHex(16), ext)

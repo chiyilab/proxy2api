@@ -53,7 +53,7 @@ func main() {
 
 	mustBindRoute(f, "GET", "/livez", handler.Livez)
 	mustBindRoute(f, "GET", "/healthz", handler.Livez)
-	mustBindRoute(f, "GET", "/readyz", handler.Readyz(mustWired(fun.Wired[platform.RustFS]())))
+	mustBindRoute(f, "GET", "/readyz", handler.Readyz())
 
 	// /v1 上游协议面：号池对 vividai 渠道暴露的接入点（uploads/models/balance/generate）。
 	db := mustWired(fun.Wired[platform.DB]())
@@ -62,7 +62,6 @@ func main() {
 	cfg.DataSecret = service.ResolveDataSecret(db.Q, cfg)
 	if err := handler.RegisterV1Routes(f, &handler.V1{
 		Q:      db.Q,
-		RustFS: mustWired(fun.Wired[platform.RustFS]()),
 		Up:     mustWired(fun.Wired[service.UpstreamClient]()),
 		Cfg:    mustWired(fun.Wired[config.Config]()),
 	}); err != nil {

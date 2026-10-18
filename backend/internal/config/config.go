@@ -20,19 +20,9 @@ type Config struct {
 	// 固定的 JWT_SECRET > settings.data_secret 持久化随机密钥）。
 	DataSecret string
 
-	// 上游出口代理：chatgpt 直连常被墙/风控，账号级统一出口。
-	// 支持 http(s)://user:pass@host:port / socks5://host:port；空 = 直连。
+	// 上游代理唯一来源为 settings.upstream_proxy（管理台设置页），不走环境变量。
 
-
-	// S3 兼容对象存储（自建 RustFS / RainS3 / 腾讯 COS 均可）。
-	// S3_ENDPOINT 为空 = 未配置存储，所有存储操作报"不可用"，进程照常启动。
-	S3Endpoint      string
-	S3Region        string
-	S3AccessKey     string
-	S3SecretKey     string
-	S3PublicBucket  string // 公开桶：匿名可读直链（logo 等）
-	S3PrivateBucket string // 私有桶：一切访问走预签名
-	LogRetentionDays int   // request_logs 保留天数；≤0 不清理
+	LogRetentionDays int // request_logs 保留天数；≤0 不清理
 }
 
 func (c *Config) New() {
@@ -45,21 +35,6 @@ func (c *Config) New() {
 		c.SQLitePath = "vivid2api.db"
 	}
 
-	c.S3Endpoint = strings.TrimRight(strings.TrimSpace(os.Getenv("S3_ENDPOINT")), "/")
-	c.S3Region = strings.TrimSpace(os.Getenv("S3_REGION"))
-	if c.S3Region == "" {
-		c.S3Region = "auto"
-	}
-	c.S3AccessKey = strings.TrimSpace(os.Getenv("S3_ACCESS_KEY"))
-	c.S3SecretKey = strings.TrimSpace(os.Getenv("S3_SECRET_KEY"))
-	c.S3PublicBucket = strings.TrimSpace(os.Getenv("S3_PUBLIC_BUCKET"))
-	if c.S3PublicBucket == "" {
-		c.S3PublicBucket = "vivid2api-public"
-	}
-	c.S3PrivateBucket = strings.TrimSpace(os.Getenv("S3_PRIVATE_BUCKET"))
-	if c.S3PrivateBucket == "" {
-		c.S3PrivateBucket = "vivid2api-private"
-	}
 	c.JWTSecret = strings.TrimSpace(os.Getenv("JWT_SECRET"))
 	if c.JWTSecret == "" {
 		b := make([]byte, 32)
