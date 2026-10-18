@@ -20,6 +20,15 @@ func (q *Queries) CountRequestLogs(ctx context.Context) (int64, error) {
 	return count, err
 }
 
+const deleteLogsBefore = `-- name: DeleteLogsBefore :exec
+DELETE FROM request_logs WHERE created_at < ?
+`
+
+func (q *Queries) DeleteLogsBefore(ctx context.Context, createdAt string) error {
+	_, err := q.db.ExecContext(ctx, deleteLogsBefore, createdAt)
+	return err
+}
+
 const insertRequestLog = `-- name: InsertRequestLog :one
 INSERT INTO request_logs
     (token_id, channel_id, account_id, upstream_url, model, prompt, params, prompt_tokens, completion_tokens, cost, duration_ms, status, client_ip, error)

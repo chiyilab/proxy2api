@@ -18,6 +18,9 @@ LIMIT ? OFFSET ?;
 -- name: CountRequestLogs :one
 SELECT COUNT(*) FROM request_logs;
 
+-- name: DeleteLogsBefore :exec
+DELETE FROM request_logs WHERE created_at < ?;
+
 -- name: RequestLogStats :one
 SELECT count(*) AS calls,
        COALESCE(sum(cost), 0) AS cost,

@@ -71,12 +71,17 @@ func main() {
 
 	// 本地 blobs 兜底存储清理：产物/参考图签名链接 30 分钟有效
 	// （对齐 vivid presignTTL），实体多留 15 分钟宽限后回收。
+	// 顺带清理过期请求日志：LOG_RETENTION_DAYS 控制保留天数（默认 3 天，≤0 不清）。
 	go func() {
 		ticker := time.NewTicker(15 * time.Minute)
 		defer ticker.Stop()
 		for range ticker.C {
 			cutoff := time.Now().Add(-45 * time.Minute).UTC().Format("2006-01-02 15:04:05")
 			_ = db.Q.DeleteBlobsBefore(context.Background(), cutoff)
+			if cfg.LogRetentionDays > 0 {
+				logCutoff := time.Now().AddDate(0, 0, -cfg.LogRetentionDays).UTC().Format("2006-01-02 15:04:05")
+				_ = db.Q.DeleteLogsBefore(context.Background(), logCutoff)
+			}
 		}
 	}()
 

@@ -34,6 +34,7 @@ type Config struct {
 	S3PrivateBucket string // 私有桶：一切访问走预签名
 	S3PublicURL     string // 公开桶直链基底（如 R2 的 pub-*.r2.dev / 自定义域）；空则按 endpoint 推导
 	RetentionDays   int    // 私有桶对象 TTL 天数；≤0 不过期
+	LogRetentionDays int   // request_logs 保留天数；≤0 不清理
 }
 
 func (c *Config) New() {
@@ -72,5 +73,9 @@ func (c *Config) New() {
 	c.UpstreamProxy = strings.TrimSpace(os.Getenv("UPSTREAM_PROXY"))
 	if days, err := strconv.Atoi(strings.TrimSpace(os.Getenv("RETENTION_DAYS"))); err == nil {
 		c.RetentionDays = days
+	}
+	c.LogRetentionDays = 3
+	if days, err := strconv.Atoi(strings.TrimSpace(os.Getenv("LOG_RETENTION_DAYS"))); err == nil {
+		c.LogRetentionDays = days
 	}
 }

@@ -1,4 +1,21 @@
 services:
+  # S3 兼容对象存储：产物/参考图全走后端中转，不对外暴露；
+  # 9000 S3 API / 9001 控制台只绑回环，要开公网自行加反代+鉴权。
+  rustfs:
+    image: rustfs/rustfs:1.0.0-rc.2
+    restart: unless-stopped
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:-rustfsadmin}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:-rustfsadmin}
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+    volumes:
+      - rustfs-data:/data
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+
   app:
     build: ./backend
     restart: unless-stopped
@@ -7,19 +24,26 @@ services:
       SQLITE_PATH: /data/vivid2api.db
       # 生产必须固定：随机 JWT 会让重启后所有登录态失效
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET required}
+      # 凭据/APIKey 落库加密密钥：改了旧密文全废，必须固定
+      DATA_SECRET: ${DATA_SECRET:?DATA_SECRET required}
       # 上游代理（可选）：http://[user:pass@]host:port，留空直连
       UPSTREAM_PROXY: ${UPSTREAM_PROXY:-}
-      # S3/RustFS（可选，不配则用本地 blobs 兜底存储）
-      S3_ENDPOINT: ${S3_ENDPOINT:-}
-      S3_REGION: ${S3_REGION:-auto}
-      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
-      S3_SECRET_KEY: ${S3_SECRET_KEY:-}
+      # 内网直连 compose 内的 rustfs；对外永远走 /v1/file 后端中转
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://rustfs:9000}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-rustfsadmin}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-rustfsadmin}
       S3_PUBLIC_BUCKET: ${S3_PUBLIC_BUCKET:-vivid2api-public}
       S3_PRIVATE_BUCKET: ${S3_PRIVATE_BUCKET:-vivid2api-private}
       S3_PUBLIC_URL: ${S3_PUBLIC_URL:-}
-      RETENTION_DAYS: ${RETENTION_DAYS:-0}
+      # 私有桶对象 TTL（天）：>0 时由 rustfs 生命周期自动删过期产物
+      RETENTION_DAYS: ${RETENTION_DAYS:-3}
+      # 请求日志保留天数：默认 3 天自动清理，0 或负数不清理
+      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-3}
     volumes:
       - app-data:/data
+    depends_on:
+      - rustfs
 
   web:
     build: ./frontend
@@ -31,3 +55,4 @@ services:
 
 volumes:
   app-data:
+  rustfs-data:
