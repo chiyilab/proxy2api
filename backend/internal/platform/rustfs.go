@@ -28,7 +28,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
@@ -107,7 +106,6 @@ func (r *RustFS) New() {
 	go func() {
 		r.ensureBucket(r.PublicBucket)
 		r.ensureBucket(r.PrivateBucket)
-		r.ensurePrivateLifecycle()
 		log.Printf("rustfs: bucket initialization completed")
 	}()
 }
@@ -151,33 +149,6 @@ func cosContentMD5(stack *middleware.Stack) error {
 		return stack.Finalize.Add(mw, middleware.Before)
 	}
 	return nil
-}
-
-// ensurePrivateLifecycle 私有桶对象 TTL：RETENTION_DAYS>0 时给桶配置生命周期
-// 过期规则，对象创建即受管、到期由对象存储自动删除（磁盘回收不依赖应用存活）。
-// 公开桶不设。幂等：每次启动重申同规则。
-func (r *RustFS) ensurePrivateLifecycle() {
-	days := r.Cfg.RetentionDays
-	if days <= 0 {
-		return
-	}
-	_, err := r.clientFor(r.PrivateBucket).PutBucketLifecycleConfiguration(context.Background(), &s3.PutBucketLifecycleConfigurationInput{
-		Bucket: aws.String(r.PrivateBucket),
-		LifecycleConfiguration: &types.BucketLifecycleConfiguration{
-			Rules: []types.LifecycleRule{{
-				ID:         aws.String("vivid2api-retention"),
-				Status:     types.ExpirationStatusEnabled,
-				Filter:     &types.LifecycleRuleFilter{Prefix: aws.String("")},
-				Expiration: &types.LifecycleExpiration{Days: aws.Int32(int32(days))},
-			}},
-		},
-	})
-	if err != nil {
-		// 不致命：TTL 配不上时磁盘回收退化为"不清"，日志可见
-		log.Printf("rustfs: private bucket lifecycle set failed (retention=%dd): %v", days, err)
-		return
-	}
-	log.Printf("rustfs: private bucket TTL %dd enabled", days)
 }
 
 // ensureBucket 桶不存在则创建（托管桶通常已存在，HeadBucket 直接过）。
@@ -487,14 +458,9 @@ func (r *RustFS) presignGet(bucket, key, filename string, ttl time.Duration) (st
 	return req.URL, nil
 }
 
-// PublicBase 公开桶匿名直链基底（不含 key）：配了 S3_PUBLIC_URL（Cloudflare R2
-// 的 pub-*.r2.dev / 自定义域，域名本身已绑定桶）直接用它；否则 path-style 用
-// <endpoint>/<bucket>、virtual-hosted 用 <bucket>.<host>。
-// 未配置存储时返回空串——前端拿到空基底就只认绝对地址。
+// PublicBase 公开桶匿名直链基底（不含 key）：path-style 用 <endpoint>/<bucket>、
+// virtual-hosted 用 <bucket>.<host>。未配置存储时返回空串。
 func (r *RustFS) PublicBase() string {
-	if base := strings.TrimSuffix(strings.TrimSpace(r.Cfg.S3PublicURL), "/"); base != "" {
-		return base
-	}
 	base := strings.TrimSuffix(r.Cfg.S3Endpoint, "/")
 	if base == "" {
 		return ""

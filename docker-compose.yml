@@ -33,9 +33,6 @@ services:
       S3_SECRET_KEY: ${S3_SECRET_KEY:-rustfsadmin}
       S3_PUBLIC_BUCKET: ${S3_PUBLIC_BUCKET:-vivid2api-public}
       S3_PRIVATE_BUCKET: ${S3_PRIVATE_BUCKET:-vivid2api-private}
-      S3_PUBLIC_URL: ${S3_PUBLIC_URL:-}
-      # 私有桶对象 TTL（天）：>0 时由 rustfs 生命周期自动删过期产物
-      RETENTION_DAYS: ${RETENTION_DAYS:-0}
       # 请求日志保留天数：默认 3 天自动清理，0 或负数不清理
       LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-3}
     volumes:
