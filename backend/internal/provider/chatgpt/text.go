@@ -215,6 +215,13 @@ func (p *Client) chatTextStream(ctx context.Context, credential, proxy string, m
 		return nil, err
 	}
 	defer b.Close()
+	// 参考素材上传走直连会话：上传是账号作用域数据，不占代理带宽；
+	// 握手/prepare/提交仍在 b（代理 session，令牌绑出口 IP）。
+	bDirect, err := NewBrowserWithProxy("")
+	if err != nil {
+		return nil, err
+	}
+	defer bDirect.Close()
 
 	// ChatGPT Web 将历史文本拼成一条 user prompt；当前引用素材先上传为 file，再附到同一消息。
 	var sb strings.Builder
@@ -248,7 +255,7 @@ func (p *Client) chatTextStream(ctx context.Context, credential, proxy string, m
 	sb.WriteString("\n助手: ")
 	prompt := sb.String()
 
-	uploaded, err := b.uploadReferences(ctx, credential, refs)
+	uploaded, err := bDirect.uploadReferences(ctx, credential, refs)
 	if err != nil {
 		return nil, fmt.Errorf("参考素材上传失败: %w", err)
 	}

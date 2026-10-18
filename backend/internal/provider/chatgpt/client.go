@@ -184,13 +184,15 @@ func (c closeBoth) Close() error {
 // retryable 标注失败是否值得换账号重试。refs 只接受已验证的裸 Base64。
 func (p *Client) Generate(ctx context.Context, credential, proxy, modelCode, prompt, ratio, quality string, refs []dto.RefData) ([]dto.GeneratedResult, bool, error) {
 	prompt = injectSizeHint(prompt, ratio, quality)
-	// 参考图对齐网页端：先上传为 file，消息里用 sediment:// 资产指针引用。
-	b0, err0 := NewBrowserWithProxy(proxy)
+	// 双会话分工：bDirect 直连跑上传/配额/轮询/产物地址（账号作用域数据，
+	// 不吃代理带宽）；b 走代理跑 sentinel/prepare/f.conversation 提交链
+	// （令牌与 cf 校验绑该 session 出口，提交链内部不能混 IP）。
+	bDirect, err0 := NewBrowserWithProxy("")
 	if err0 != nil {
 		return nil, false, fmt.Errorf("指纹客户端初始化失败: %w", err0)
 	}
-	defer b0.Close()
-	uploadedRefs, err := b0.uploadReferences(ctx, credential, refs)
+	defer bDirect.Close()
+	uploadedRefs, err := bDirect.uploadReferences(ctx, credential, refs)
 	if err != nil {
 		return nil, true, fmt.Errorf("参考图上传失败: %w", err)
 	}
@@ -201,7 +203,7 @@ func (p *Client) Generate(ctx context.Context, credential, proxy, modelCode, pro
 		}
 	}
 	// 0. 配额 fail-fast：额度已耗尽直接报限额，不烧整个轮询预算（额度未知则继续）
-	if q, qErr := p.FetchQuota(ctx, credential, proxy); qErr == nil && q != nil && q.Remaining != nil && *q.Remaining <= 0 {
+	if q, qErr := p.FetchQuota(ctx, credential, ""); qErr == nil && q != nil && q.Remaining != nil && *q.Remaining <= 0 {
 		reset := "未知"
 		if q.ResetAfter != nil {
 			reset = q.ResetAfter.Format("2006-01-02 15:04")
@@ -209,7 +211,11 @@ func (p *Client) Generate(ctx context.Context, credential, proxy, modelCode, pro
 		return nil, false, fmt.Errorf("%w: image_gen 额度耗尽（%s 恢复）", ErrLimited, reset)
 	}
 
-	b := b0
+	b, err1 := NewBrowserWithProxy(proxy)
+	if err1 != nil {
+		return nil, false, fmt.Errorf("指纹客户端初始化失败: %w", err1)
+	}
+	defer b.Close()
 
 	// 1. sentinel 握手（prepare → PoW/turnstile → finalize）
 	reqs, err := b.getChatRequirements(ctx, credential)
@@ -243,7 +249,8 @@ func (p *Client) Generate(ctx context.Context, credential, proxy, modelCode, pro
 
 	// 4. 轮询会话取产物 id（含审核拒绝 fail-fast）。轮询只服从调用方
 	// context；任务执行器传入的 10 分钟 deadline 是唯一的等待上限。
-	fileIDs, sedimentIDs, err = b.pollForImage(ctx, credential, conversationID, fileIDs, sedimentIDs)
+	// 轮询走直连会话：conversation 是账号作用域，不占代理带宽。
+	fileIDs, sedimentIDs, err = bDirect.pollForImage(ctx, credential, conversationID, fileIDs, sedimentIDs)
 	if err != nil {
 		if errors.Is(err, ErrContentPolicy) || ctx.Err() != nil {
 			// context deadline/cancellation 表示本次任务已经结束，不能因为
@@ -253,8 +260,8 @@ func (p *Client) Generate(ctx context.Context, credential, proxy, modelCode, pro
 		return nil, true, err
 	}
 
-	// 5. files/download 解析产物直链（多产物全部返回，执行器取第一张）
-	urls, err := b.resolveImageURLs(ctx, credential, conversationID, fileIDs, sedimentIDs)
+	// 5. files/download 解析产物直链（多产物全部返回，执行器取第一张）——直连
+	urls, err := bDirect.resolveImageURLs(ctx, credential, conversationID, fileIDs, sedimentIDs)
 	if err != nil {
 		return nil, true, fmt.Errorf("产物地址获取失败: %w", err)
 	}

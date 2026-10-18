@@ -2,10 +2,8 @@ package service
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"io"
-	"net/http"
+	"net"
 	"net/url"
 	"strings"
 	"sync"
@@ -23,13 +21,8 @@ import (
 // （sentinel 握手/prepare/f.conversation/参考图上传同 session 同出口 IP，
 // 保 cf_clearance 有效）；产物下载、账号探测、配额巡检一律直连。
 //
-// 规格两种：
-//   - 静态代理  socks5://[user:pass@]host:port / http(s)://host:port
-//   - cyi-box 提取链接  http://host/v1/proxy?key=pk_...（路径含 /v1/proxy 自动
-//     识别）：每次实时取回已实测的 scheme://ip:port，60s 短缓存使同轮生成
-//     的多次尝试共享出口。
-//
-// 来源优先级：settings.upstream_proxy > 环境变量 UPSTREAM_PROXY。
+// 规格：静态代理 socks5h://[user:pass@]host:port / http(s)://[user:pass@]host:port
+// 来源优先级：settings.upstream_proxy > 环境变量 UPSTREAM_PROXY。留空 = 直连。
 const proxySettingKey = "upstream_proxy"
 
 func upstreamProxySpec(q *store.Queries, cfg *config.Config) string {
@@ -41,93 +34,69 @@ func upstreamProxySpec(q *store.Queries, cfg *config.Config) string {
 	return strings.TrimSpace(cfg.UpstreamProxy)
 }
 
-// isExtractSpec cyi-box 提取链接判定：http(s) URL 且路径含 /v1/proxy。
-func isExtractSpec(spec string) bool {
-	u, err := url.Parse(spec)
-	return err == nil && (u.Scheme == "http" || u.Scheme == "https") &&
-		strings.Contains(u.Path, "/v1/proxy")
-}
-
-const (
-	proxyExtractTTL     = 60 * time.Second // 短缓存：同轮生成的重试共享出口 IP
-	proxyExtractTimeout = 35 * time.Second // cyi-box 提取端点内部最长 ~30s
-)
-
-var proxyExtractCache struct {
+// 协议嗅探缓存：同 spec 5 分钟内复用，下单重试不重复探测。
+var sniffCache struct {
 	mu    sync.Mutex
 	spec  string
-	proxy string
+	proto string // "socks5" / "http"
 	at    time.Time
 }
 
-// extractProxy 调 cyi-box 提取接口取一个实测活代理（无缓存，调用方自行缓存）。
-// 自动追加 host=chatgpt.com：提取端按真实目标做 CONNECT+TLS 探测，
-// 取回的是"对 chatgpt 可用"的活代理而非泛泛的握手活。
-func extractProxy(ctx context.Context, spec string) (string, error) {
-	ctx2, cancel := context.WithTimeout(ctx, proxyExtractTimeout)
-	defer cancel()
+const sniffTTL = 5 * time.Minute
+
+// sniffHTTPProxy 对 http:// 规格探测网关真实协议：部分供应商（如 cliproxy）
+// 标注 http:// 但实际是 socks5 端点——走 HTTP CONNECT 会静默超时。
+// 发 socks5 greeting，首字节 0x05 = socks5 → spec 改写 socks5h（代理端解析
+// DNS）；否则原样返回。https://（TLS 加密代理）不嗅探。
+func sniffHTTPProxy(spec string) string {
 	u, err := url.Parse(spec)
-	if err == nil && u.Query().Get("host") == "" {
-		q := u.Query()
-		q.Set("host", "chatgpt.com")
-		spec = u.String()
+	if err != nil || u.Scheme != "http" || u.Host == "" {
+		return spec
 	}
-	req, err := http.NewRequestWithContext(ctx2, http.MethodGet, spec, nil)
-	if err != nil {
-		return "", err
+	sniffCache.mu.Lock()
+	if sniffCache.spec == spec && time.Since(sniffCache.at) < sniffTTL {
+		proto := sniffCache.proto
+		sniffCache.mu.Unlock()
+		if proto == "socks5" {
+			u.Scheme = "socks5h"
+			return u.String()
+		}
+		return spec
 	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", err
+	sniffCache.mu.Unlock()
+
+	proto := "http"
+	if conn, err := (&net.Dialer{Timeout: 4 * time.Second}).Dial("tcp", u.Host); err == nil {
+		conn.SetDeadline(time.Now().Add(4 * time.Second))
+		if _, err := conn.Write([]byte{0x05, 0x01, 0x00}); err == nil {
+			b := make([]byte, 1)
+			if _, err := io.ReadFull(conn, b); err == nil && b[0] == 0x05 {
+				proto = "socks5"
+			}
+		}
+		conn.Close()
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("HTTP %d %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	sniffCache.mu.Lock()
+	sniffCache.spec, sniffCache.proto, sniffCache.at = spec, proto, time.Now()
+	sniffCache.mu.Unlock()
+	if proto == "socks5" {
+		u.Scheme = "socks5h"
+		return u.String()
 	}
-	proxy := strings.TrimSpace(strings.SplitN(string(body), "\n", 2)[0])
-	if proxy == "" {
-		return "", errors.New("提取接口返回空")
-	}
-	return proxy, nil
+	return spec
 }
 
-// ResolveUpstreamProxy 解析有效出口代理：静态/空原样返回；提取链接返回实测
-// 地址（带 60s 缓存）。提取失败向上抛错——不做直连兜底，避免用错出口。
-func ResolveUpstreamProxy(ctx context.Context, q *store.Queries, cfg *config.Config) (string, error) {
-	spec := upstreamProxySpec(q, cfg)
-	if spec == "" || !isExtractSpec(spec) {
-		return spec, nil
-	}
-	proxyExtractCache.mu.Lock()
-	defer proxyExtractCache.mu.Unlock()
-	if proxyExtractCache.spec == spec && proxyExtractCache.proxy != "" &&
-		time.Since(proxyExtractCache.at) < proxyExtractTTL {
-		return proxyExtractCache.proxy, nil
-	}
-	proxy, err := extractProxy(ctx, spec)
-	if err != nil {
-		return "", err
-	}
-	proxyExtractCache.spec, proxyExtractCache.proxy, proxyExtractCache.at = spec, proxy, time.Now()
-	return proxy, nil
-}
-
-// EvictUpstreamProxy 逐出提取缓存：代理链路失败（CONNECT 被拒/超时/出口不可用）
-// 时调用，下一次解析重新向提取接口取新出口，避免重试循环复用同一个死代理。
-// 静态代理不受影响（不经过缓存）。
-func EvictUpstreamProxy() {
-	proxyExtractCache.mu.Lock()
-	defer proxyExtractCache.mu.Unlock()
-	proxyExtractCache.proxy = ""
+// ResolveUpstreamProxy 返回当前生效的代理规格（空 = 直连），
+// http:// 输入经协议嗅探修正为网关真实协议。
+func ResolveUpstreamProxy(_ context.Context, q *store.Queries, cfg *config.Config) (string, error) {
+	return sniffHTTPProxy(upstreamProxySpec(q, cfg)), nil
 }
 
 // ---- SystemSvc 代理配置 ----
 
 // GetProxy 当前生效的代理规格（settings 优先，env 兜底）。
 func (s *SystemSvc) GetProxy() (dto.ProxyConfigView, error) {
-	spec := upstreamProxySpec(s.DB.Q, s.Cfg)
-	return dto.ProxyConfigView{Proxy: spec, Extract: isExtractSpec(spec)}, nil
+	return dto.ProxyConfigView{Proxy: upstreamProxySpec(s.DB.Q, s.Cfg)}, nil
 }
 
 // SaveProxy 保存代理规格：空 = 直连（回退 env UPSTREAM_PROXY）。
@@ -137,38 +106,24 @@ func (s *SystemSvc) SaveProxy(d dto.SaveProxyDto) error {
 	})
 }
 
-// TestProxy 代理连通性拨测：提取链接先实时取活代理（不读缓存，测的就是当下），
-// 再经 chatgpt 指纹会话 GET /cdn-cgi/trace 回显出口 IP。proxy 传空串测直连。
+// TestProxy 代理连通性拨测：经 chatgpt 指纹会话 GET /cdn-cgi/trace
+// 回显出口 IP。proxy 传空串测直连。
 func (s *SystemSvc) TestProxy(d dto.TestProxyDto) (dto.ProxyTestView, error) {
 	spec := upstreamProxySpec(s.DB.Q, s.Cfg)
 	if d.Proxy != nil {
 		spec = strings.TrimSpace(*d.Proxy)
 	}
 	v := dto.ProxyTestView{Spec: spec}
-	resolved := spec
-	// 提取链接场景：取回后秒级失效是免费池常态——最多重抽 3 次取首个能用的
-	draws := 1
-	if isExtractSpec(spec) {
-		draws = 3
+	resolved := sniffHTTPProxy(spec)
+	if resolved != spec {
+		v.Resolved = resolved
 	}
-	var lastErr error
-	for i := 0; i < draws; i++ {
-		if isExtractSpec(spec) {
-			p, err := extractProxy(context.Background(), spec)
-			if err != nil {
-				return v, fun.Error(5001, "提取代理失败："+err.Error())
-			}
-			resolved = p
-			v.Resolved = p
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		exitIP, ms, err := chatgpt.ProbeExit(ctx, resolved)
-		cancel()
-		if err == nil {
-			v.ExitIP, v.LatencyMs = exitIP, ms
-			return v, nil
-		}
-		lastErr = err
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	exitIP, ms, err := chatgpt.ProbeExit(ctx, resolved)
+	if err != nil {
+		return v, fun.Error(5001, "代理连通失败："+err.Error())
 	}
-	return v, fun.Error(5001, "代理连通失败："+lastErr.Error())
+	v.ExitIP, v.LatencyMs = exitIP, ms
+	return v, nil
 }

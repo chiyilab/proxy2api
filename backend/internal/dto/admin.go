@@ -251,7 +251,7 @@ type AccountDeleteBatchView struct {
 // ProxyConfigView 当前生效的代理规格（settings > env）。
 type ProxyConfigView struct {
 	Proxy   string `json:"proxy"`
-	Extract bool   `json:"extract"` // true = cyi-box 提取链接
+	Extract bool   `json:"extract"` // 保留字段，恒 false
 }
 
 type SaveProxyDto struct {

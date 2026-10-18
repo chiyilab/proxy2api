@@ -141,8 +141,8 @@ onMounted(load)
             <span>代理地址</span>
             <input v-model="proxySpec" placeholder="留空直连" />
             <span class="hint">
-              静态代理：<code class="mono">socks5://host:port</code> / <code class="mono">http://host:port</code><br />
-              cyi-box 提取链接：<code class="mono">http://host:port/v1/proxy?key=pk_...</code>（自动识别，每次取实测活代理）
+              格式：<code class="mono">http://[user:pass@]host:port</code>，支持账密认证<br />
+              网关实际是 socks5 端点也没关系——自动识别协议，照填即可
             </span>
           </div>
           <div v-if="proxyTest" class="proxy-result">

@@ -568,10 +568,6 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 						continue
 					}
 					res, retryable, rerr := v1.runAccount(bg, c, a, cred, kind, mapping.UpstreamModel, d, refs)
-					if rerr != nil {
-						// 提取链接场景下让下一次重试取新出口，别复用死代理
-						service.EvictUpstreamProxy()
-					}
 					if rerr == nil {
 						_ = v1.Q.AccountOutcome(bg, store.AccountOutcomeParams{SuccessCount: 1, ID: a.ID})
 						if imageCall {
