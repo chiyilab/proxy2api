@@ -45,6 +45,10 @@ const (
 	v1CacheTTL           = 60 * time.Second
 	presignTTL           = 30 * time.Minute
 	upstreamQueryTimeout = 5 * time.Second
+	// maxAccountAttempts 单请求最多尝试的账号数（对齐老 vividai
+	// job_executor 的换号上限）：只计可恢复的失败——临时上游故障、
+	// 限额、凭据失效；审核/参数类终态错误不换号。
+	maxAccountAttempts = 3
 )
 
 type V1 struct {
@@ -87,6 +91,30 @@ func v1Err(ctx *fun.RouteCtx, status, code int, msg string) {
 	v1JSON(ctx, status, map[string]any{
 		"error": map[string]any{"code": strconv.Itoa(code), "message": msg},
 	})
+}
+
+// truncPrompt 提示词入库截断：日志只用于排障回看，500 字符足够定位。
+func truncPrompt(s string) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) > 500 {
+		return string(r[:500]) + "…"
+	}
+	return string(r)
+}
+
+// logParams 日志参数列：比例 · 档位 · 参考素材数（老版 "1:1 · 2K · 图片1" 同款）。
+func logParams(d dto.GenerateDto) string {
+	parts := []string{}
+	if d.Ratio != nil && *d.Ratio != "" {
+		parts = append(parts, *d.Ratio)
+	}
+	if d.Quality != "" {
+		parts = append(parts, d.Quality)
+	}
+	if n := len(d.Refs); n > 0 {
+		parts = append(parts, fmt.Sprintf("图片%d", n))
+	}
+	return strings.Join(parts, " · ")
 }
 
 // authenticate Bearer 令牌 → tokens 行：sha256 比对 + 启用 + 未过期 + 额度余量。
@@ -263,7 +291,7 @@ func (v1 *V1) signedURL(c *fun.RouteCtx, method, path string, ttl time.Duration)
 }
 
 func (v1 *V1) sign(method, path string, exp int64) string {
-	h := hmac.New(sha256.New, []byte(v1.Cfg.JWTSecret))
+	h := hmac.New(sha256.New, []byte(v1.Cfg.DataSecret))
 	fmt.Fprintf(h, "%s\n%s\n%d", method, path, exp)
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -439,51 +467,43 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 				return nil
 			}
 		}
-		// 挑号：normal + active + 并发未满 + 配额非零；权重小的优先，同权重取占用率最低
+		// 挑号：normal + active + 并发未满 + 配额非零；按 last_used_at 轮询
+		// 取最多 maxAccountAttempts 个候选，失败自动换下一个（对齐老 vividai）。
 		accounts, err := v1.Q.ListDispatchableAccounts(context.Background(), "openai")
 		if err != nil {
 			v1Err(c, http.StatusInternalServerError, 5001, "账号池加载失败")
 			return nil
 		}
-		var account *store.ProviderAccount
-		bestRatio := 2.0
+		// 文本不消耗 image_gen 额度桶：挑号不看配额、流程不预扣/退还。
+		imageCall := kind != "text"
+		candidates := make([]store.ProviderAccount, 0, maxAccountAttempts)
 		for i := range accounts {
 			a := accounts[i]
 			if a.RunningCount >= a.Concurrency {
 				continue
 			}
-			if a.QuotaRemaining != nil && *a.QuotaRemaining <= 0 {
+			if imageCall && a.QuotaRemaining != nil && *a.QuotaRemaining <= 0 {
 				continue
 			}
-			ratio := float64(a.RunningCount) / float64(max(a.Concurrency, 1))
-			if account == nil || a.Weight < account.Weight || (a.Weight == account.Weight && ratio < bestRatio) {
-				cp := a
-				account = &cp
-				bestRatio = ratio
+			candidates = append(candidates, a)
+			if len(candidates) == maxAccountAttempts {
+				break
 			}
 		}
-		if account == nil {
+		if len(candidates) == 0 {
 			v1Err(c, http.StatusServiceUnavailable, 4029, "暂无可用账号（全部满载/限额/失效）")
 			return nil
 		}
-		cred, err := service.DecryptAccount(v1.Cfg.JWTSecret, *account)
-		if err != nil {
-			v1Err(c, http.StatusInternalServerError, 5001, "账号凭据不可用")
-			return nil
-		}
-		_ = v1.Q.IncrAccountRunning(context.Background(), account.ID)
 
 		// 参考素材：私有桶读出 → RefData 交给 chatgpt 客户端上传
 		refs := make([]dto.RefData, 0, len(d.Refs))
 		for _, key := range d.Refs {
 			if !strings.HasPrefix(key, fmt.Sprintf("%d/refs/", token.ID)) {
-				_ = v1.Q.AccountOutcome(context.Background(), store.AccountOutcomeParams{SuccessCount: 0, FailedCount: 1, ID: account.ID})
 				v1Err(c, http.StatusBadRequest, 4001, "参考素材无效")
 				return nil
 			}
 			data, _, err := v1.getBlob(key)
 			if err != nil {
-				_ = v1.Q.AccountOutcome(context.Background(), store.AccountOutcomeParams{SuccessCount: 0, FailedCount: 1, ID: account.ID})
 				v1Err(c, http.StatusBadRequest, 4001, "参考素材已过期，请重新上传")
 				return nil
 			}
@@ -507,14 +527,75 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 			}
 			emit(map[string]any{"jobId": jobID, "status": "running"})
 
+			// 先落 running 行：进行中的调用在日志页就能看到；完结回写终态。
+			tid := token.ID
+			logStatus, logErr := "failed", "客户端断流"
+			var logAccountID *int64
+			logRow, _ := v1.Q.InsertRequestLog(context.Background(), store.InsertRequestLogParams{
+				TokenID: &tid, Model: d.Model, Prompt: truncPrompt(d.Prompt), Params: logParams(d),
+				Status: "running", ClientIp: &clientIP, UpstreamUrl: "https://chatgpt.com/backend-api",
+			})
+			defer func() {
+				_ = v1.Q.UpdateRequestLog(context.Background(), store.UpdateRequestLogParams{
+					ID: logRow, Status: logStatus, Error: logErr, AccountID: logAccountID,
+					DurationMs: time.Since(started).Milliseconds(),
+				})
+			}()
+
 			type outcome struct {
-				result string // 最终给调用方的产物地址/文本
-				err    error
+				account *store.ProviderAccount // 最终落账的账号（最后一次尝试的号）
+				result  string                 // 最终给调用方的产物地址/文本
+				err     error
 			}
 			done := make(chan outcome, 1)
+			// 换号重试（对齐老 vividai job_executor）：每个候选号先占并发位、
+			// 预扣额度、再生成；失败退还额度并按错误类别处置账号——
+			// ErrAuth→failed 判死、ErrLimited→limited 等巡检恢复、
+			// 临时错误直接换下一位；审核/参数类终态错误立即返回。
 			go func() {
-				res, err := v1.runAccount(context.Background(), c, account, cred, kind, mapping.UpstreamModel, d, refs)
-				done <- outcome{result: res, err: err}
+				bg := context.Background()
+				var lastErr error
+				for i := range candidates {
+					a := &candidates[i]
+					_ = v1.Q.IncrAccountRunning(bg, a.ID)
+					// 账号锁定即落到日志行：进行中就能看到当前在试哪个号
+					_ = v1.Q.SetRequestLogAccount(bg, store.SetRequestLogAccountParams{AccountID: &a.ID, ID: logRow})
+					cred, err := service.DecryptAccount(v1.Cfg.DataSecret, *a)
+					if err != nil {
+						_ = v1.Q.SetAccountStatus(bg, store.SetAccountStatusParams{Status: "failed", Note: "凭据解密失败", ID: a.ID})
+						_ = v1.Q.AccountOutcome(bg, store.AccountOutcomeParams{FailedCount: 1, ID: a.ID})
+						lastErr = err
+						continue
+					}
+					res, retryable, rerr := v1.runAccount(bg, c, a, cred, kind, mapping.UpstreamModel, d, refs)
+					if rerr != nil {
+						// 提取链接场景下让下一次重试取新出口，别复用死代理
+						service.EvictUpstreamProxy()
+					}
+					if rerr == nil {
+						_ = v1.Q.AccountOutcome(bg, store.AccountOutcomeParams{SuccessCount: 1, ID: a.ID})
+						if imageCall {
+							// 成功才扣额度：失败不占配额，文本不动 image_gen 桶
+							_, _ = v1.Q.ConsumeAccountQuota(bg, a.ID)
+						}
+						done <- outcome{account: a, result: res}
+						return
+					}
+					_ = v1.Q.AccountOutcome(bg, store.AccountOutcomeParams{FailedCount: 1, ID: a.ID})
+					lastErr = rerr
+					switch {
+					case errors.Is(rerr, chatgpt.ErrAuth):
+						_ = v1.Q.SetAccountStatus(bg, store.SetAccountStatusParams{Status: "failed", Note: "凭据失效（401）", ID: a.ID})
+					case errors.Is(rerr, chatgpt.ErrLimited):
+						// reset 时间留空：巡检下一轮探测时拿真实恢复时间
+						_, _ = v1.Q.MarkAccountLimited(bg, store.MarkAccountLimitedParams{Note: "上游额度耗尽", ID: a.ID})
+					case retryable:
+					default:
+						done <- outcome{account: a, err: rerr}
+						return
+					}
+				}
+				done <- outcome{account: &candidates[len(candidates)-1], err: lastErr}
 			}()
 
 			var out outcome
@@ -531,40 +612,27 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 				}
 			}
 		finished:
-			logStatus, logErr := "failed", ""
-			successCount, failedCount := int64(0), int64(1)
-			defer func() {
-				tid := token.ID
-				aid := account.ID
-				_ = v1.Q.AccountOutcome(context.Background(), store.AccountOutcomeParams{SuccessCount: successCount, FailedCount: failedCount, ID: aid})
-				_, _ = v1.Q.InsertRequestLog(context.Background(), store.InsertRequestLogParams{
-					TokenID: &tid, AccountID: &aid, Model: d.Model,
-					DurationMs: time.Since(started).Milliseconds(),
-					Status:     logStatus, ClientIp: &clientIP, UpstreamUrl: "https://chatgpt.com/backend-api",
-					Error: logErr,
-				})
-			}()
+			aid := out.account.ID
+			logAccountID = &aid
+			logErr = ""
 			if out.err != nil {
-				// 账号处置：鉴权→failed 号死；限额→limited 等恢复；审核/参数→只挂本次
 				var ue *provider.UserError
 				msg := "上游生成失败"
 				logErr = out.err.Error()
-				if errors.Is(out.err, chatgpt.ErrAuth) {
-					_ = v1.Q.SetAccountStatus(context.Background(), store.SetAccountStatusParams{Status: "failed", Note: "凭据失效（401）", ID: account.ID})
+				switch {
+				case errors.Is(out.err, chatgpt.ErrAuth):
 					msg = "账号凭据失效"
-				} else if errors.Is(out.err, chatgpt.ErrLimited) {
-					_ = v1.Q.SetAccountStatus(context.Background(), store.SetAccountStatusParams{Status: "limited", Note: "上游额度耗尽", ID: account.ID})
+				case errors.Is(out.err, chatgpt.ErrLimited):
 					msg = "账号额度耗尽"
-				} else if errors.Is(out.err, chatgpt.ErrContentPolicy) {
+				case errors.Is(out.err, chatgpt.ErrContentPolicy):
 					msg = "提示词被上游内容审核拒绝"
-				} else if errors.As(out.err, &ue) && ue.Msg != "" {
+				case errors.As(out.err, &ue) && ue.Msg != "":
 					msg = ue.Msg
 				}
 				fail(msg)
 				return
 			}
 			logStatus = "succeeded"
-			successCount, failedCount = 1, 0
 			emit(map[string]any{"jobId": jobID, "status": "succeeded", "result": out.result, "creditsCharged": 0})
 		})
 		return nil
@@ -572,32 +640,39 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 }
 
 // runAccount 实际跑一次转发：image → Generate 出图存桶回签名 URL；
-// text → ChatTextStream 收全文存桶。返回给调用方的产物地址。
-func (v1 *V1) runAccount(ctx context.Context, c *fun.RouteCtx, account *store.ProviderAccount, cred, kind, model string, d dto.GenerateDto, refs []dto.RefData) (string, error) {
+// text → ChatTextStream 收全文存桶。返回给调用方的产物地址 + 是否值得换号。
+// 代理只在下单会话生效（Generate/ChatTextStream）；产物下载直连。
+func (v1 *V1) runAccount(ctx context.Context, c *fun.RouteCtx, account *store.ProviderAccount, cred, kind, model string, d dto.GenerateDto, refs []dto.RefData) (string, bool, error) {
+	proxy, perr := service.ResolveUpstreamProxy(ctx, v1.Q, v1.Cfg)
+	if perr != nil {
+		return "", true, fmt.Errorf("代理提取失败: %w", perr)
+	}
 	p := &chatgpt.Client{}
 	switch kind {
 	case "text":
 		var buf strings.Builder
 		messages := []map[string]any{{"role": "user", "content": d.Prompt}}
-		_, err := p.ChatTextStream(ctx, cred, v1.Cfg.UpstreamProxy, messages, func(delta string) { buf.WriteString(delta) })
+		_, err := p.ChatTextStream(ctx, cred, proxy, messages, func(delta string) { buf.WriteString(delta) })
 		if err != nil {
-			return "", err
+			retryable := errors.Is(err, chatgpt.ErrTemporaryUpstream) || errors.Is(err, provider.ErrTemporary)
+			return "", retryable, err
 		}
-		return v1.storeResult(ctx, c, buf.String(), "txt", "text/plain; charset=utf-8")
+		res, serr := v1.storeResult(ctx, c, buf.String(), "txt", "text/plain; charset=utf-8")
+		return res, false, serr
 	default:
 		ratio := ""
 		if d.Ratio != nil {
 			ratio = *d.Ratio
 		}
-		results, _, err := p.Generate(ctx, cred, v1.Cfg.UpstreamProxy, model, d.Prompt, ratio, d.Quality, refs)
+		results, retryable, err := p.Generate(ctx, cred, proxy, model, d.Prompt, ratio, d.Quality, refs)
 		if err != nil {
-			return "", err
+			return "", retryable, err
 		}
 		for _, r := range results {
 			if r.URL == "" {
 				continue
 			}
-			if data, mime, derr := p.Download(ctx, cred, v1.Cfg.UpstreamProxy, r.URL); derr == nil {
+			if data, mime, derr := p.Download(ctx, cred, "", r.URL); derr == nil {
 				ext := "png"
 				for e, m := range extMime {
 					if m == mime {
@@ -605,11 +680,12 @@ func (v1 *V1) runAccount(ctx context.Context, c *fun.RouteCtx, account *store.Pr
 						break
 					}
 				}
-				return v1.storeResult(ctx, c, string(data), ext, mime)
+				res, serr := v1.storeResult(ctx, c, string(data), ext, mime)
+				return res, false, serr
 			}
-			return r.URL, nil // 下载失败回退上游 URL（仍由 vivid 侧代理拉取）
+			return r.URL, false, nil // 下载失败回退上游 URL（仍由 vivid 侧代理拉取）
 		}
-		return "", errors.New("上游未返回产物")
+		return "", false, errors.New("上游未返回产物")
 	}
 }
 

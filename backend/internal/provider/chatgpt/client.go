@@ -217,7 +217,9 @@ func (p *Client) Generate(ctx context.Context, credential, proxy, modelCode, pro
 		return nil, false, fmt.Errorf("反爬握手失败: %w", err)
 	}
 
-	// 2. f/conversation/prepare（picture_v2）→ conduit token
+	// 2. f/conversation/prepare（picture_v2）→ conduit token；
+	// trace id 一轮一个：prepare 与 conversation 共用（对齐抓包）。
+	b.traceID = newUUID()
 	conduit, err := b.prepareImageConversation(ctx, credential, reqs, prompt, modelCode, len(imageRefs) > 0)
 	if err != nil {
 		return nil, true, fmt.Errorf("图片会话预备失败: %w", err)
@@ -333,8 +335,8 @@ func (b *Browser) imageHeaders(req *browser.Request, credential, path string, re
 	if conduitToken != "" {
 		extra["x-conduit-token"] = conduitToken
 	}
-	if accept == "text/event-stream" {
-		extra["x-oai-turn-trace-id"] = newUUID()
+	if b.traceID != "" {
+		extra["x-oai-turn-trace-id"] = b.traceID
 	}
 	b.fullHeaders(req, credential, path, extra)
 }

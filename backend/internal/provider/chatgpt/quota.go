@@ -29,8 +29,8 @@ func (p *Client) FetchQuota(ctx context.Context, credential, proxy string) (*Quo
 			ResetAfter  any    `json:"reset_after"`
 		} `json:"limits_progress"`
 	}
-	initBody := map[string]any{"gizmo_id": nil, "requested_default_model": nil, "conversation_id": nil}
-	if err := b.JSON(ctx, "POST", chatgptBase+"/conversation/init", credential, initBody, &payload); err != nil {
+	// 全套浏览器头（对齐网页端 init 请求）：裸 Authorization 会被 CF 拦 403
+	if err := b.jsonFull(ctx, "POST", chatgptBase+"/conversation/init", credential, "/backend-api/conversation/init", initConversationBody(), &payload); err != nil {
 		if errors.Is(err, ErrAuth) {
 			return &Quota{AuthFailed: true}, nil
 		}

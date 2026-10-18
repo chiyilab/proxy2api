@@ -1,6 +1,8 @@
 // fun /cell RPC 客户端：{serviceName, methodName, data, state:{token}}
 // 响应 {status, data?, code?, msg?}——status=0 成功，其余按 {code,msg} 抛错。
 
+import { saveRedirect } from '../utils/redirect'
+
 const TOKEN_KEY = 'v2api_token'
 const USER_KEY = 'v2api_user'
 
@@ -54,7 +56,10 @@ export async function call<T = unknown>(service: string, method: string, data?: 
     // 4001 = 未登录/过期：清本地态并跳登录页
     if (body.code === 4001) {
       clearSession()
-      if (location.pathname !== '/login') location.assign('/login')
+      if (location.pathname !== '/login') {
+        saveRedirect(location.pathname + location.search)
+        location.assign('/login')
+      }
     }
     throw { code: body.code, msg: body.msg ?? '请求失败' } as ApiError
   }

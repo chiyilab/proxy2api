@@ -2,6 +2,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { client } from '../api/svc'
 import AppIcon from '../components/AppIcon.vue'
+import AppModal from '../components/AppModal.vue'
 
 interface ModelPrice { quality: string; price: number }
 interface ModelRow {
@@ -17,7 +18,6 @@ const rows = ref<ModelRow[]>([])
 const loading = ref(true)
 const busy = ref(false)
 const kind = ref('')
-const editing = ref<ModelRow | null>(null)
 
 const tabs = [
   { key: '', label: '全部' },
@@ -49,21 +49,39 @@ async function del(m: ModelRow) {
   if (r.status === 0) rows.value = rows.value.filter((x) => x.id !== m.id)
 }
 
-function openEdit(m: ModelRow) {
-  editing.value = { ...m }
+// ---- 模型测试：只收提示词，走真实调度但不进调用日志 ----
+
+interface TestResult { kind: string; result: string; account: string; durationMs: number }
+
+const testing = ref<ModelRow | null>(null)
+const testPrompt = ref('')
+const testBusy = ref(false)
+const testResult = ref<TestResult | null>(null)
+const testError = ref('')
+
+function openTest(m: ModelRow) {
+  testing.value = m
+  testPrompt.value = ''
+  testResult.value = null
+  testError.value = ''
 }
 
-async function save() {
-  const m = editing.value
-  if (!m) return
-  busy.value = true
-  const r = await client.modelSvc.save({ id: m.id, enabled: m.enabled })
-  busy.value = false
-  if (r.status === 0) {
-    const row = rows.value.find((x) => x.id === m.id)
-    if (row) row.enabled = m.enabled
-    editing.value = null
+async function runTest() {
+  if (!testing.value || !testPrompt.value.trim() || testBusy.value) return
+  testBusy.value = true
+  testResult.value = null
+  testError.value = ''
+  const r = await client.modelSvc.test({ id: testing.value.id, prompt: testPrompt.value.trim() })
+  testBusy.value = false
+  if (r.status === 0 && r.data) {
+    testResult.value = r.data
+  } else {
+    testError.value = r.msg || '测试失败'
   }
+}
+
+function fmtTestMs(ms: number) {
+  return ms >= 1000 ? (ms / 1000).toFixed(1) + 's' : ms + 'ms'
 }
 
 function durationText(m: ModelRow) {
@@ -134,7 +152,7 @@ onMounted(load)
                 </button>
               </td>
               <td class="col-op">
-                <button class="op" title="编辑" aria-label="编辑" @click="openEdit(m)"><AppIcon name="pen" :size="14" /></button>
+                <button class="op" title="测试" aria-label="测试" @click="openTest(m)"><AppIcon name="zap" :size="14" /></button>
                 <button class="op danger" title="删除" aria-label="删除" @click="del(m)"><AppIcon name="trash" :size="14" /></button>
               </td>
             </tr>
@@ -149,78 +167,32 @@ onMounted(load)
       </div>
     </section>
 
-    <!-- 编辑：规格来自内置目录只读，仅上下架 -->
-    <Teleport to="body">
-      <div v-if="editing" class="m-mask" @click.self="editing = null">
-        <div class="m-box">
-          <div class="m-head">
-            <h2>编辑模型</h2>
-            <button class="m-x" aria-label="关闭" @click="editing = null"><AppIcon name="close" :size="16" /></button>
-          </div>
-          <div class="field"><span>模型</span><div class="fixed-value mono">{{ editing.publicName }}</div></div>
-
-          <div class="param-card">
-            <div class="param-head">
-              <span class="tag" :class="editing.kind">{{ kindText[editing.kind] }}</span>
-              <span class="param-channel mono">{{ editing.upstreamModel }}</span>
-              <span class="param-ro">内置参数，不可改</span>
-            </div>
-            <div class="param-grid">
-              <span class="pl">档位</span>
-              <div class="chips"><span v-for="q in editing.qualities" :key="q" class="ro-chip">{{ q }}</span></div>
-              <template v-if="editing.kind === 'video'">
-                <span class="pl">时长</span>
-                <div class="chips"><span class="ro-chip">{{ durationText(editing) }}</span></div>
-              </template>
-              <span class="pl">参考素材</span>
-              <div class="chips">
-                <template v-if="editing.refImageMax > 0 || editing.refVideoMax > 0 || editing.refAudioMax > 0">
-                  <span v-if="editing.refImageMax > 0" class="ro-chip">图片 {{ editing.refImageMax }}</span>
-                  <span v-if="editing.refVideoMax > 0" class="ro-chip">视频 {{ editing.refVideoMax }}<template v-if="editing.refVideoSeconds"> · {{ editing.refVideoSeconds }}s</template></span>
-                  <span v-if="editing.refAudioMax > 0" class="ro-chip">音频 {{ editing.refAudioMax }}<template v-if="editing.refAudioSeconds"> · {{ editing.refAudioSeconds }}s</template></span>
-                </template>
-                <span v-else class="ro-chip">不支持</span>
-              </div>
-            </div>
-          </div>
-
-          <div class="field">
-            <span>状态</span>
-            <div class="field-control">
-              <button type="button" class="switch" :class="{ on: editing.enabled }" @click="editing.enabled = !editing.enabled"><i></i></button>
-              <span class="hint">{{ editing.enabled ? '上架 — 可被 /v1 调用' : '下架 — 调用返回模型未开放' }}</span>
-            </div>
-          </div>
-
-          <div class="m-foot">
-            <button class="btn-ghost" @click="editing = null">取消</button>
-            <button class="btn-ink" :disabled="busy" @click="save">{{ busy ? '保存中…' : '保存' }}</button>
-          </div>
-        </div>
+    <AppModal :show="!!testing" :title="`测试 ${testing?.publicName ?? ''}`" @close="testing = null">
+      <label class="field">
+        <span>提示词</span>
+        <textarea v-model="testPrompt" class="no-resize" rows="4" placeholder="输入提示词…"></textarea>
+      </label>
+      <div v-if="testBusy" class="test-state">生成中…图像模型约需 30-60 秒</div>
+      <div v-if="testError" class="test-err">{{ testError }}</div>
+      <div v-if="testResult" class="test-result">
+        <img v-if="testResult.kind !== 'text'" :src="testResult.result" alt="测试结果" />
+        <pre v-else>{{ testResult.result }}</pre>
+        <div class="test-meta">{{ testResult.account }} · {{ fmtTestMs(testResult.durationMs) }}</div>
       </div>
-    </Teleport>
+      <template #foot>
+        <button class="btn-ink" :disabled="testBusy || !testPrompt.trim()" @click="runTest">
+          {{ testBusy ? '生成中…' : '开始测试' }}
+        </button>
+      </template>
+    </AppModal>
   </div>
 </template>
 
 <style scoped>
 .model-code { font-size: 13px; font-weight: 600; color: var(--fg); }
-
-/* 弹层（本项目无 AppModal 的统一样式，用内联轻量版） */
-.m-mask {
-  position: fixed; inset: 0; z-index: 100;
-  background: rgba(23, 21, 17, 0.42); backdrop-filter: blur(3px);
-  display: flex; align-items: center; justify-content: center; padding: 20px;
-}
-.m-box {
-  width: min(560px, 100%); background: var(--surface);
-  border-radius: var(--radius-lg); box-shadow: var(--shadow-lg); padding: 20px 22px;
-}
-.m-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
-.m-head h2 { margin: 0; font-size: 16px; font-weight: 700; color: var(--fg); }
-.m-x {
-  width: 30px; height: 30px; border-radius: 8px; border: 0; background: transparent;
-  color: var(--fg-3); cursor: pointer; display: flex; align-items: center; justify-content: center;
-}
-.m-x:hover { background: var(--hover); color: var(--fg); }
-.m-foot { display: flex; justify-content: flex-end; gap: 10px; margin-top: 8px; }
+.test-state { font-size: 13px; color: var(--fg-3); }
+.test-err { padding: 10px 12px; border-radius: 8px; background: rgba(239,68,68,.08); color: #dc2626; font-size: 12.5px; word-break: break-all; }
+.test-result img { max-width: 100%; border-radius: 10px; display: block; }
+.test-result pre { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--surface-2); font-size: 12.5px; white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow-y: auto; }
+.test-meta { margin-top: 8px; font-size: 12px; color: var(--fg-3); }
 </style>

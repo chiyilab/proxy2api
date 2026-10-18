@@ -2,8 +2,10 @@ package chatgpt
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/cyi-cc/vivid2api/backend/internal/browser"
 )
@@ -27,6 +29,7 @@ type Browser struct {
 	deviceID  string
 	sessionID string
 	proxy     string // 账号级出口代理（空 = 直连）；本会话所有请求统一走它
+	traceID   string // 一轮 turn 的追踪号：prepare/conversation 共用（抓包一致）
 }
 
 // NewBrowser 直连出口。
@@ -82,6 +85,42 @@ func applyHeaders(req *browser.Request, credential string, jsonBody bool) {
 	}
 }
 
+// initConversationBody conversation/init 载荷：对齐 2026-10-17 网页端抓包
+// （picture_v2 提示位 + 时区字段；conversation_id 留空表示新会话）。
+func initConversationBody() map[string]any {
+	return map[string]any{
+		"conversation_id":         nil,
+		"conversation_origin":     nil,
+		"gizmo_id":                nil,
+		"requested_default_model": nil,
+		"system_hints":            []string{"picture_v2"},
+		"timezone":                "Asia/Shanghai",
+		"timezone_offset_min":     -480,
+	}
+}
+
+// accountIDFromJWT 从 ChatGPT access_token JWT payload 解 chatgpt_account_id
+// （auth claim: https://api.openai.com/auth.chatgpt_account_id）；解不出来留空。
+func accountIDFromJWT(credential string) string {
+	parts := strings.Split(credential, ".")
+	if len(parts) < 2 {
+		return ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return ""
+	}
+	var claims struct {
+		Auth struct {
+			AccountID string `json:"chatgpt_account_id"`
+		} `json:"https://api.openai.com/auth"`
+	}
+	if json.Unmarshal(payload, &claims) != nil {
+		return ""
+	}
+	return claims.Auth.AccountID
+}
+
 // fullHeaders 全套浏览器头（image2api baseHeaders 同款）：握手/prepare/生成提交用。
 // extra 里的键值最后写入（覆盖同名）。
 func (b *Browser) fullHeaders(req *browser.Request, credential, path string, extra map[string]string) {
@@ -92,6 +131,7 @@ func (b *Browser) fullHeaders(req *browser.Request, credential, path string, ext
 		"oai-client-build-number":     defaultClientBuildNumber,
 		"oai-client-version":          defaultClientVersion,
 		"oai-device-id":               b.deviceID,
+		"oai-did":                     b.deviceID,
 		"oai-language":                "zh-CN",
 		"oai-session-id":              b.sessionID,
 		"origin":                      "https://chatgpt.com",
@@ -109,8 +149,13 @@ func (b *Browser) fullHeaders(req *browser.Request, credential, path string, ext
 		"sec-fetch-dest":              "empty",
 		"sec-fetch-mode":              "cors",
 		"sec-fetch-site":              "same-origin",
+		"x-oai-mcp-form-version":      "2",
 		"x-openai-target-path":        path,
 		"x-openai-target-route":       path,
+	}
+	// chatgpt-account-id 从凭据 JWT 的 auth claim 解出（2026-10-17 抓包有这个头）
+	if id := accountIDFromJWT(credential); id != "" {
+		hdr["chatgpt-account-id"] = id
 	}
 	for k, v := range hdr {
 		req.AddHeader(k, v)
@@ -167,9 +212,7 @@ func Probe(ctx context.Context, credential, proxy, kind string) (int, []byte, er
 			return 0, nil, fmt.Errorf("反爬握手失败: %w", herr)
 		}
 		const path = "/backend-api/conversation/init"
-		body, _ := json.Marshal(map[string]any{
-			"gizmo_id": nil, "requested_default_model": nil, "conversation_id": nil,
-		})
+		body, _ := json.Marshal(initConversationBody())
 		req, err = b.newReq("POST", "https://chatgpt.com"+path)
 		if err == nil {
 			req.SetBodyBytes(body)

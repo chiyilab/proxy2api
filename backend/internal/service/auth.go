@@ -194,6 +194,7 @@ var endpointPolicies = map[string]authPolicy{
 	"ModelSvc.List":   policyAuthenticated,
 	"ModelSvc.Save":   policyAuthenticated,
 	"ModelSvc.Delete": policyAuthenticated,
+	"ModelSvc.Test":   policyAuthenticated,
 
 	"TokenSvc.List":       policyAuthenticated,
 	"TokenSvc.Create":     policyAuthenticated,
@@ -204,7 +205,10 @@ var endpointPolicies = map[string]authPolicy{
 
 	"LogSvc.List":    policyAuthenticated,
 	"UserSvc.List":   policyAuthenticated,
-	"SystemSvc.Info": policyAuthenticated,
+	"SystemSvc.Info":      policyAuthenticated,
+	"SystemSvc.GetProxy":  policyAuthenticated,
+	"SystemSvc.SaveProxy": policyAuthenticated,
+	"SystemSvc.TestProxy": policyAuthenticated,
 }
 
 // AuthGuard 管理后台唯一鉴权边界：state.token → JWT 校验 + 滑动续签。

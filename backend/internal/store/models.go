@@ -82,6 +82,8 @@ type RequestLog struct {
 	AccountID        *int64  `db:"account_id" json:"accountId"`
 	UpstreamUrl      string  `db:"upstream_url" json:"upstreamUrl"`
 	Error            string  `db:"error" json:"error"`
+	Prompt           string  `db:"prompt" json:"prompt"`
+	Params           string  `db:"params" json:"params"`
 }
 
 type Setting struct {

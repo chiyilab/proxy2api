@@ -126,7 +126,7 @@ onBeforeUnmount(() => {
 .fselect-chip {
   padding: 2.5px 8px;
   border-radius: 7px;
-  background: var(--primary-soft);
+  background: var(--ink-soft);
   color: var(--fg-2);
   font-size: 12px;
   font-weight: 600;
@@ -147,7 +147,7 @@ onBeforeUnmount(() => {
   border-radius: 12px;
   background: var(--surface);
   border: 1px solid var(--surface-3);
-  box-shadow: var(--shadow-xl);
+  box-shadow: var(--shadow-lg);
 }
 .fselect-opt {
   display: flex;
@@ -167,7 +167,7 @@ onBeforeUnmount(() => {
   text-align: left;
 }
 .fselect-opt:hover { background: var(--surface-2); color: var(--fg); }
-.fselect-opt.active { color: var(--accent-strong); }
+.fselect-opt.active { color: var(--ink); }
 
 .pop-enter-active,
 .pop-leave-active { transition: opacity 0.14s ease, transform 0.14s ease; }

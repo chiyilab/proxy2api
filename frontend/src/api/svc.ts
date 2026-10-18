@@ -35,6 +35,7 @@ export const client = {
     adminList: (d?: unknown) => wrap(call<unknown[]>('ModelSvc', 'List', d)),
     save: (d: unknown) => wrap(call('ModelSvc', 'Save', d)),
     delete: (d: unknown) => wrap(call('ModelSvc', 'Delete', d)),
+    test: (d: unknown) => wrap(call<{ kind: string; result: string; account: string; durationMs: number }>('ModelSvc', 'Test', d)),
   },
   tokenSvc: {
     list: (d?: unknown) => wrap(call<unknown[]>('TokenSvc', 'List', d)),
@@ -46,12 +47,12 @@ export const client = {
   },
   systemSvc: {
     info: () => wrap(call<{ storage: string; models: number; accounts: number; version: string; startedAt: string }>('SystemSvc', 'Info')),
+    getProxy: () => wrap(call<{ proxy: string; extract: boolean }>('SystemSvc', 'GetProxy')),
+    saveProxy: (d: unknown) => wrap(call('SystemSvc', 'SaveProxy', d)),
+    testProxy: (d: unknown) => wrap(call<{ spec: string; resolved: string; exitIp: string; latencyMs: number }>('SystemSvc', 'TestProxy', d)),
   },
   logSvc: {
     list: (d: unknown) => wrap(call('LogSvc', 'List', d)),
-  },
-  userSvc: {
-    list: (d?: unknown) => wrap(call<unknown[]>('UserSvc', 'List', d)),
   },
   dashboardSvc: {
     stats: () => wrap(call('DashboardSvc', 'Stats')),

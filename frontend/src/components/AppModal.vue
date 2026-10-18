@@ -33,7 +33,7 @@ const emit = defineEmits(['close'])
 
 <style scoped>
 .modal-mask { position: fixed; inset: 0; z-index: 90; background: rgba(0, 0, 0, 0.3); display: grid; place-items: start center; overflow-y: auto; padding: 40px 16px; }
-.modal { width: min(520px, 100%); padding: 22px; border-radius: 18px; background: var(--surface); border: 1px solid var(--surface-3); box-shadow: var(--shadow-xl); }
+.modal { width: min(520px, 100%); padding: 22px; border-radius: 18px; background: var(--surface); border: 1px solid var(--surface-3); box-shadow: var(--shadow-lg); }
 .modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
 .modal-head h2 { font-size: 16px; font-weight: 800; color: var(--fg); }
 .modal-close { width: 30px; height: 30px; border: none; border-radius: 8px; background: var(--surface-2); color: var(--fg-3); display: grid; place-items: center; cursor: pointer; }

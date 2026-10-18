@@ -188,7 +188,7 @@ func (s *AccountSvc) Add(d dto.AccountAddDto) (dto.AccountAddView, error) {
 			continue
 		}
 		sum := sha256.Sum256([]byte(cred))
-		cipher, err := EncryptKey(s.Cfg.JWTSecret, cred)
+		cipher, err := EncryptKey(s.Cfg.DataSecret, cred)
 		if err != nil {
 			return dto.AccountAddView{}, err
 		}
@@ -224,7 +224,7 @@ func (s *AccountSvc) Add(d dto.AccountAddDto) (dto.AccountAddView, error) {
 		}
 		if newest != nil {
 			created = append(created, s.viewOf(*newest))
-			go probeAccount(s.DB.Q, s.Cfg.JWTSecret, newest.ID, cred, s.Cfg.UpstreamProxy)
+			go probeAccount(s.DB.Q, s.Cfg.DataSecret, newest.ID, cred, "")
 		}
 	}
 	return dto.AccountAddView{Imported: imported, Skipped: skipped, Accounts: created}, nil

@@ -4,8 +4,8 @@ import { client } from '../api/svc'
 import Pagination from '../components/Pagination.vue'
 
 interface LogRow {
-  id: number; createdAt: string; tokenName: string; accountName: string
-  upstreamUrl: string; model: string; durationMs: number; status: string; clientIp: string; error: string
+  id: number; createdAt: string; accountName: string
+  model: string; prompt: string; params: string; durationMs: number; status: string; error: string
 }
 
 const rows = ref<LogRow[]>([])
@@ -20,6 +20,7 @@ const statusTag: Record<string, string> = { succeeded: 'ok', failed: 'err', runn
 const statusText: Record<string, string> = { succeeded: '成功', failed: '失败', running: '进行中' }
 
 function fmtMs(ms: number) {
+  if (ms <= 0) return '-'
   if (ms >= 1000) return (ms / 1000).toFixed(2) + 's'
   return ms + 'ms'
 }
@@ -48,7 +49,7 @@ onMounted(load)
     <header class="page-head">
       <div>
         <h1>调用日志</h1>
-        <p>/v1 转发记录 · 模型 / 账号 / 上游地址 / 耗时 / 状态</p>
+        <p>/v1 转发记录 · 提示词 / 模型 / 参数 / 账号 / 耗时 / 状态</p>
       </div>
       <button class="btn-ghost" :disabled="loading" @click="load">刷新</button>
     </header>
@@ -58,32 +59,29 @@ onMounted(load)
         <table>
           <thead>
             <tr>
-              <th>时间</th>
-              <th>令牌</th>
+              <th>提示词</th>
               <th>模型</th>
+              <th>参数</th>
               <th>账号</th>
-              <th>上游地址</th>
+              <th>时间</th>
               <th class="ta-r">耗时</th>
               <th>状态</th>
-              <th>调用方 IP</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="r in rows" :key="r.id">
-              <td class="mono dim">{{ r.createdAt }}</td>
-              <td>{{ r.tokenName || '—' }}</td>
-              <td class="mono">{{ r.model }}</td>
+              <td><div class="prompt-cell" :title="r.prompt || ''">{{ r.prompt || '—' }}</div></td>
+              <td><span class="mono">{{ r.model }}</span></td>
+              <td><span class="param-cell mono" :title="r.params || ''">{{ r.params || '—' }}</span></td>
               <td>{{ r.accountName || '—' }}</td>
-              <td><code class="mono url-cell">{{ r.upstreamUrl || '—' }}</code></td>
+              <td class="mono dim">{{ r.createdAt }}</td>
               <td class="ta-r num">{{ fmtMs(r.durationMs) }}</td>
               <td>
                 <span class="tag" :class="statusTag[r.status] || 'off'" :title="r.error || ''">{{ statusText[r.status] || r.status }}</span>
-                <div v-if="r.error" class="err-sub">{{ r.error }}</div>
               </td>
-              <td class="mono dim">{{ r.clientIp || '—' }}</td>
             </tr>
-            <tr v-if="loading"><td colspan="8" class="empty">正在加载日志…</td></tr>
-            <tr v-else-if="!rows.length"><td colspan="8" class="empty">还没有调用记录</td></tr>
+            <tr v-if="loading"><td colspan="7" class="empty">正在加载日志…</td></tr>
+            <tr v-else-if="!rows.length"><td colspan="7" class="empty">还没有调用记录</td></tr>
           </tbody>
         </table>
       </div>
@@ -93,9 +91,15 @@ onMounted(load)
 </template>
 
 <style scoped>
-.url-cell { color: var(--info); font-size: 12px; }
-.err-sub {
-  margin-top: 3px; font-size: 11px; color: var(--err);
-  max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+.param-cell {
+  font-size: 12px; color: var(--fg-3); white-space: nowrap;
+}
+.prompt-cell {
+  max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12.5px; color: var(--fg-2);
+}
+.tag.err[title]:not([title=""]),
+.tag.err[data-tip] {
+  cursor: help;
 }
 </style>

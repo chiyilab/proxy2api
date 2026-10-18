@@ -4,17 +4,50 @@ import { client } from '../api/svc'
 import AppIcon from '../components/AppIcon.vue'
 
 interface SysInfo { storage: string; models: number; accounts: number; version: string; startedAt: string }
+interface ProxyTest { spec: string; resolved: string; exitIp: string; latencyMs: number }
 
 const info = ref<SysInfo | null>(null)
 const pw = ref({ old: '', next: '', confirm: '' })
 const busy = ref(false)
 const pwMsg = ref<{ ok: boolean; text: string } | null>(null)
 
+// ---- 上游代理 ----
+const proxySpec = ref('')
+const proxyBusy = ref(false)
+const proxyTesting = ref(false)
+const proxyMsg = ref<{ ok: boolean; text: string } | null>(null)
+const proxyTest = ref<ProxyTest | null>(null)
+
 const storageText: Record<string, string> = { rustfs: 'RustFS 对象存储', sqlite: '本地 SQLite 兜底' }
 
 async function load() {
   const r = await client.systemSvc.info()
   if (r.status === 0) info.value = r.data as SysInfo
+  const pr = await client.systemSvc.getProxy()
+  if (pr.status === 0 && pr.data) proxySpec.value = pr.data.proxy
+}
+
+async function saveProxy() {
+  proxyMsg.value = null
+  proxyBusy.value = true
+  const r = await client.systemSvc.saveProxy({ proxy: proxySpec.value.trim() })
+  proxyBusy.value = false
+  proxyMsg.value = r.status === 0
+    ? { ok: true, text: '已保存，下次调用生效' }
+    : { ok: false, text: r.msg || '保存失败' }
+}
+
+async function testProxy() {
+  proxyMsg.value = null
+  proxyTest.value = null
+  proxyTesting.value = true
+  const r = await client.systemSvc.testProxy({ proxy: proxySpec.value.trim() })
+  proxyTesting.value = false
+  if (r.status === 0 && r.data) {
+    proxyTest.value = r.data
+  } else {
+    proxyMsg.value = { ok: false, text: r.msg || '测试失败' }
+  }
 }
 
 async function changePw() {
@@ -95,6 +128,35 @@ onMounted(load)
           </dl>
         </div>
       </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <div class="panel-title">上游代理</div>
+            <div class="panel-sub">仅生成请求走代理 · 探测 / 配额 / 下载均直连</div>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="field">
+            <span>代理地址</span>
+            <input v-model="proxySpec" placeholder="留空直连" />
+            <span class="hint">
+              静态代理：<code class="mono">socks5://host:port</code> / <code class="mono">http://host:port</code><br />
+              cyi-box 提取链接：<code class="mono">http://host:port/v1/proxy?key=pk_...</code>（自动识别，每次取实测活代理）
+            </span>
+          </div>
+          <div v-if="proxyTest" class="proxy-result">
+            <div class="info-row"><dt>出口 IP</dt><dd class="mono">{{ proxyTest.exitIp || '—' }}</dd></div>
+            <div class="info-row"><dt>耗时</dt><dd class="mono">{{ proxyTest.latencyMs }}ms</dd></div>
+            <div v-if="proxyTest.resolved" class="info-row"><dt>实际代理</dt><dd class="mono">{{ proxyTest.resolved }}</dd></div>
+          </div>
+          <div v-if="proxyMsg" class="pw-msg" :class="{ ok: proxyMsg.ok }">{{ proxyMsg.text }}</div>
+          <div class="btn-row">
+            <button class="btn-ink" :disabled="proxyBusy" @click="saveProxy">{{ proxyBusy ? '保存中…' : '保存' }}</button>
+            <button class="btn-ghost" :disabled="proxyTesting" @click="testProxy">{{ proxyTesting ? '测试中…' : '测试' }}</button>
+          </div>
+        </div>
+      </section>
     </div>
   </div>
 </template>
@@ -112,4 +174,7 @@ onMounted(load)
 .info-row:last-child { border-bottom: 0; }
 .info-row dt { width: 88px; flex-shrink: 0; font-size: 12.5px; color: var(--fg-3); }
 .info-row dd { margin: 0; font-size: 13px; color: var(--fg); }
+.btn-row { display: flex; gap: 10px; }
+.proxy-result { margin-bottom: 12px; border: 1px solid var(--hairline); border-radius: 10px; padding: 4px 14px; }
+.proxy-result .info-row dt { width: 64px; }
 </style>

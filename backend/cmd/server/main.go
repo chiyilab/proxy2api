@@ -57,6 +57,9 @@ func main() {
 
 	// /v1 上游协议面：号池对 vividai 渠道暴露的接入点（uploads/models/balance/generate）。
 	db := mustWired(fun.Wired[platform.DB]())
+	// 落库数据加密密钥：独立于 JWT_SECRET，未配置时持久化到 settings，
+	// 否则重启换密钥、已存账号凭据全部解不开。
+	cfg.DataSecret = service.ResolveDataSecret(db.Q, cfg)
 	if err := handler.RegisterV1Routes(f, &handler.V1{
 		Q:      db.Q,
 		RustFS: mustWired(fun.Wired[platform.RustFS]()),
@@ -76,6 +79,10 @@ func main() {
 			_ = db.Q.DeleteBlobsBefore(context.Background(), cutoff)
 		}
 	}()
+
+	// 限额账号巡检：每分钟探测 limited 号，额度恢复自动回池
+	// （对齐老 vividai maintainer 的 RunOpenAIQuotaMaintenance）。
+	go service.RunQuotaMaintenance(context.Background(), db, cfg.DataSecret, "")
 
 	addr := ":" + cfg.Port
 	log.Printf("server starting on %s", addr)

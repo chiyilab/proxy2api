@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { getToken } from '../api/client'
+import { saveRedirect } from '../utils/redirect'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -14,7 +15,6 @@ const router = createRouter({
         { path: 'pool', name: 'pool', component: () => import('../views/PoolView.vue'), meta: { title: '号池管理' } },
         { path: 'models', name: 'models', component: () => import('../views/ModelsView.vue'), meta: { title: '模型管理' } },
         { path: 'logs', name: 'logs', component: () => import('../views/LogsView.vue'), meta: { title: '调用日志' } },
-        { path: 'users', name: 'users', component: () => import('../views/UsersView.vue'), meta: { title: '用户管理' } },
         { path: 'settings', name: 'settings', component: () => import('../views/SettingsView.vue'), meta: { title: '系统设置' } },
       ],
     },
@@ -27,7 +27,9 @@ router.beforeEach((to) => {
   if (to.name === 'login') {
     return authed ? { name: 'dashboard' } : true
   }
-  return authed ? true : { name: 'login', query: to.fullPath === '/' ? {} : { redirect: to.fullPath } }
+  if (authed) return true
+  if (to.fullPath !== '/') saveRedirect(to.fullPath)
+  return { name: 'login' }
 })
 
 export default router

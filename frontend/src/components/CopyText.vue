@@ -25,5 +25,5 @@ async function copy() {
 
 <style scoped>
 .copy-text.enabled { cursor: pointer; }
-.copy-text.enabled:hover { color: var(--accent); }
+.copy-text.enabled:hover { color: var(--info); }
 </style>

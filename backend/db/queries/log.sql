@@ -1,8 +1,14 @@
 -- name: InsertRequestLog :one
 INSERT INTO request_logs
-    (token_id, channel_id, account_id, upstream_url, model, prompt_tokens, completion_tokens, cost, duration_ms, status, client_ip, error)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    (token_id, channel_id, account_id, upstream_url, model, prompt, params, prompt_tokens, completion_tokens, cost, duration_ms, status, client_ip, error)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 RETURNING id;
+
+-- name: UpdateRequestLog :exec
+UPDATE request_logs SET status = ?, duration_ms = ?, error = ?, account_id = ? WHERE id = ?;
+
+-- name: SetRequestLogAccount :exec
+UPDATE request_logs SET account_id = ? WHERE id = ?;
 
 -- name: ListRequestLogs :many
 SELECT * FROM request_logs

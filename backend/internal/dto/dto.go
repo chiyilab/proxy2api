@@ -23,6 +23,8 @@ type LogView struct {
 	AccountName string `json:"accountName"`
 	UpstreamURL string `json:"upstreamUrl"`
 	Model       string `json:"model"`
+	Prompt      string `json:"prompt"`
+	Params      string `json:"params"`
 	DurationMs  int64  `json:"durationMs"`
 	Status      string `json:"status"`
 	ClientIP    string `json:"clientIp"`

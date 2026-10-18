@@ -105,7 +105,7 @@ type ChannelSvc struct {
 }
 
 func (s *ChannelSvc) decrypt(ch store.Channel) (string, error) {
-	return DecryptKey(s.Cfg.JWTSecret, ch.ApiKey)
+	return DecryptKey(s.Cfg.DataSecret, ch.ApiKey)
 }
 
 // List 账号列表（对齐老账号池：search/enabled 过滤 + 分页，最新在前）。
@@ -187,7 +187,7 @@ func (s *ChannelSvc) List(d dto.ChannelListDto) (dto.ChannelListView, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			apiKey, err := DecryptKey(s.Cfg.JWTSecret, pageRows[i].ApiKey)
+			apiKey, err := DecryptKey(s.Cfg.DataSecret, pageRows[i].ApiKey)
 			if err != nil {
 				return
 			}
@@ -224,7 +224,7 @@ func (s *ChannelSvc) Save(d dto.SaveChannelDto) (dto.ChannelView, error) {
 		if strings.TrimSpace(d.ApiKey) == "" {
 			return dto.ChannelView{}, fun.Error(4001, "请填写 API Key")
 		}
-		cipher, err := EncryptKey(s.Cfg.JWTSecret, d.ApiKey)
+		cipher, err := EncryptKey(s.Cfg.DataSecret, d.ApiKey)
 		if err != nil {
 			return dto.ChannelView{}, err
 		}
@@ -247,7 +247,7 @@ func (s *ChannelSvc) Save(d dto.SaveChannelDto) (dto.ChannelView, error) {
 	}
 	apiKey := ch.ApiKey
 	if strings.TrimSpace(d.ApiKey) != "" {
-		cipher, err := EncryptKey(s.Cfg.JWTSecret, d.ApiKey)
+		cipher, err := EncryptKey(s.Cfg.DataSecret, d.ApiKey)
 		if err != nil {
 			return dto.ChannelView{}, err
 		}
@@ -379,7 +379,9 @@ func (s *ChannelSvc) ImportModels(d dto.ImportChannelModelsDto) error {
 
 type ModelSvc struct {
 	fun.Ctx
-	DB *platform.DB
+	DB     *platform.DB
+	RustFS *platform.RustFS
+	Cfg    *config.Config `fun:"auto"`
 }
 
 // List 模型行：spec 解码 + 本端成功调用数（号池内模型，不绑渠道）。
@@ -542,6 +544,7 @@ type SystemSvc struct {
 	fun.Ctx
 	DB     *platform.DB
 	RustFS *platform.RustFS
+	Cfg    *config.Config `fun:"auto"`
 }
 
 func (s *SystemSvc) Info() (dto.SystemInfoView, error) {
@@ -605,8 +608,8 @@ func (s *LogSvc) List(d dto.LogListDto) (dto.LogListView, error) {
 	items := make([]dto.LogView, 0, len(rows))
 	for _, r := range rows {
 		v := dto.LogView{
-			ID: r.ID, CreatedAt: r.CreatedAt, Model: r.Model,
-			UpstreamURL: r.UpstreamUrl, DurationMs: r.DurationMs, Status: r.Status,
+			ID: r.ID, CreatedAt: r.CreatedAt, Model: r.Model, Prompt: r.Prompt,
+			Params: r.Params, UpstreamURL: r.UpstreamUrl, DurationMs: r.DurationMs, Status: r.Status,
 			Error: r.Error,
 		}
 		if r.TokenID != nil {

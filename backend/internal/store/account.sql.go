@@ -29,6 +29,21 @@ func (q *Queries) AccountOutcome(ctx context.Context, arg AccountOutcomeParams) 
 	return err
 }
 
+const consumeAccountQuota = `-- name: ConsumeAccountQuota :execrows
+UPDATE provider_accounts
+SET quota_remaining = max(quota_remaining - 1, 0)
+WHERE id = ? AND quota_remaining IS NOT NULL
+`
+
+// success-only consumption (floor 0): failures cost nothing.
+func (q *Queries) ConsumeAccountQuota(ctx context.Context, id int64) (int64, error) {
+	result, err := q.db.ExecContext(ctx, consumeAccountQuota, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const countProviderAccounts = `-- name: CountProviderAccounts :one
 SELECT count(*) FROM provider_accounts
 `
@@ -120,11 +135,61 @@ func (q *Queries) InsertProviderAccount(ctx context.Context, arg InsertProviderA
 const listDispatchableAccounts = `-- name: ListDispatchableAccounts :many
 SELECT id, provider, name, credential, credential_hash, weight, concurrency, status, note, active, running_count, success_count, failed_count, points_remaining, quota_remaining, quota_reset_at, created_at, last_used_at FROM provider_accounts
 WHERE provider = ? AND status = 'normal' AND active = 1
-ORDER BY weight ASC, id ASC
+ORDER BY last_used_at ASC, id ASC
 `
 
+// dispatch order matches legacy vividai: round-robin by last_used_at (least
+// recently picked first); weight is display-only, not part of ordering.
 func (q *Queries) ListDispatchableAccounts(ctx context.Context, provider string) ([]ProviderAccount, error) {
 	rows, err := q.db.QueryContext(ctx, listDispatchableAccounts, provider)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProviderAccount
+	for rows.Next() {
+		var i ProviderAccount
+		if err := rows.Scan(
+			&i.ID,
+			&i.Provider,
+			&i.Name,
+			&i.Credential,
+			&i.CredentialHash,
+			&i.Weight,
+			&i.Concurrency,
+			&i.Status,
+			&i.Note,
+			&i.Active,
+			&i.RunningCount,
+			&i.SuccessCount,
+			&i.FailedCount,
+			&i.PointsRemaining,
+			&i.QuotaRemaining,
+			&i.QuotaResetAt,
+			&i.CreatedAt,
+			&i.LastUsedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLimitedAccounts = `-- name: ListLimitedAccounts :many
+SELECT id, provider, name, credential, credential_hash, weight, concurrency, status, note, active, running_count, success_count, failed_count, points_remaining, quota_remaining, quota_reset_at, created_at, last_used_at FROM provider_accounts
+WHERE status = 'limited' AND provider = 'openai'
+ORDER BY id ASC
+`
+
+func (q *Queries) ListLimitedAccounts(ctx context.Context) ([]ProviderAccount, error) {
+	rows, err := q.db.QueryContext(ctx, listLimitedAccounts)
 	if err != nil {
 		return nil, err
 	}
@@ -211,6 +276,41 @@ func (q *Queries) ListProviderAccounts(ctx context.Context) ([]ProviderAccount, 
 	return items, nil
 }
 
+const markAccountLimited = `-- name: MarkAccountLimited :execrows
+UPDATE provider_accounts
+SET status = 'limited', active = 0, quota_remaining = 0,
+    quota_reset_at = ?, note = ?
+WHERE id = ? AND provider = 'openai'
+`
+
+type MarkAccountLimitedParams struct {
+	QuotaResetAt *int64 `db:"quota_reset_at" json:"quotaResetAt"`
+	Note         string `db:"note" json:"note"`
+	ID           int64  `db:"id" json:"id"`
+}
+
+func (q *Queries) MarkAccountLimited(ctx context.Context, arg MarkAccountLimitedParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markAccountLimited, arg.QuotaResetAt, arg.Note, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const recoverAccount = `-- name: RecoverAccount :execrows
+UPDATE provider_accounts
+SET status = 'normal', active = 1, note = ''
+WHERE id = ?
+`
+
+func (q *Queries) RecoverAccount(ctx context.Context, id int64) (int64, error) {
+	result, err := q.db.ExecContext(ctx, recoverAccount, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const setAccountActive = `-- name: SetAccountActive :exec
 UPDATE provider_accounts SET active = ? WHERE id = ?
 `
@@ -277,6 +377,26 @@ func (q *Queries) SumAccountQuota(ctx context.Context) (interface{}, error) {
 	var coalesce interface{}
 	err := row.Scan(&coalesce)
 	return coalesce, err
+}
+
+const syncAccountQuota = `-- name: SyncAccountQuota :execrows
+UPDATE provider_accounts
+SET quota_remaining = ?, quota_reset_at = ?
+WHERE id = ? AND provider = 'openai'
+`
+
+type SyncAccountQuotaParams struct {
+	QuotaRemaining *int64 `db:"quota_remaining" json:"quotaRemaining"`
+	QuotaResetAt   *int64 `db:"quota_reset_at" json:"quotaResetAt"`
+	ID             int64  `db:"id" json:"id"`
+}
+
+func (q *Queries) SyncAccountQuota(ctx context.Context, arg SyncAccountQuotaParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, syncAccountQuota, arg.QuotaRemaining, arg.QuotaResetAt, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const updateProviderAccount = `-- name: UpdateProviderAccount :exec

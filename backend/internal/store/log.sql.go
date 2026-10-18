@@ -22,8 +22,8 @@ func (q *Queries) CountRequestLogs(ctx context.Context) (int64, error) {
 
 const insertRequestLog = `-- name: InsertRequestLog :one
 INSERT INTO request_logs
-    (token_id, channel_id, account_id, upstream_url, model, prompt_tokens, completion_tokens, cost, duration_ms, status, client_ip, error)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    (token_id, channel_id, account_id, upstream_url, model, prompt, params, prompt_tokens, completion_tokens, cost, duration_ms, status, client_ip, error)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 RETURNING id
 `
 
@@ -33,6 +33,8 @@ type InsertRequestLogParams struct {
 	AccountID        *int64  `db:"account_id" json:"accountId"`
 	UpstreamUrl      string  `db:"upstream_url" json:"upstreamUrl"`
 	Model            string  `db:"model" json:"model"`
+	Prompt           string  `db:"prompt" json:"prompt"`
+	Params           string  `db:"params" json:"params"`
 	PromptTokens     int64   `db:"prompt_tokens" json:"promptTokens"`
 	CompletionTokens int64   `db:"completion_tokens" json:"completionTokens"`
 	Cost             float64 `db:"cost" json:"cost"`
@@ -49,6 +51,8 @@ func (q *Queries) InsertRequestLog(ctx context.Context, arg InsertRequestLogPara
 		arg.AccountID,
 		arg.UpstreamUrl,
 		arg.Model,
+		arg.Prompt,
+		arg.Params,
 		arg.PromptTokens,
 		arg.CompletionTokens,
 		arg.Cost,
@@ -63,7 +67,7 @@ func (q *Queries) InsertRequestLog(ctx context.Context, arg InsertRequestLogPara
 }
 
 const listRequestLogs = `-- name: ListRequestLogs :many
-SELECT id, token_id, channel_id, model, prompt_tokens, completion_tokens, cost, duration_ms, status, client_ip, created_at, account_id, upstream_url, error FROM request_logs
+SELECT id, token_id, channel_id, model, prompt_tokens, completion_tokens, cost, duration_ms, status, client_ip, created_at, account_id, upstream_url, error, prompt, params FROM request_logs
 ORDER BY id DESC
 LIMIT ? OFFSET ?
 `
@@ -97,6 +101,8 @@ func (q *Queries) ListRequestLogs(ctx context.Context, arg ListRequestLogsParams
 			&i.AccountID,
 			&i.UpstreamUrl,
 			&i.Error,
+			&i.Prompt,
+			&i.Params,
 		); err != nil {
 			return nil, err
 		}
@@ -130,4 +136,41 @@ func (q *Queries) RequestLogStats(ctx context.Context, createdAt string) (Reques
 	var i RequestLogStatsRow
 	err := row.Scan(&i.Calls, &i.Cost, &i.Failed)
 	return i, err
+}
+
+const setRequestLogAccount = `-- name: SetRequestLogAccount :exec
+UPDATE request_logs SET account_id = ? WHERE id = ?
+`
+
+type SetRequestLogAccountParams struct {
+	AccountID *int64 `db:"account_id" json:"accountId"`
+	ID        int64  `db:"id" json:"id"`
+}
+
+func (q *Queries) SetRequestLogAccount(ctx context.Context, arg SetRequestLogAccountParams) error {
+	_, err := q.db.ExecContext(ctx, setRequestLogAccount, arg.AccountID, arg.ID)
+	return err
+}
+
+const updateRequestLog = `-- name: UpdateRequestLog :exec
+UPDATE request_logs SET status = ?, duration_ms = ?, error = ?, account_id = ? WHERE id = ?
+`
+
+type UpdateRequestLogParams struct {
+	Status     string `db:"status" json:"status"`
+	DurationMs int64  `db:"duration_ms" json:"durationMs"`
+	Error      string `db:"error" json:"error"`
+	AccountID  *int64 `db:"account_id" json:"accountId"`
+	ID         int64  `db:"id" json:"id"`
+}
+
+func (q *Queries) UpdateRequestLog(ctx context.Context, arg UpdateRequestLogParams) error {
+	_, err := q.db.ExecContext(ctx, updateRequestLog,
+		arg.Status,
+		arg.DurationMs,
+		arg.Error,
+		arg.AccountID,
+		arg.ID,
+	)
+	return err
 }

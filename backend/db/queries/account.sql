@@ -25,9 +25,11 @@ UPDATE provider_accounts SET status = ?, note = ? WHERE id = ?;
 DELETE FROM provider_accounts WHERE id = ?;
 
 -- name: ListDispatchableAccounts :many
+-- dispatch order matches legacy vividai: round-robin by last_used_at (least
+-- recently picked first); weight is display-only, not part of ordering.
 SELECT * FROM provider_accounts
 WHERE provider = ? AND status = 'normal' AND active = 1
-ORDER BY weight ASC, id ASC;
+ORDER BY last_used_at ASC, id ASC;
 
 -- name: IncrAccountRunning :exec
 UPDATE provider_accounts SET running_count = running_count + 1, last_used_at = datetime('now') WHERE id = ?;
@@ -48,3 +50,30 @@ WHERE id = ?;
 -- name: SumAccountQuota :one
 SELECT coalesce(sum(quota_remaining), 0) FROM provider_accounts
 WHERE status = 'normal' AND active = 1;
+
+-- name: ConsumeAccountQuota :execrows
+-- success-only consumption (floor 0): failures cost nothing.
+UPDATE provider_accounts
+SET quota_remaining = max(quota_remaining - 1, 0)
+WHERE id = ? AND quota_remaining IS NOT NULL;
+
+-- name: MarkAccountLimited :execrows
+UPDATE provider_accounts
+SET status = 'limited', active = 0, quota_remaining = 0,
+    quota_reset_at = ?, note = ?
+WHERE id = ? AND provider = 'openai';
+
+-- name: ListLimitedAccounts :many
+SELECT * FROM provider_accounts
+WHERE status = 'limited' AND provider = 'openai'
+ORDER BY id ASC;
+
+-- name: SyncAccountQuota :execrows
+UPDATE provider_accounts
+SET quota_remaining = ?, quota_reset_at = ?
+WHERE id = ? AND provider = 'openai';
+
+-- name: RecoverAccount :execrows
+UPDATE provider_accounts
+SET status = 'normal', active = 1, note = ''
+WHERE id = ?;

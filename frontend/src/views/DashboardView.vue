@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { NIcon } from 'naive-ui'
 import { PulseOutline, LayersOutline, WalletOutline, AlertCircleOutline, CubeOutline } from '@vicons/ionicons5'
 import { client } from '../api/svc'
+import AppIcon from '../components/AppIcon.vue'
+import message from '../utils/message'
+import { copyText } from '../utils/clipboard'
 
 interface Stats {
   todayCalls: number
@@ -16,20 +19,26 @@ interface Stats {
 }
 
 interface LogRow {
-  id: number; createdAt: string; tokenName: string; accountName: string
-  upstreamUrl: string; model: string; durationMs: number; status: string; clientIp: string
+  id: number; createdAt: string; accountName: string
+  model: string; durationMs: number; status: string
 }
 
 const stats = ref<Stats | null>(null)
 const logs = ref<LogRow[]>([])
 const loading = ref(true)
 
-// ---- 接入密钥引导 ----
+// ---- 接入密钥：单密钥制，样式对齐 vivid 设置页 API Key 区块 ----
+const API_KEY_LEN = 44 // v2k_ + 40 位十六进制，与后端生成格式一致
 interface KeyState { exists: boolean; keyPrefix: string; name: string; enabled: boolean }
 const apiKey = ref<KeyState | null>(null)
 const freshKey = ref('')
 const regenBusy = ref(false)
-const baseUrl = location.origin + '/v1'
+const copied = ref('')
+
+// 已有密钥不回显明文：前缀 + 定长圆点遮罩
+const maskedKey = computed(() =>
+  apiKey.value ? apiKey.value.keyPrefix + '•'.repeat(Math.max(API_KEY_LEN - apiKey.value.keyPrefix.length, 0)) : ''
+)
 
 async function loadKey() {
   const r = await client.tokenSvc.default()
@@ -37,18 +46,29 @@ async function loadKey() {
 }
 
 async function regen() {
-  if (apiKey.value?.exists && !confirm('重建密钥会使旧密钥立即失效，确定？')) return
+  if (apiKey.value?.exists && !confirm('重新生成会让旧密钥立刻失效，确定？')) return
   regenBusy.value = true
   const r = await client.tokenSvc.regenerate()
   regenBusy.value = false
   if (r.status === 0 && r.data) {
     freshKey.value = r.data.key
+    copied.value = ''
+    message.success('密钥已生成，完整内容仅此一次显示，请立即复制保存')
     loadKey()
+  } else {
+    message.error(r.msg || '生成失败，请重试')
   }
 }
 
-async function copy(text: string) {
-  try { await navigator.clipboard.writeText(text) } catch { /* 剪贴板不可用时忽略 */ }
+let copiedTimer: ReturnType<typeof setTimeout> | undefined
+async function copyField(text: string) {
+  if (await copyText(text)) {
+    copied.value = 'key'
+    clearTimeout(copiedTimer)
+    copiedTimer = setTimeout(() => (copied.value = ''), 1600)
+  } else {
+    message.error('复制失败')
+  }
 }
 
 const cards = () => [
@@ -99,36 +119,55 @@ onMounted(async () => {
       </div>
     </section>
 
-    <!-- 接入密钥引导：单密钥制，vivid 渠道配置从这里抄 -->
+    <!-- 接入密钥：单密钥制，vivid 渠道配置从这里抄 -->
     <section class="panel key-panel">
       <div class="panel-head">
         <div>
           <div class="panel-title">接入密钥</div>
-          <div class="panel-sub">vivid 渠道 → 上游地址填 /v1，Bearer 填此密钥</div>
+          <div class="panel-sub">vivid 渠道 → 上游地址填 本站点/v1，Bearer 填此密钥</div>
         </div>
-        <button class="btn-ghost" :disabled="regenBusy" @click="regen">
-          {{ regenBusy ? '生成中…' : apiKey?.exists ? '重建密钥' : '生成接入密钥' }}
-        </button>
       </div>
       <div class="key-body">
-        <div v-if="freshKey" class="key-fresh">
-          <div class="field"><span>新密钥（只显示这一次，请立即保存）</span></div>
-          <button class="key-full mono" @click="copy(freshKey)" title="点击复制">{{ freshKey }}</button>
+        <div class="key-box">
+          <span class="key-label">当前密钥</span>
+
+          <template v-if="freshKey">
+            <!-- 刚生成：完整密钥仅此一次展示 -->
+            <div class="key-value">
+              <code>{{ freshKey }}</code>
+              <button class="key-copy" @click="copyField(freshKey)">
+                <AppIcon name="copy" :size="13" />
+                {{ copied === 'key' ? '已复制' : '复制' }}
+              </button>
+            </div>
+            <button class="key-btn ghost" :disabled="regenBusy" @click="regen">
+              <AppIcon name="zap" :size="13" />
+              {{ regenBusy ? '生成中…' : '重新生成' }}
+            </button>
+          </template>
+
+          <template v-else-if="apiKey?.exists">
+            <!-- 已有密钥：前缀 + 定长圆点，明文不再下发 -->
+            <div class="key-value">
+              <code>{{ maskedKey }}</code>
+              <span class="tag" :class="apiKey.enabled ? 'ok' : 'off'">{{ apiKey.enabled ? '启用中' : '已停用' }}</span>
+            </div>
+            <button class="key-btn ghost" :disabled="regenBusy" @click="regen">
+              <AppIcon name="zap" :size="13" />
+              {{ regenBusy ? '生成中…' : '重新生成' }}
+            </button>
+          </template>
+
+          <template v-else>
+            <span class="key-empty">还没有密钥 — 点「生成」自动生成</span>
+            <button class="key-btn" :disabled="regenBusy" @click="regen">
+              <AppIcon name="zap" :size="13" />
+              {{ regenBusy ? '生成中…' : '生成接入密钥' }}
+            </button>
+          </template>
         </div>
-        <div v-else-if="apiKey?.exists" class="key-row">
-          <div class="key-item">
-            <span class="key-label">密钥</span>
-            <code class="mono key-mask">{{ apiKey.keyPrefix }}••••••••••••••••••••••••••••••••</code>
-            <span class="tag" :class="apiKey.enabled ? 'ok' : 'off'">{{ apiKey.enabled ? '启用中' : '已停用' }}</span>
-          </div>
-          <div class="key-item">
-            <span class="key-label">上游地址</span>
-            <button class="mono url" @click="copy(baseUrl)" title="点击复制">{{ baseUrl }}</button>
-          </div>
-        </div>
-        <div v-else class="key-empty">
-          <p>还没有接入密钥。点右上角「生成接入密钥」，把它填到 vivid 的渠道配置里即可开始调用。</p>
-        </div>
+
+        <p class="key-note">密钥由系统随机生成，不能手动填写；完整内容仅生成时显示一次。重新生成会让旧密钥立刻失效。</p>
       </div>
     </section>
 
@@ -145,7 +184,6 @@ onMounted(async () => {
           <thead>
             <tr>
               <th>时间</th>
-              <th>令牌</th>
               <th>模型</th>
               <th>账号</th>
               <th class="ta-r">耗时</th>
@@ -155,14 +193,13 @@ onMounted(async () => {
           <tbody>
             <tr v-for="r in logs" :key="r.id">
               <td class="mono">{{ fmtTime(r.createdAt) }}</td>
-              <td>{{ r.tokenName || '—' }}</td>
               <td class="mono">{{ r.model }}</td>
               <td>{{ r.accountName || '—' }}</td>
               <td class="ta-r num">{{ r.durationMs }}ms</td>
               <td><span class="tag" :class="statusTag[r.status] || 'off'">{{ statusText[r.status] || r.status }}</span></td>
             </tr>
-            <tr v-if="loading"><td colspan="6" class="empty">加载中…</td></tr>
-            <tr v-else-if="!logs.length"><td colspan="6" class="empty">还没有调用记录</td></tr>
+            <tr v-if="loading"><td colspan="5" class="empty">加载中…</td></tr>
+            <tr v-else-if="!logs.length"><td colspan="5" class="empty">还没有调用记录</td></tr>
           </tbody>
         </table>
       </div>
@@ -175,22 +212,43 @@ onMounted(async () => {
 .more-link:hover { color: var(--fg); }
 
 .key-panel { margin-bottom: 16px; }
-.key-body { padding: 16px 20px; }
-.key-row { display: flex; flex-direction: column; gap: 10px; }
-.key-item { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.key-label { width: 64px; font-size: 12.5px; color: var(--fg-3); flex-shrink: 0; }
-.key-mask { font-size: 13px; color: var(--fg); letter-spacing: 0.02em; }
-.url {
-  border: 0; background: var(--ink-soft); padding: 5px 11px; border-radius: 8px;
-  font-size: 12.5px; color: var(--info); cursor: pointer; font-family: 'JetBrains Mono', Consolas, monospace;
+.key-body { padding: 16px 20px; display: flex; flex-direction: column; gap: 10px; }
+
+/* vivid API Key 区块：标签 + 值 + 复制/生成按钮同行 */
+.key-box {
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  padding: 14px 16px; border-radius: 12px;
+  background: var(--surface-2); border: 1px solid var(--hairline);
 }
-.url:hover { background: rgba(51, 98, 143, 0.14); }
-.key-fresh .key-full {
-  display: block; width: 100%; box-sizing: border-box; text-align: left;
-  padding: 13px 15px; border-radius: 10px; border: 1px dashed var(--hairline-2);
-  background: var(--surface-2); color: var(--fg); font-size: 13px;
-  word-break: break-all; cursor: pointer;
+.key-label { font-size: 12.5px; font-weight: 700; color: var(--fg-3); flex-shrink: 0; }
+.key-empty { flex: 1; font-size: 13px; color: var(--fg-3); }
+.key-value { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; }
+.key-value code {
+  font-size: 13px; font-weight: 600; color: var(--fg);
+  font-family: 'JetBrains Mono', 'SF Mono', Consolas, monospace;
+  word-break: break-all; letter-spacing: 0.02em;
 }
-.key-fresh .key-full:hover { border-color: var(--ink); }
-.key-empty p { margin: 0; font-size: 13px; color: var(--fg-3); line-height: 1.7; }
+.key-copy {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 5px 11px; border: 1px solid var(--hairline); border-radius: 8px;
+  background: var(--surface); color: var(--fg-2);
+  font-family: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease; flex-shrink: 0;
+}
+.key-copy:hover { border-color: var(--ink); color: var(--fg); }
+
+.key-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 8px 16px; border: none; border-radius: 10px;
+  color: #f5f3ef; background: var(--grad-ink);
+  font-family: inherit; font-size: 13px; font-weight: 700; cursor: pointer;
+  box-shadow: 0 1px 3px rgba(23, 21, 17, 0.25);
+  transition: transform 0.15s ease, box-shadow 0.15s ease; flex-shrink: 0;
+}
+.key-btn:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 4px 14px rgba(23, 21, 17, 0.3); }
+.key-btn.ghost { background: var(--surface); color: var(--fg-2); border: 1px solid var(--hairline); box-shadow: none; }
+.key-btn.ghost:hover:not(:disabled) { border-color: var(--hairline-2); color: var(--fg); transform: none; box-shadow: none; }
+.key-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.key-note { margin: 2px 0 0; font-size: 12.5px; line-height: 1.6; color: var(--fg-3); }
 </style>

@@ -15,6 +15,8 @@ import {
 } from '@vicons/ionicons5'
 
 import { call, clearSession, getUser } from '../api/client'
+import BrandLogo from '../components/BrandLogo.vue'
+import BrandWordmark from '../components/BrandWordmark.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -39,7 +41,6 @@ const navGroups = [
     label: '接入',
     items: [
       { label: '调用日志', key: 'logs', icon: DocumentTextOutline },
-      { label: '用户管理', key: 'users', icon: PersonCircleOutline },
       { label: '系统设置', key: 'settings', icon: SettingsOutline },
     ],
   },
@@ -74,13 +75,8 @@ async function onUserSelect(key: string) {
   <div class="shell">
     <aside class="sider" :class="{ collapsed }">
       <div class="brand" :class="{ collapsed }">
-        <div class="brand-logo">V2</div>
-        <transition name="fade">
-          <div v-if="!collapsed" class="brand-text">
-            <div class="brand-name">vivid2api</div>
-            <div class="brand-sub">凭据转发号池</div>
-          </div>
-        </transition>
+        <BrandWordmark v-if="!collapsed" :height="30" />
+        <BrandLogo v-else :size="34" />
       </div>
 
       <nav class="nav">
@@ -169,15 +165,6 @@ async function onUserSelect(key: string) {
   padding: 18px 16px; min-height: 64px; box-sizing: border-box;
 }
 .brand.collapsed { justify-content: center; padding: 18px 0; }
-.brand-logo {
-  width: 34px; height: 34px; border-radius: 10px;
-  background: var(--grad-ink); color: #f5f3ef;
-  font-weight: 700; font-size: 13px; letter-spacing: 0.02em;
-  display: flex; align-items: center; justify-content: center; flex-shrink: 0;
-  box-shadow: 0 2px 8px rgba(23, 21, 17, 0.28);
-}
-.brand-name { font-weight: 700; font-size: 15px; line-height: 1.15; color: var(--fg); letter-spacing: -0.015em; }
-.brand-sub { font-size: 11px; color: var(--fg-3); }
 
 .nav { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 6px 10px 8px; }
 .nav-group + .nav-group { margin-top: 18px; }

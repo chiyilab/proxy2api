@@ -118,6 +118,21 @@ type SaveModelDto struct {
 	Enabled bool         `json:"enabled"`
 }
 
+// ModelTestDto 后台试跑：只收提示词，走真实调度链路但不写 request_logs、
+// 不计成功/失败数（并发位照常占还，凭据失效/限额照常落状态，图像成功仍消额度）。
+type ModelTestDto struct {
+	Id     int64  `json:"id"`
+	Prompt string `json:"prompt"`
+}
+
+// ModelTestView 试跑回包：image 为本端 /v1/file 签名地址，text 为全文。
+type ModelTestView struct {
+	Kind       string `json:"kind"`
+	Result     string `json:"result"`
+	Account    string `json:"account"`
+	DurationMs int64  `json:"durationMs"`
+}
+
 // ---- 令牌 ----
 
 // TokenSaveDto 新建令牌；QuotaTotalCents=0 不限额。
@@ -229,6 +244,30 @@ type AccountDeleteBatchDto struct {
 
 type AccountDeleteBatchView struct {
 	Message string `json:"message"`
+}
+
+// ---- 上游代理 ----
+
+// ProxyConfigView 当前生效的代理规格（settings > env）。
+type ProxyConfigView struct {
+	Proxy   string `json:"proxy"`
+	Extract bool   `json:"extract"` // true = cyi-box 提取链接
+}
+
+type SaveProxyDto struct {
+	Proxy string `json:"proxy"` // 空 = 直连（回退 env）
+}
+
+// TestProxyDto 代理拨测；proxy 省略 = 测当前生效配置，传空串 = 测直连。
+type TestProxyDto struct {
+	Proxy *string `json:"proxy"`
+}
+
+type ProxyTestView struct {
+	Spec      string `json:"spec"`     // 生效规格
+	Resolved  string `json:"resolved"` // 提取模式解析出的实际代理地址
+	ExitIP    string `json:"exitIp"`
+	LatencyMs int64  `json:"latencyMs"`
 }
 
 // ---- 用户 ----
