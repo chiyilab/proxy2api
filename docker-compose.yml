@@ -26,8 +26,6 @@ services:
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET required}
       # 凭据/APIKey 落库加密密钥：改了旧密文全废，必须固定
       DATA_SECRET: ${DATA_SECRET:?DATA_SECRET required}
-      # 上游代理（可选）：http://[user:pass@]host:port，留空直连
-      UPSTREAM_PROXY: ${UPSTREAM_PROXY:-}
       # 内网直连 compose 内的 rustfs；对外永远走 /v1/file 后端中转
       S3_ENDPOINT: ${S3_ENDPOINT:-http://rustfs:9000}
       S3_REGION: ${S3_REGION:-us-east-1}

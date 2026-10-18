@@ -639,7 +639,7 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 // text → ChatTextStream 收全文存桶。返回给调用方的产物地址 + 是否值得换号。
 // 代理只在下单会话生效（Generate/ChatTextStream）；产物下载直连。
 func (v1 *V1) runAccount(ctx context.Context, c *fun.RouteCtx, account *store.ProviderAccount, cred, kind, model string, d dto.GenerateDto, refs []dto.RefData) (string, bool, error) {
-	proxy, perr := service.ResolveUpstreamProxy(ctx, v1.Q, v1.Cfg)
+	proxy, perr := service.ResolveUpstreamProxy(ctx, v1.Q)
 	if perr != nil {
 		return "", true, fmt.Errorf("代理提取失败: %w", perr)
 	}

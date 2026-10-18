@@ -81,7 +81,7 @@ func (s *ModelSvc) Test(d dto.ModelTestDto) (dto.ModelTestView, error) {
 		return dto.ModelTestView{}, fun.Error(4029, "暂无可用账号（全部满载/限额/失效）")
 	}
 
-	proxy, perr := ResolveUpstreamProxy(ctx, s.DB.Q, s.Cfg)
+	proxy, perr := ResolveUpstreamProxy(ctx, s.DB.Q)
 	if perr != nil {
 		return dto.ModelTestView{}, fun.Error(5001, "代理提取失败："+perr.Error())
 	}

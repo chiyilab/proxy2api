@@ -11,27 +11,24 @@ import (
 
 	"github.com/cyi-cc/fun"
 
-	"github.com/cyi-cc/vivid2api/backend/internal/config"
 	"github.com/cyi-cc/vivid2api/backend/internal/dto"
 	"github.com/cyi-cc/vivid2api/backend/internal/provider/chatgpt"
 	"github.com/cyi-cc/vivid2api/backend/internal/store"
 )
 
-// 上游代理只在「下单」链路生效：Generate/ChatTextStream 的整个会话
-// （sentinel 握手/prepare/f.conversation/参考图上传同 session 同出口 IP，
-// 保 cf_clearance 有效）；产物下载、账号探测、配额巡检一律直连。
+// 上游代理只在「下单」链路生效：Generate/ChatTextStream 的提交会话
+// （sentinel 握手/prepare/f.conversation 同 session 同出口 IP）；
+// 参考图上传、轮询、产物下载、账号探测、配额巡检一律直连。
 //
-// 规格：静态代理 socks5h://[user:pass@]host:port / http(s)://[user:pass@]host:port
-// 来源优先级：settings.upstream_proxy > 环境变量 UPSTREAM_PROXY。留空 = 直连。
+// 规格：静态代理 http://[user:pass@]host:port（socks5 端点经嗅探自动转 socks5h）
+// 唯一来源：settings.upstream_proxy（管理台设置页）。留空 = 直连。
 const proxySettingKey = "upstream_proxy"
 
-func upstreamProxySpec(q *store.Queries, cfg *config.Config) string {
+func upstreamProxySpec(q *store.Queries) string {
 	if row, err := q.GetSetting(context.Background(), proxySettingKey); err == nil {
-		if v := strings.TrimSpace(row.Value); v != "" {
-			return v
-		}
+		return strings.TrimSpace(row.Value)
 	}
-	return strings.TrimSpace(cfg.UpstreamProxy)
+	return ""
 }
 
 // 协议嗅探缓存：同 spec 5 分钟内复用，下单重试不重复探测。
@@ -88,18 +85,18 @@ func sniffHTTPProxy(spec string) string {
 
 // ResolveUpstreamProxy 返回当前生效的代理规格（空 = 直连），
 // http:// 输入经协议嗅探修正为网关真实协议。
-func ResolveUpstreamProxy(_ context.Context, q *store.Queries, cfg *config.Config) (string, error) {
-	return sniffHTTPProxy(upstreamProxySpec(q, cfg)), nil
+func ResolveUpstreamProxy(_ context.Context, q *store.Queries) (string, error) {
+	return sniffHTTPProxy(upstreamProxySpec(q)), nil
 }
 
 // ---- SystemSvc 代理配置 ----
 
-// GetProxy 当前生效的代理规格（settings 优先，env 兜底）。
+// GetProxy 当前生效的代理规格（settings 唯一来源）。
 func (s *SystemSvc) GetProxy() (dto.ProxyConfigView, error) {
-	return dto.ProxyConfigView{Proxy: upstreamProxySpec(s.DB.Q, s.Cfg)}, nil
+	return dto.ProxyConfigView{Proxy: upstreamProxySpec(s.DB.Q)}, nil
 }
 
-// SaveProxy 保存代理规格：空 = 直连（回退 env UPSTREAM_PROXY）。
+// SaveProxy 保存代理规格：空 = 直连。
 func (s *SystemSvc) SaveProxy(d dto.SaveProxyDto) error {
 	return s.DB.Q.UpsertSetting(context.Background(), store.UpsertSettingParams{
 		Key: proxySettingKey, Value: strings.TrimSpace(d.Proxy),
@@ -109,7 +106,7 @@ func (s *SystemSvc) SaveProxy(d dto.SaveProxyDto) error {
 // TestProxy 代理连通性拨测：经 chatgpt 指纹会话 GET /cdn-cgi/trace
 // 回显出口 IP。proxy 传空串测直连。
 func (s *SystemSvc) TestProxy(d dto.TestProxyDto) (dto.ProxyTestView, error) {
-	spec := upstreamProxySpec(s.DB.Q, s.Cfg)
+	spec := upstreamProxySpec(s.DB.Q)
 	if d.Proxy != nil {
 		spec = strings.TrimSpace(*d.Proxy)
 	}

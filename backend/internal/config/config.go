@@ -22,7 +22,7 @@ type Config struct {
 
 	// 上游出口代理：chatgpt 直连常被墙/风控，账号级统一出口。
 	// 支持 http(s)://user:pass@host:port / socks5://host:port；空 = 直连。
-	UpstreamProxy string
+
 
 	// S3 兼容对象存储（自建 RustFS / RainS3 / 腾讯 COS 均可）。
 	// S3_ENDPOINT 为空 = 未配置存储，所有存储操作报"不可用"，进程照常启动。
@@ -70,7 +70,6 @@ func (c *Config) New() {
 		log.Println("config: JWT_SECRET not set, generated ephemeral secret (sessions reset on restart)")
 	}
 	c.S3PublicURL = strings.TrimSpace(os.Getenv("S3_PUBLIC_URL"))
-	c.UpstreamProxy = strings.TrimSpace(os.Getenv("UPSTREAM_PROXY"))
 	if days, err := strconv.Atoi(strings.TrimSpace(os.Getenv("RETENTION_DAYS"))); err == nil {
 		c.RetentionDays = days
 	}
