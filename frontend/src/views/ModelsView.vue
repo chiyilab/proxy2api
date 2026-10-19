@@ -37,6 +37,7 @@ async function load() {
 }
 
 async function toggle(m: ModelRow) {
+  if (busy.value) return
   busy.value = true
   const r = await client.modelSvc.save({ id: m.id, enabled: !m.enabled })
   busy.value = false
@@ -147,7 +148,7 @@ onMounted(load)
               </td>
               <td class="ta-r"><span class="num">{{ (m.successCount || 0).toLocaleString() }}</span></td>
               <td>
-                <button class="switch" :class="{ on: m.enabled }" :disabled="busy" :aria-label="m.enabled ? '点击下架' : '点击上架'" @click="toggle(m)">
+                <button class="switch" :class="{ on: m.enabled }" :aria-label="m.enabled ? '点击下架' : '点击上架'" @click="toggle(m)">
                   <i></i>
                 </button>
               </td>
