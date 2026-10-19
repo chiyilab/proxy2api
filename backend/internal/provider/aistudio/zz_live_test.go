@@ -65,8 +65,8 @@ func TestZZUpload(t *testing.T) {
 	if err != nil { t.Fatal(err) }
 	defer release()
 	ref, _ := os.ReadFile("/tmp/cat2.jpg")
-	file, err := cl.uploadRefFile(ctx, worker, "socks5://127.0.0.1:7897", Blob{MIME: "image/jpeg", Data: ref}, 1)
-	t.Logf("file=%+v err=%v", file, err)
+	files, token, uploaded, err := cl.uploadRefFiles(ctx, worker, "socks5://127.0.0.1:7897", []Blob{{MIME: "image/jpeg", Data: ref}})
+	t.Logf("files=%+v token=%d uploaded=%v err=%v", files, len(token), uploaded, err)
 }
 
 func TestZZImageRef(t *testing.T) {

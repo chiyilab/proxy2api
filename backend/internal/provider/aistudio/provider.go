@@ -3,10 +3,12 @@ package aistudio
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -200,17 +202,31 @@ func (c *Client) Generate(ctx context.Context, acct AccountRuntime, modelID, pro
 	}
 	parts := make([]Part, 0, len(refs)+1)
 	var bindingParts []string
+	media := make([]Blob, 0, len(refs))
 	for i := range refs {
-		if len(refs[i].Data) == 0 || refs[i].MIME == "" {
-			continue
+		if len(refs[i].Data) > 0 && refs[i].MIME != "" {
+			media = append(media, refs[i])
 		}
-		file, err := c.uploadRefFile(ctx, worker, acct.Proxy, refs[i], i+1)
+	}
+	if len(media) > 0 {
+		// 官网附件路径:GenerateAccessToken → Drive 上传 → FileRef;
+		// 账号缺 Drive 授权(unauthorized_client)时退回 inline_data。
+		files, token, uploaded, err := c.uploadRefFiles(ctx, worker, acct.Proxy, media)
+		defer c.cleanupRefFiles(acct.Proxy, token, uploaded)
 		if err != nil {
-			return GenerateResult{}, fmt.Errorf("参考图 %d 上传失败: %w", i+1, err)
+			return GenerateResult{}, fmt.Errorf("参考图上传失败: %w", err)
 		}
-		// 官网 proof 绑定按 part 顺序连值:附件 ID 在前、文本在后
-		bindingParts = append(bindingParts, file.ID)
-		parts = append(parts, Part{File: &file})
+		for i, blob := range media {
+			if i < len(files) && files[i].ID != "" {
+				bindingParts = append(bindingParts, files[i].ID)
+				file := files[i]
+				parts = append(parts, Part{File: &file})
+			} else {
+				bindingParts = append(bindingParts, base64.StdEncoding.EncodeToString(blob.Data))
+				b := blob
+				parts = append(parts, Part{InlineData: &b})
+			}
+		}
 	}
 	bindingParts = append(bindingParts, prompt)
 	binding := strings.Join(bindingParts, " ")
@@ -309,28 +325,69 @@ func (c *Client) Generate(ctx context.Context, acct AccountRuntime, modelID, pro
 	return out, nil
 }
 
-// uploadRefFile 官网媒体附件路径:GenerateAccessToken 拿 Drive 授权 →
-// multipart 上传 googleapis Drive → 返回 GenerateContent 可用的 FileRef。
-func (c *Client) uploadRefFile(ctx context.Context, worker *Worker, proxy string, blob Blob, index int) (FileRef, error) {
+// uploadRefFiles 官网媒体附件路径(对齐上游 ensureRemoteMedia):
+// GenerateAccessToken 拿 Drive 授权 → 逐张 multipart 上传 → FileRef 列表。
+// 账号未授权 Drive 时返回 (nil,"",nil,nil),调用方退回 inline_data。
+// uploaded 为已成功上传的文件 ID,供 cleanupRefFiles 事后清理。
+func (c *Client) uploadRefFiles(ctx context.Context, worker *Worker, proxy string, media []Blob) (files []FileRef, token string, uploaded []string, err error) {
 	status, raw, err := c.callRPC(ctx, worker, "GenerateAccessToken", []byte(`["users/me"]`))
 	if err != nil {
-		return FileRef{}, err
+		return nil, "", nil, err
 	}
 	if status != http.StatusOK {
-		return FileRef{}, DecodeRPCError("GenerateAccessToken", status, raw)
+		rpcErr := DecodeRPCError("GenerateAccessToken", status, raw)
+		if driveAuthorizationMissing(rpcErr) {
+			return nil, "", nil, nil
+		}
+		return nil, "", nil, rpcErr
 	}
-	token, err := parseAccessToken(bytes.NewReader(raw))
+	token, err = parseAccessToken(bytes.NewReader(raw))
 	if err != nil {
-		return FileRef{}, err
+		return nil, "", nil, err
 	}
 	client, err := NewProxyHTTPClient(proxy)
 	if err != nil {
-		return FileRef{}, err
+		return nil, "", nil, err
 	}
-	return uploadDriveMultipart(ctx, client, token, UploadRequest{
-		Name: fmt.Sprintf("ref-%d", index), MIME: blob.MIME,
-		Size: int64(len(blob.Data)), Reader: bytes.NewReader(blob.Data),
-	})
+	files = make([]FileRef, len(media))
+	for i, blob := range media {
+		file, uerr := uploadDriveMultipart(ctx, client, token, UploadRequest{
+			Name: fmt.Sprintf("ref-%d", i+1), MIME: blob.MIME,
+			Size: int64(len(blob.Data)), Reader: bytes.NewReader(blob.Data),
+		})
+		if uerr != nil {
+			return nil, token, uploaded, uerr
+		}
+		files[i] = file
+		uploaded = append(uploaded, file.ID)
+	}
+	return files, token, uploaded, nil
+}
+
+// cleanupRefFiles 生成结束后删除本次上传的临时 Drive 附件(对齐上游
+// TemporaryFileCopies.Cleanup),失败静默——文件只是留在账户 Drive 里。
+func (c *Client) cleanupRefFiles(proxy, token string, ids []string) {
+	if token == "" || len(ids) == 0 {
+		return
+	}
+	client, err := NewProxyHTTPClient(proxy)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), driveCleanupTimeout)
+	defer cancel()
+	for _, id := range ids {
+		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, driveAPIBase+"/"+url.PathEscape(id), nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := client.Do(req)
+		if err == nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+			resp.Body.Close()
+		}
+	}
 }
 
 func (c *Client) persistCookies(accountID int64, worker *Worker) {
