@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -46,21 +47,21 @@ func AIStudioWorkDir(cfg *config.Config, accountID int64) string {
 }
 
 // ProbeAIStudio 导入/巡检探测:不起 VM,首页+ListModels+权益层。
-// 返回 (状态, 备注, 新凭据JSON)。
-func ProbeAIStudio(ctx context.Context, storageJSON []byte, proxy string) (string, string, []byte) {
+// 返回 (状态, 备注, 账号邮箱, 新凭据JSON)。
+func ProbeAIStudio(ctx context.Context, storageJSON []byte, proxy string) (string, string, string, []byte) {
 	res, err := aistudio.Probe(ctx, storageJSON, proxy)
 	if err != nil {
 		if errors.Is(err, aistudio.ErrAuth) {
-			return "failed", "凭据失效(跳转登录页/鉴权拒绝)", nil
+			return "failed", "凭据失效(跳转登录页/鉴权拒绝)", "", nil
 		}
-		return "failed", "探测失败: " + err.Error(), nil
+		return "failed", "探测失败: " + err.Error(), "", nil
 	}
-	return "normal", "tier=" + res.Tier.String(), res.StorageJSON
+	return "normal", "tier=" + res.Tier.String(), res.Email, res.StorageJSON
 }
 
 // RefreshAIStudioCookies 无流量保活:轻量重放官网导航,合并 Set-Cookie 轮转。
-// 返回最新凭据 JSON;凭据失效返回 ErrAuth。
-func RefreshAIStudioCookies(ctx context.Context, storageJSON []byte, proxy string) ([]byte, error) {
+// 返回 (最新凭据 JSON, 账号邮箱, error);凭据失效返回 ErrAuth。
+func RefreshAIStudioCookies(ctx context.Context, storageJSON []byte, proxy string) ([]byte, string, error) {
 	return aistudio.RefreshCookies(ctx, storageJSON, proxy)
 }
 
@@ -96,7 +97,10 @@ func RunAIStudioMaintenance(ctx context.Context, q *store.Queries, secret string
 				if err != nil {
 					continue
 				}
-				status, note, newCred := ProbeAIStudio(ctx, []byte(cred), "")
+				status, note, email, newCred := ProbeAIStudio(ctx, []byte(cred), "")
+				if email != "" && strings.HasPrefix(a.Name, "aistudio-") {
+					_, _ = q.SetAccountName(ctx, store.SetAccountNameParams{Name: email, ID: a.ID})
+				}
 				if newCred != nil {
 					if enc, err := EncryptKey(secret, string(newCred)); err == nil {
 						_, _ = q.SetAccountCredential(ctx, store.SetAccountCredentialParams{Credential: enc, ID: a.ID, Provider: "aistudio"})
@@ -127,12 +131,15 @@ func RunAIStudioMaintenance(ctx context.Context, q *store.Queries, secret string
 			if err != nil {
 				continue
 			}
-			fresh, err := RefreshAIStudioCookies(ctx, []byte(cred), "")
+			fresh, email, err := RefreshAIStudioCookies(ctx, []byte(cred), "")
 			if err != nil {
 				if errors.Is(err, aistudio.ErrAuth) {
 					_ = q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: "failed", Note: "凭据失效(登录态过期)", ID: a.ID})
 				}
 				continue
+			}
+			if email != "" && strings.HasPrefix(a.Name, "aistudio-") {
+				_, _ = q.SetAccountName(ctx, store.SetAccountNameParams{Name: email, ID: a.ID})
 			}
 			if enc, err := EncryptKey(secret, string(fresh)); err == nil {
 				_, _ = q.SetAccountCredential(ctx, store.SetAccountCredentialParams{Credential: enc, ID: a.ID, Provider: "aistudio"})

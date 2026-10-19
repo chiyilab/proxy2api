@@ -78,6 +78,11 @@ UPDATE provider_accounts
 SET credential = ?
 WHERE id = ? AND provider = ?;
 
+-- name: SetAccountName :execrows
+UPDATE provider_accounts
+SET name = ?
+WHERE id = ?;
+
 -- name: RecoverAccount :execrows
 UPDATE provider_accounts
 SET status = 'normal', active = 1, note = ''

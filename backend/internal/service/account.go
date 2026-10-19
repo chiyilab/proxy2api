@@ -289,7 +289,10 @@ func probeAccount(q *store.Queries, secret string, id int64, cred, proxy, provid
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	if provider == "aistudio" {
-		status, note, newCred := ProbeAIStudio(ctx, []byte(cred), proxy)
+		status, note, email, newCred := ProbeAIStudio(ctx, []byte(cred), proxy)
+		if email != "" {
+			_, _ = q.SetAccountName(ctx, store.SetAccountNameParams{Name: email, ID: id})
+		}
 		if newCred != nil {
 			if enc, err := EncryptKey(secret, string(newCred)); err == nil {
 				_, _ = q.SetAccountCredential(ctx, store.SetAccountCredentialParams{Credential: enc, ID: id, Provider: "aistudio"})

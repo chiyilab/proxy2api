@@ -351,6 +351,25 @@ func (q *Queries) SetAccountCredential(ctx context.Context, arg SetAccountCreden
 	return result.RowsAffected()
 }
 
+const setAccountName = `-- name: SetAccountName :execrows
+UPDATE provider_accounts
+SET name = ?
+WHERE id = ?
+`
+
+type SetAccountNameParams struct {
+	Name string `db:"name" json:"name"`
+	ID   int64  `db:"id" json:"id"`
+}
+
+func (q *Queries) SetAccountName(ctx context.Context, arg SetAccountNameParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setAccountName, arg.Name, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const setAccountQuota = `-- name: SetAccountQuota :exec
 UPDATE provider_accounts
 SET status = ?, note = ?, quota_remaining = ?, quota_reset_at = ?, points_remaining = ?

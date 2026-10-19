@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -43,8 +44,11 @@ func StorageStateFromCookieHeader(raw string) ([]byte, error) {
 type ProbeResult struct {
 	Tier        BenefitTier
 	ModelCount  int
+	Email       string // www.google.com 页面解析出的账号邮箱(可能为空)
 	StorageJSON []byte // 探测后已合并 Set-Cookie 的最新凭据
 }
+
+var googleEmailPattern = regexp.MustCompile(`[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}`)
 
 // Probe 轻量探测:首页取 API key → ListModels + GetAiStudioBenefitTier,不起 WAA VM。
 // 首页跳账号登录页 = 凭据失效,返回 ErrAuth。
@@ -156,6 +160,12 @@ func Probe(ctx context.Context, storageJSON []byte, proxy string) (*ProbeResult,
 			result.Tier = tier
 		}
 	}
+	// 顺带从 www.google.com 首页抓账号邮箱做显示名
+	if status, body, err := do(http.MethodGet, "https://www.google.com/", nil, pageHeaders); err == nil && status == http.StatusOK {
+		if m := googleEmailPattern.Find(body); len(m) > 0 {
+			result.Email = string(m)
+		}
+	}
 	result.StorageJSON, _ = state.MarshalJSON()
 	return result, nil
 }
@@ -163,15 +173,15 @@ func Probe(ctx context.Context, storageJSON []byte, proxy string) (*ProbeResult,
 // RefreshCookies 轻量会话重放(参考 flow2api 纯协议刷新):
 // 首页导航 + 若干静态资源预取,触发 Google 侧 Set-Cookie 轮转(PSIDTS/PSIDCC 等),
 // 合并后导出最新 storage state。正常请求流量里 runtime 也会持续合并,这里是
-// 无流量时的保活/续期。
-func RefreshCookies(ctx context.Context, storageJSON []byte, proxy string) ([]byte, error) {
+// 无流量时的保活/续期。返回 (最新凭据, 账号邮箱, error)。
+func RefreshCookies(ctx context.Context, storageJSON []byte, proxy string) ([]byte, string, error) {
 	var state StorageState
 	if err := state.UnmarshalJSON(storageJSON); err != nil {
-		return nil, fmt.Errorf("凭据不是有效 storage state: %w", err)
+		return nil, "", fmt.Errorf("凭据不是有效 storage state: %w", err)
 	}
 	client, err := NewProxyHTTPClient(proxy)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if req.URL.Hostname() == "accounts.google.com" {
@@ -182,6 +192,7 @@ func RefreshCookies(ctx context.Context, storageJSON []byte, proxy string) ([]by
 		}
 		return nil
 	}
+	var email string
 	get := func(target string, headers http.Header) error {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 		if err != nil {
@@ -196,7 +207,12 @@ func RefreshCookies(ctx context.Context, storageJSON []byte, proxy string) ([]by
 			return err
 		}
 		defer resp.Body.Close()
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<20))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		if email == "" {
+			if m := googleEmailPattern.Find(body); len(m) > 0 {
+				email = string(m)
+			}
+		}
 		return state.MergeSetCookieHeaders(resp.Header.Values("Set-Cookie"), target, time.Now())
 	}
 	pageHeaders := http.Header{
@@ -208,7 +224,7 @@ func RefreshCookies(ctx context.Context, storageJSON []byte, proxy string) ([]by
 		"Sec-Fetch-Site":            {"none"},
 	}
 	if err := get(aiStudioOrigin+"/", pageHeaders); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	// 带凭据的二级导航,多蹭一轮 Set-Cookie
 	subHeaders := http.Header{
@@ -220,5 +236,10 @@ func RefreshCookies(ctx context.Context, storageJSON []byte, proxy string) ([]by
 		"Referer":        {aiStudioOrigin + "/"},
 	}
 	_ = get(aiStudioOrigin+"/prompts/new_chat", subHeaders)
-	return state.MarshalJSON()
+	// google.com 首页顺带抓账号邮箱(AI Studio 页里没有明文邮箱)
+	if email == "" {
+		_ = get("https://www.google.com/", pageHeaders)
+	}
+	fresh, err := state.MarshalJSON()
+	return fresh, email, err
 }
