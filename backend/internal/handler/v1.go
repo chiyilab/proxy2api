@@ -33,16 +33,15 @@ import (
 //
 //	POST /v1/uploads   参考素材预签名（本端 PUT 短链，存 blobs）
 //	GET  /v1/models    可售模型：映射 public_name + 上游规格
-//	GET  /v1/balance   池余额：全部启用渠道上游余额之和
+//	GET  /v1/balance   404 未实现：转发号池无余额概念，下游显示 "-"
 //	POST /v1/generate  生成：选号 → refs 重传 → NDJSON 流转发
 //
 // 鉴权：Authorization: Bearer <令牌明文>，库内只存 sha256。
 
 const (
-	v1MaxBody            = 1 << 20
-	v1CacheTTL           = 60 * time.Second
-	presignTTL           = 30 * time.Minute
-	upstreamQueryTimeout = 5 * time.Second
+	v1MaxBody  = 1 << 20
+	v1CacheTTL = 60 * time.Second
+	presignTTL = 30 * time.Minute
 	// maxAccountAttempts 单请求最多尝试的账号数（对齐老 vividai
 	// job_executor 的换号上限）：只计可恢复的失败——临时上游故障、
 	// 限额、凭据失效；审核/参数类终态错误不换号。
@@ -50,9 +49,9 @@ const (
 )
 
 type V1 struct {
-	Q      *store.Queries
-	Up     *service.UpstreamClient
-	Cfg    *config.Config
+	Q   *store.Queries
+	Up  *service.UpstreamClient
+	Cfg *config.Config
 
 	mu          sync.Mutex
 	modelsCache []byte
@@ -333,29 +332,15 @@ func v1Models(v1 *V1) func(*fun.RouteCtx) error {
 
 // ---- GET /v1/balance ----
 
-// 池余额 = 全部启用渠道上游余额之和：每次请求实时并发拉取
-// （无缓存——余额是实时契约），单渠道失败跳过，聚合仍返回。
+// 转发号池不实现余额：上游渠道按配额调度，无账户余额概念。
+// 404 = 下游按「上游未实现」处理，管理端余额列显示 "-" 而不是误导性聚合数。
 func v1Balance(v1 *V1) func(*fun.RouteCtx) error {
 	return func(c *fun.RouteCtx) error {
 		if _, status, msg := v1.authenticate(c); status != http.StatusOK {
 			v1Err(c, status, 4011, msg)
 			return nil
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), upstreamQueryTimeout)
-		defer cancel()
-		// 池余额 = 全部可调度账号剩余配额之和（探测时已写库，不实时打上游）
-		total, err := v1.Q.SumAccountQuota(ctx)
-		if err != nil {
-			v1Err(c, http.StatusInternalServerError, 5001, "余额加载失败")
-			return nil
-		}
-		var balance int64
-		if f, ok := total.(float64); ok {
-			balance = int64(f)
-		} else if i, ok := total.(int64); ok {
-			balance = i
-		}
-		v1JSON(c, http.StatusOK, map[string]int64{"balance": balance})
+		v1Err(c, http.StatusNotFound, 4004, "not implemented")
 		return nil
 	}
 }
