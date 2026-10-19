@@ -6,7 +6,7 @@ import AppModal from '../components/AppModal.vue'
 
 interface ModelPrice { quality: string; price: number }
 interface ModelRow {
-  id: number; publicName: string; upstreamModel: string
+  id: number; publicName: string; upstreamModel: string; provider?: string
   kind: string; qualities: string[]
   durationMode: string; durationMin: number; durationMax: number; durationOptions: number[]
   refImageMax: number; refVideoMax: number; refAudioMax: number
@@ -139,6 +139,7 @@ onMounted(load)
               <td>
                 <code class="mono model-code">{{ m.publicName }}</code>
                 <span class="sub mono">{{ m.upstreamModel }}</span>
+                <span v-if="m.provider === 'aistudio'" class="sub" style="color:#b45309">AI Studio</span>
               </td>
               <td><span class="tag" :class="m.kind">{{ kindText[m.kind] || m.kind }}</span></td>
               <td>

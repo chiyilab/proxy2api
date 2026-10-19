@@ -61,17 +61,22 @@ WHERE id = ? AND quota_remaining IS NOT NULL;
 UPDATE provider_accounts
 SET status = 'limited', active = 0, quota_remaining = 0,
     quota_reset_at = ?, note = ?
-WHERE id = ? AND provider = 'openai';
+WHERE id = ? AND provider = ?;
 
 -- name: ListLimitedAccounts :many
 SELECT * FROM provider_accounts
-WHERE status = 'limited' AND provider = 'openai'
+WHERE status = 'limited' AND provider = ?
 ORDER BY id ASC;
 
 -- name: SyncAccountQuota :execrows
 UPDATE provider_accounts
 SET quota_remaining = ?, quota_reset_at = ?
-WHERE id = ? AND provider = 'openai';
+WHERE id = ? AND provider = ?;
+
+-- name: SetAccountCredential :execrows
+UPDATE provider_accounts
+SET credential = ?
+WHERE id = ? AND provider = ?;
 
 -- name: RecoverAccount :execrows
 UPDATE provider_accounts

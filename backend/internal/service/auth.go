@@ -203,8 +203,8 @@ var endpointPolicies = map[string]authPolicy{
 	"TokenSvc.Default":    policyAuthenticated,
 	"TokenSvc.Regenerate": policyAuthenticated,
 
-	"LogSvc.List":    policyAuthenticated,
-	"UserSvc.List":   policyAuthenticated,
+	"LogSvc.List":         policyAuthenticated,
+	"UserSvc.List":        policyAuthenticated,
 	"SystemSvc.Info":      policyAuthenticated,
 	"SystemSvc.GetProxy":  policyAuthenticated,
 	"SystemSvc.SaveProxy": policyAuthenticated,

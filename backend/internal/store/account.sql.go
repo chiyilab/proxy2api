@@ -184,12 +184,12 @@ func (q *Queries) ListDispatchableAccounts(ctx context.Context, provider string)
 
 const listLimitedAccounts = `-- name: ListLimitedAccounts :many
 SELECT id, provider, name, credential, credential_hash, weight, concurrency, status, note, active, running_count, success_count, failed_count, points_remaining, quota_remaining, quota_reset_at, created_at, last_used_at FROM provider_accounts
-WHERE status = 'limited' AND provider = 'openai'
+WHERE status = 'limited' AND provider = ?
 ORDER BY id ASC
 `
 
-func (q *Queries) ListLimitedAccounts(ctx context.Context) ([]ProviderAccount, error) {
-	rows, err := q.db.QueryContext(ctx, listLimitedAccounts)
+func (q *Queries) ListLimitedAccounts(ctx context.Context, provider string) ([]ProviderAccount, error) {
+	rows, err := q.db.QueryContext(ctx, listLimitedAccounts, provider)
 	if err != nil {
 		return nil, err
 	}
@@ -280,17 +280,23 @@ const markAccountLimited = `-- name: MarkAccountLimited :execrows
 UPDATE provider_accounts
 SET status = 'limited', active = 0, quota_remaining = 0,
     quota_reset_at = ?, note = ?
-WHERE id = ? AND provider = 'openai'
+WHERE id = ? AND provider = ?
 `
 
 type MarkAccountLimitedParams struct {
 	QuotaResetAt *int64 `db:"quota_reset_at" json:"quotaResetAt"`
 	Note         string `db:"note" json:"note"`
 	ID           int64  `db:"id" json:"id"`
+	Provider     string `db:"provider" json:"provider"`
 }
 
 func (q *Queries) MarkAccountLimited(ctx context.Context, arg MarkAccountLimitedParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, markAccountLimited, arg.QuotaResetAt, arg.Note, arg.ID)
+	result, err := q.db.ExecContext(ctx, markAccountLimited,
+		arg.QuotaResetAt,
+		arg.Note,
+		arg.ID,
+		arg.Provider,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -323,6 +329,26 @@ type SetAccountActiveParams struct {
 func (q *Queries) SetAccountActive(ctx context.Context, arg SetAccountActiveParams) error {
 	_, err := q.db.ExecContext(ctx, setAccountActive, arg.Active, arg.ID)
 	return err
+}
+
+const setAccountCredential = `-- name: SetAccountCredential :execrows
+UPDATE provider_accounts
+SET credential = ?
+WHERE id = ? AND provider = ?
+`
+
+type SetAccountCredentialParams struct {
+	Credential string `db:"credential" json:"credential"`
+	ID         int64  `db:"id" json:"id"`
+	Provider   string `db:"provider" json:"provider"`
+}
+
+func (q *Queries) SetAccountCredential(ctx context.Context, arg SetAccountCredentialParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setAccountCredential, arg.Credential, arg.ID, arg.Provider)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const setAccountQuota = `-- name: SetAccountQuota :exec
@@ -382,17 +408,23 @@ func (q *Queries) SumAccountQuota(ctx context.Context) (interface{}, error) {
 const syncAccountQuota = `-- name: SyncAccountQuota :execrows
 UPDATE provider_accounts
 SET quota_remaining = ?, quota_reset_at = ?
-WHERE id = ? AND provider = 'openai'
+WHERE id = ? AND provider = ?
 `
 
 type SyncAccountQuotaParams struct {
 	QuotaRemaining *int64 `db:"quota_remaining" json:"quotaRemaining"`
 	QuotaResetAt   *int64 `db:"quota_reset_at" json:"quotaResetAt"`
 	ID             int64  `db:"id" json:"id"`
+	Provider       string `db:"provider" json:"provider"`
 }
 
 func (q *Queries) SyncAccountQuota(ctx context.Context, arg SyncAccountQuotaParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, syncAccountQuota, arg.QuotaRemaining, arg.QuotaResetAt, arg.ID)
+	result, err := q.db.ExecContext(ctx, syncAccountQuota,
+		arg.QuotaRemaining,
+		arg.QuotaResetAt,
+		arg.ID,
+		arg.Provider,
+	)
 	if err != nil {
 		return 0, err
 	}

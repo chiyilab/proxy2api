@@ -73,11 +73,11 @@
 
     <AppModal :show="showAdd" title="添加账号" @close="closeAdd">
       <div v-if="importSummary" class="import-summary" :class="{ bad: !importSummary.imported }">识别到 {{ importSummary.imported }} 个 {{ providerText[addForm.provider] }} 账号<template v-if="importSummary.skipped">，跳过 {{ importSummary.skipped }} 条</template></div>
-      <div class="field"><span>供应商</span><div class="fixed-value">OpenAI（ChatGPT）</div></div>
+      <div class="field"><span>供应商</span><div class="provider-options"><button v-for="p in addProviders" :key="p.value" :class="{ active: addForm.provider === p.value }" @click="addForm.provider = p.value; reRecognize()">{{ p.label }}</button></div></div>
       <label class="field">
         <span>凭据（可多行批量）<i class="req">*</i></span>
-        <textarea v-model="addForm.credential" class="no-resize" :readonly="credentialLocked" @input="scheduleRecognition" @paste="scheduleRecognition" rows="6" placeholder="每行一个 OpenAI JWT"></textarea>
-        <span class="hint">每行一个 JWT；不符合规则的行不会提交。导入时自动校验会话并同步额度，凭据密文存储不回显。</span>
+        <textarea v-model="addForm.credential" class="no-resize" :readonly="credentialLocked" @input="scheduleRecognition" @paste="scheduleRecognition" rows="6" :placeholder="addForm.provider === 'aistudio' ? '每行一条 Google Cookie（浏览器 F12 复制 aistudio.google.com 的 Cookie 头）' : '每行一个 OpenAI JWT'"></textarea>
+        <span class="hint">{{ addForm.provider === 'aistudio' ? '每行一条完整 Cookie 头（需含 SAPISID）；导入后自动探测权益层，凭据密文存储不回显。' : '每行一个 JWT；不符合规则的行不会提交。导入时自动校验会话并同步额度，凭据密文存储不回显。' }}</span>
         <span v-if="recognizing" class="hint">正在识别…</span>
         <span v-else-if="credentialLocked" class="hint locked">已识别并锁定（有效 {{ importStats.valid }} 条 · 无效 {{ importStats.invalid }} 条），修改请点「重新识别」<button type="button" class="re-recognize" :disabled="recognizing" @click="reRecognize">重新识别</button></span>
         <span v-else-if="importStats" class="hint">有效 {{ importStats.valid }} 条 · 无效 {{ importStats.invalid }} 条</span>
@@ -130,10 +130,15 @@ const credentialLocked = computed(() => !recognizing.value && importStats.value 
 function reRecognize() { importStats.value = null; importSummary.value = null; scheduleRecognition() }
 
 
-const providerText = { openai: 'OpenAI' }
+const providerText = { openai: 'OpenAI', aistudio: 'AI Studio' }
 const providerTabs = [
   { value: '', label: '全部' },
   { value: 'openai', label: 'OpenAI' },
+  { value: 'aistudio', label: 'AI Studio' },
+]
+const addProviders = [
+  { value: 'openai', label: 'OpenAI（ChatGPT）' },
+  { value: 'aistudio', label: 'AI Studio（Google Cookie）' },
 ]
 const provider = ref('')
 const st = ref("")
@@ -206,6 +211,12 @@ function validOpenAICredential(line) {
   } catch (_) { return false }
 }
 
+// AI Studio 凭据：一行一条 Google Cookie 头串，必须含 SAPISID 系列
+function validAIStudioCredential(line) {
+  const s = String(line || '')
+  return s.includes('SAPISID=') || s.includes('__Secure-1PAPISID=')
+}
+
 function recognitionItems(provider, raw) {
   return splitLines(raw)
 }
@@ -219,7 +230,7 @@ function recognizeImport(serial = recognitionSerial) {
     if (serial === recognitionSerial) importStats.value = null
     return
   }
-  const isValid = validOpenAICredential
+  const isValid = provider === 'aistudio' ? validAIStudioCredential : validOpenAICredential
   const validIndexes = items.reduce((acc, item, index) => { if (isValid(item)) acc.push(index); return acc }, [])
   const validIndexSet = new Set(validIndexes)
   const validItems = items.filter((_, index) => validIndexSet.has(index))

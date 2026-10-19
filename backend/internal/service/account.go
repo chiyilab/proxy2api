@@ -15,6 +15,7 @@ import (
 	"github.com/cyi-cc/vivid2api/backend/internal/config"
 	"github.com/cyi-cc/vivid2api/backend/internal/dto"
 	"github.com/cyi-cc/vivid2api/backend/internal/platform"
+	"github.com/cyi-cc/vivid2api/backend/internal/provider/aistudio"
 	"github.com/cyi-cc/vivid2api/backend/internal/provider/chatgpt"
 	"github.com/cyi-cc/vivid2api/backend/internal/store"
 )
@@ -64,9 +65,21 @@ func jwtClaims(tok string) map[string]any {
 	return c
 }
 
-// recognize 返回 (凭据原文, 账号名, 是否有效)。号池只做 ChatGPT/OpenAI 凭据转发。
+// recognize 返回 (凭据原文, 账号名, 是否有效)。
+// openai: ChatGPT access token JWT;aistudio: Google cookie 头串 → storage state JSON。
 func recognize(provider, line string) (cred, name string, ok bool) {
 	line = strings.TrimSpace(line)
+	if provider == "aistudio" {
+		if !strings.Contains(line, "SAPISID=") && !strings.Contains(line, "__Secure-1PAPISID=") {
+			return "", "", false
+		}
+		state, err := aistudio.StorageStateFromCookieHeader(line)
+		if err != nil {
+			return "", "", false
+		}
+		sum := sha256.Sum256(state)
+		return string(state), fmt.Sprintf("aistudio-%s", hex.EncodeToString(sum[:])[:8]), true
+	}
 	if provider != "openai" {
 		return "", "", false
 	}
@@ -224,7 +237,7 @@ func (s *AccountSvc) Add(d dto.AccountAddDto) (dto.AccountAddView, error) {
 		}
 		if newest != nil {
 			created = append(created, s.viewOf(*newest))
-			go probeAccount(s.DB.Q, s.Cfg.DataSecret, newest.ID, cred, "")
+			go probeAccount(s.DB.Q, s.Cfg.DataSecret, newest.ID, cred, "", d.Provider)
 		}
 	}
 	return dto.AccountAddView{Imported: imported, Skipped: skipped, Accounts: created}, nil
@@ -257,21 +270,34 @@ func (s *AccountSvc) Toggle(d dto.AccountToggleDto) error {
 }
 
 func (s *AccountSvc) Delete(d dto.AccountDeleteDto) error {
+	AIStudio(s.DB.Q, s.Cfg.DataSecret).EvictAccount(d.Id)
 	return s.DB.Q.DeleteProviderAccount(context.Background(), d.Id)
 }
 
 func (s *AccountSvc) DeleteBatch(d dto.AccountDeleteBatchDto) (dto.AccountDeleteBatchView, error) {
 	for _, id := range d.Ids {
+		AIStudio(s.DB.Q, s.Cfg.DataSecret).EvictAccount(id)
 		_ = s.DB.Q.DeleteProviderAccount(context.Background(), id)
 	}
 	return dto.AccountDeleteBatchView{Message: fmt.Sprintf("已删除 %d 个账号", len(d.Ids))}, nil
 }
 
-// probeAccount 导入后真实探测：chatgpt /conversation/init 读 image_gen 配额，
-// AuthFailed → failed（号死）；网络错误 → failed 附注（可改回 retry 等下轮）。
-func probeAccount(q *store.Queries, secret string, id int64, cred, proxy string) {
+// probeAccount 导入后真实探测：chatgpt /conversation/init 读 image_gen 配额；
+// aistudio 走免 WAA 的 ListModels+权益层探测。AuthFailed → failed（号死）；
+// 网络错误 → failed 附注（可改回 retry 等下轮）。
+func probeAccount(q *store.Queries, secret string, id int64, cred, proxy, provider string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
+	if provider == "aistudio" {
+		status, note, newCred := ProbeAIStudio(ctx, []byte(cred), proxy)
+		if newCred != nil {
+			if enc, err := EncryptKey(secret, string(newCred)); err == nil {
+				_, _ = q.SetAccountCredential(ctx, store.SetAccountCredentialParams{Credential: enc, ID: id, Provider: "aistudio"})
+			}
+		}
+		_ = q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: status, Note: note, ID: id})
+		return
+	}
 	p := &chatgpt.Client{}
 	quota, err := p.FetchQuota(ctx, cred, proxy)
 	if err != nil {

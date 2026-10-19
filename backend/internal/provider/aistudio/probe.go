@@ -1,0 +1,224 @@
+package aistudio
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// StorageStateFromCookieHeader 把浏览器导出的 Cookie 头串转成 storage state JSON。
+func StorageStateFromCookieHeader(raw string) ([]byte, error) {
+	raw = strings.TrimSpace(raw)
+	raw = strings.TrimPrefix(raw, "Cookie:")
+	var cookies []StateCookie
+	for _, pair := range strings.Split(raw, ";") {
+		pair = strings.TrimSpace(pair)
+		if pair == "" {
+			continue
+		}
+		name, value, found := strings.Cut(pair, "=")
+		if !found || name == "" {
+			continue
+		}
+		cookies = append(cookies, StateCookie{
+			Name: name, Value: value,
+			Domain: ".google.com", Path: "/",
+			Expires: -1, Secure: true,
+		})
+	}
+	if len(cookies) == 0 {
+		return nil, fmt.Errorf("cookie 为空")
+	}
+	state := StorageState{Cookies: cookies}
+	if err := state.Validate(); err != nil {
+		return nil, err
+	}
+	return state.MarshalJSON()
+}
+
+// ProbeResult 免 WAA 的账号健康探测结果
+type ProbeResult struct {
+	Tier        BenefitTier
+	ModelCount  int
+	StorageJSON []byte // 探测后已合并 Set-Cookie 的最新凭据
+}
+
+// Probe 轻量探测:首页取 API key → ListModels + GetAiStudioBenefitTier,不起 WAA VM。
+// 首页跳账号登录页 = 凭据失效,返回 ErrAuth。
+func Probe(ctx context.Context, storageJSON []byte, proxy string) (*ProbeResult, error) {
+	var state StorageState
+	if err := state.UnmarshalJSON(storageJSON); err != nil {
+		return nil, fmt.Errorf("凭据不是有效 storage state: %w", err)
+	}
+	if err := state.Validate(); err != nil {
+		return nil, err
+	}
+	client, err := NewProxyHTTPClient(proxy)
+	if err != nil {
+		return nil, err
+	}
+	// 手动跟随重定向,识别登录页跳转
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL.Hostname() == "accounts.google.com" {
+			return fmt.Errorf("%w: %s", ErrAuth, req.URL.String())
+		}
+		if len(via) >= 5 {
+			return fmt.Errorf("跳转次数过多")
+		}
+		return nil
+	}
+	do := func(method, target string, body io.Reader, headers http.Header) (int, []byte, error) {
+		req, err := http.NewRequestWithContext(ctx, method, target, body)
+		if err != nil {
+			return 0, nil, err
+		}
+		req.Header = headers.Clone()
+		if cookieHeader, err := state.CookieHeader(target, time.Now()); err == nil && cookieHeader != "" {
+			req.Header.Set("Cookie", cookieHeader)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0, nil, err
+		}
+		defer resp.Body.Close()
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		_ = state.MergeSetCookieHeaders(resp.Header.Values("Set-Cookie"), target, time.Now())
+		return resp.StatusCode, raw, err
+	}
+
+	pageHeaders := http.Header{
+		"User-Agent":                {publicDiscoveryUserAgent},
+		"Accept":                    {"text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"},
+		"Upgrade-Insecure-Requests": {"1"},
+		"Sec-Fetch-Dest":            {"document"},
+		"Sec-Fetch-Mode":            {"navigate"},
+		"Sec-Fetch-Site":            {"none"},
+	}
+	status, body, err := do(http.MethodGet, aiStudioOrigin+"/", nil, pageHeaders)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("AI Studio 页面返回 HTTP %d", status)
+	}
+	match := makerSuiteAPIKeyPattern.FindSubmatch(body)
+	if len(match) != 2 {
+		return nil, fmt.Errorf("AI Studio 页面缺少 WIu0Nc")
+	}
+	apiKey := string(match[1])
+
+	rpc := func(method string, payload []byte) (int, []byte, error) {
+		authz, err := NewSigner().Authorization(state)
+		if err != nil {
+			return 0, nil, err
+		}
+		visitID, _ := newVisitID()
+		h := http.Header{
+			"User-Agent":          {publicDiscoveryUserAgent},
+			"X-Aistudio-Visit-Id": {visitID},
+			"X-Goog-Api-Key":      {apiKey},
+			"X-Goog-Authuser":     {"0"},
+			"X-User-Agent":        {"grpc-web-javascript/0.1"},
+			"Authorization":       {authz},
+			"Content-Type":        {JSONProtobufContentType},
+			"Accept":              {"*/*"},
+			"Referer":             {aiStudioOrigin + "/"},
+			"Origin":              {aiStudioOrigin},
+			"Sec-Fetch-Dest":      {"empty"},
+			"Sec-Fetch-Mode":      {"cors"},
+			"Sec-Fetch-Site":      {"same-site"},
+		}
+		return do(http.MethodPost, MakerSuiteRPCBase+method, strings.NewReader(string(payload)), h)
+	}
+
+	status, body, err = rpc("ListModels", []byte("[]"))
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			return nil, fmt.Errorf("%w: %s", ErrAuth, DecodeRPCError("ListModels", status, body))
+		}
+		return nil, DecodeRPCError("ListModels", status, body)
+	}
+	catalog, err := parseModelCatalog(strings.NewReader(string(body)))
+	if err != nil {
+		return nil, err
+	}
+	result := &ProbeResult{ModelCount: len(catalog.models)}
+
+	status, body, err = rpc("GetAiStudioBenefitTier", []byte("[]"))
+	if err == nil && status == http.StatusOK {
+		if tier, terr := decodeBenefitTier(body); terr == nil {
+			result.Tier = tier
+		}
+	}
+	result.StorageJSON, _ = state.MarshalJSON()
+	return result, nil
+}
+
+// RefreshCookies 轻量会话重放(参考 flow2api 纯协议刷新):
+// 首页导航 + 若干静态资源预取,触发 Google 侧 Set-Cookie 轮转(PSIDTS/PSIDCC 等),
+// 合并后导出最新 storage state。正常请求流量里 runtime 也会持续合并,这里是
+// 无流量时的保活/续期。
+func RefreshCookies(ctx context.Context, storageJSON []byte, proxy string) ([]byte, error) {
+	var state StorageState
+	if err := state.UnmarshalJSON(storageJSON); err != nil {
+		return nil, fmt.Errorf("凭据不是有效 storage state: %w", err)
+	}
+	client, err := NewProxyHTTPClient(proxy)
+	if err != nil {
+		return nil, err
+	}
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL.Hostname() == "accounts.google.com" {
+			return fmt.Errorf("%w: %s", ErrAuth, req.URL.String())
+		}
+		if len(via) >= 5 {
+			return fmt.Errorf("跳转次数过多")
+		}
+		return nil
+	}
+	get := func(target string, headers http.Header) error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		if err != nil {
+			return err
+		}
+		req.Header = headers.Clone()
+		if cookieHeader, err := state.CookieHeader(target, time.Now()); err == nil && cookieHeader != "" {
+			req.Header.Set("Cookie", cookieHeader)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<20))
+		return state.MergeSetCookieHeaders(resp.Header.Values("Set-Cookie"), target, time.Now())
+	}
+	pageHeaders := http.Header{
+		"User-Agent":                {publicDiscoveryUserAgent},
+		"Accept":                    {"text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"},
+		"Upgrade-Insecure-Requests": {"1"},
+		"Sec-Fetch-Dest":            {"document"},
+		"Sec-Fetch-Mode":            {"navigate"},
+		"Sec-Fetch-Site":            {"none"},
+	}
+	if err := get(aiStudioOrigin+"/", pageHeaders); err != nil {
+		return nil, err
+	}
+	// 带凭据的二级导航,多蹭一轮 Set-Cookie
+	subHeaders := http.Header{
+		"User-Agent":     {publicDiscoveryUserAgent},
+		"Accept":         {"text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"},
+		"Sec-Fetch-Dest": {"document"},
+		"Sec-Fetch-Mode": {"navigate"},
+		"Sec-Fetch-Site": {"same-origin"},
+		"Referer":        {aiStudioOrigin + "/"},
+	}
+	_ = get(aiStudioOrigin+"/prompts/new_chat", subHeaders)
+	return state.MarshalJSON()
+}

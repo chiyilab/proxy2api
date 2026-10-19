@@ -1,0 +1,175 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/cyi-cc/vivid2api/backend/internal/config"
+	"github.com/cyi-cc/vivid2api/backend/internal/provider/aistudio"
+	"github.com/cyi-cc/vivid2api/backend/internal/store"
+)
+
+// AIStudioClient 全局 aistudio 门面:VM 池按账号常驻,cookie 轮转实时回写库。
+var (
+	aiClient     *aistudio.Client
+	aiClientOnce sync.Once
+)
+
+// AIStudio 返回共享门面,cb 把合并过 Set-Cookie 的最新凭据密文写回库。
+func AIStudio(q *store.Queries, secret string) *aistudio.Client {
+	aiClientOnce.Do(func() {
+		aiClient = aistudio.NewClient(func(accountID int64, cookiesJSON []byte) {
+			if len(cookiesJSON) == 0 {
+				return
+			}
+			// StorageCookies 导出的是 cookies 数组,包成 storage state
+			wrapped := `{"cookies":` + string(cookiesJSON) + `}`
+			enc, err := EncryptKey(secret, wrapped)
+			if err != nil {
+				return
+			}
+			_, _ = q.SetAccountCredential(context.Background(), store.SetAccountCredentialParams{
+				Credential: enc, ID: accountID, Provider: "aistudio",
+			})
+		})
+	})
+	return aiClient
+}
+
+// AIStudioWorkDir 账户指纹/WAA 解释器缓存目录(跟 sqlite 同目录)
+func AIStudioWorkDir(cfg *config.Config, accountID int64) string {
+	return filepath.Join(filepath.Dir(cfg.SQLitePath), "aistudio", fmt.Sprintf("%d", accountID))
+}
+
+// ProbeAIStudio 导入/巡检探测:不起 VM,首页+ListModels+权益层。
+// 返回 (状态, 备注, 新凭据JSON)。
+func ProbeAIStudio(ctx context.Context, storageJSON []byte, proxy string) (string, string, []byte) {
+	res, err := aistudio.Probe(ctx, storageJSON, proxy)
+	if err != nil {
+		if errors.Is(err, aistudio.ErrAuth) {
+			return "failed", "凭据失效(跳转登录页/鉴权拒绝)", nil
+		}
+		return "failed", "探测失败: " + err.Error(), nil
+	}
+	return "normal", "tier=" + res.Tier.String(), res.StorageJSON
+}
+
+// RefreshAIStudioCookies 无流量保活:轻量重放官网导航,合并 Set-Cookie 轮转。
+// 返回最新凭据 JSON;凭据失效返回 ErrAuth。
+func RefreshAIStudioCookies(ctx context.Context, storageJSON []byte, proxy string) ([]byte, error) {
+	return aistudio.RefreshCookies(ctx, storageJSON, proxy)
+}
+
+// RunAIStudioMaintenance 巡检:limited 号到点(太平洋零点)探测恢复;
+// normal 号每 30 分钟做一次轻量 cookie 续期。每分钟 tick。
+func RunAIStudioMaintenance(ctx context.Context, q *store.Queries, secret string) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	lastRefresh := map[int64]time.Time{}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		accounts, err := q.ListProviderAccounts(ctx)
+		if err != nil {
+			continue
+		}
+		for _, a := range accounts {
+			if a.Provider != "aistudio" {
+				continue
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			// limited:到 reset 点才重新探测(太平洋零点,美国日界线)
+			if a.Status == "limited" {
+				if a.QuotaResetAt != nil && *a.QuotaResetAt > time.Now().Unix() {
+					continue
+				}
+				cred, err := DecryptAccount(secret, a)
+				if err != nil {
+					continue
+				}
+				status, note, newCred := ProbeAIStudio(ctx, []byte(cred), "")
+				if newCred != nil {
+					if enc, err := EncryptKey(secret, string(newCred)); err == nil {
+						_, _ = q.SetAccountCredential(ctx, store.SetAccountCredentialParams{Credential: enc, ID: a.ID, Provider: "aistudio"})
+					}
+				}
+				switch status {
+				case "normal":
+					_, _ = q.RecoverAccount(ctx, a.ID)
+					_ = q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: "normal", Note: note, ID: a.ID})
+				case "failed":
+					_ = q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: "failed", Note: note, ID: a.ID})
+				default:
+					// 探测仍异常但非凭据问题:推一小时后再试
+					next := time.Now().Add(time.Hour).Unix()
+					_, _ = q.SyncAccountQuota(ctx, store.SyncAccountQuotaParams{QuotaResetAt: &next, ID: a.ID, Provider: "aistudio"})
+				}
+				continue
+			}
+			// normal:30 分钟续期一次 cookie(flow2api 式协议重放)
+			if a.Status != "normal" || a.RunningCount > 0 {
+				continue
+			}
+			if t, ok := lastRefresh[a.ID]; ok && time.Since(t) < 30*time.Minute {
+				continue
+			}
+			lastRefresh[a.ID] = time.Now()
+			cred, err := DecryptAccount(secret, a)
+			if err != nil {
+				continue
+			}
+			fresh, err := RefreshAIStudioCookies(ctx, []byte(cred), "")
+			if err != nil {
+				if errors.Is(err, aistudio.ErrAuth) {
+					_ = q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: "failed", Note: "凭据失效(登录态过期)", ID: a.ID})
+				}
+				continue
+			}
+			if enc, err := EncryptKey(secret, string(fresh)); err == nil {
+				_, _ = q.SetAccountCredential(ctx, store.SetAccountCredentialParams{Credential: enc, ID: a.ID, Provider: "aistudio"})
+			}
+		}
+	}
+}
+
+// AIStudioClassify 解析生成错误:
+//
+//	"auth"   凭据失效 → 判死
+//	"daily"  日限额 → limited 附太平洋零点恢复时间
+//	"retry"  可换号重试(分钟限额/临时错误)
+//	"fatal"  终态错误(参数/审核等),直接返回
+func AIStudioClassify(err error) (kind string, resetAt int64) {
+	if errors.Is(err, aistudio.ErrAuth) {
+		return "auth", 0
+	}
+	if cd, ok := aistudio.QuotaCooldownForError(err, time.Now()); ok {
+		if cd.Kind == "每日限额" || cd.Kind == "无配额" {
+			return "daily", cd.Until.Unix()
+		}
+		return "retry", 0
+	}
+	var rpcErr *aistudio.RPCError
+	if errors.As(err, &rpcErr) {
+		// 429 但无法细分 → 当短期限额换号;5xx 临时故障换号
+		if rpcErr.StatusCode == 429 || rpcErr.StatusCode >= 500 {
+			return "retry", 0
+		}
+		return "fatal", 0
+	}
+	return "retry", 0
+}
+
+// aistudioRetryable 供 testRun 使用:终态/凭据类不换号
+func aistudioRetryable(err error) bool {
+	kind, _ := AIStudioClassify(err)
+	return kind == "retry"
+}

@@ -32,6 +32,7 @@ type Model struct {
 	PriceIn       float64 `db:"price_in" json:"priceIn"`
 	Enabled       int64   `db:"enabled" json:"enabled"`
 	CreatedAt     string  `db:"created_at" json:"createdAt"`
+	Provider      string  `db:"provider" json:"provider"`
 }
 
 type ModelMapping struct {

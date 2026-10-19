@@ -61,9 +61,9 @@ func main() {
 	// 否则重启换密钥、已存账号凭据全部解不开。
 	cfg.DataSecret = service.ResolveDataSecret(db.Q, cfg)
 	if err := handler.RegisterV1Routes(f, &handler.V1{
-		Q:      db.Q,
-		Up:     mustWired(fun.Wired[service.UpstreamClient]()),
-		Cfg:    mustWired(fun.Wired[config.Config]()),
+		Q:   db.Q,
+		Up:  mustWired(fun.Wired[service.UpstreamClient]()),
+		Cfg: mustWired(fun.Wired[config.Config]()),
 	}); err != nil {
 		log.Fatalf("boot: bind v1 routes failed: %v", err)
 	}
@@ -87,6 +87,8 @@ func main() {
 	// 限额账号巡检：每分钟探测 limited 号，额度恢复自动回池
 	// （对齐老 vividai maintainer 的 RunOpenAIQuotaMaintenance）。
 	go service.RunQuotaMaintenance(context.Background(), db, cfg.DataSecret, "")
+	// AI Studio 巡检:limited 号过太平洋零点探测恢复;normal 号定时 cookie 续期
+	go service.RunAIStudioMaintenance(context.Background(), db.Q, cfg.DataSecret)
 
 	addr := ":" + cfg.Port
 	log.Printf("server starting on %s", addr)

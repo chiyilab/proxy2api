@@ -394,6 +394,7 @@ func (s *ModelSvc) List() ([]dto.ModelView, error) {
 	for _, m := range mappings {
 		v := dto.ModelView{
 			Id: m.ID, PublicName: m.PublicName, UpstreamModel: m.UpstreamModel,
+			Provider:  m.Provider,
 			Enabled:   m.Enabled == 1,
 			Qualities: []string{}, Prices: []dto.ModelPrice{}, DurationOptions: []int64{},
 		}

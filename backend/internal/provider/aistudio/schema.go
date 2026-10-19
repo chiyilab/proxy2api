@@ -1,0 +1,914 @@
+package aistudio
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// errSchemaForbidsAll 表示 Schema 不接受任何值
+var errSchemaForbidsAll = errors.New("禁止所有值")
+
+var schemaTypeCodes = map[string]int64{
+	"string":  1,
+	"number":  2,
+	"integer": 3,
+	"boolean": 4,
+	"array":   5,
+	"object":  6,
+}
+
+func encodeJSONSchema(raw json.RawMessage) ([]any, error) {
+	var err error
+	raw, err = cleanJSONSchemaInput(raw)
+	if err != nil {
+		return nil, err
+	}
+	if bytes.Equal(raw, []byte("true")) {
+		return []any{int64(0)}, nil
+	}
+	if bytes.Equal(raw, []byte("false")) {
+		return nil, fmt.Errorf("schema false %w", errSchemaForbidsAll)
+	}
+	var schema map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &schema); err != nil || schema == nil {
+		return nil, fmt.Errorf("schema 必须是 JSON object")
+	}
+	if err := normalizeConstAndMetadata(schema); err != nil {
+		return nil, err
+	}
+	if err := normalizeNullableVariants(schema); err != nil {
+		return nil, err
+	}
+	if err := normalizeNotSchema(schema); err != nil {
+		return nil, err
+	}
+	if raw, ok := schema["items"]; ok && bytes.Equal(bytes.TrimSpace(raw), []byte("false")) {
+		if schema["prefixItems"] != nil {
+			return nil, &UnverifiedProtocolError{Feature: "prefixItems 与 items=false 的位置约束"}
+		}
+		if minimum, ok := schema["minItems"]; ok {
+			value, err := schemaInteger(minimum, "minItems")
+			if err != nil || value > 0 {
+				return nil, fmt.Errorf("schema.items=false 与 minItems 不兼容")
+			}
+		}
+		schema["items"], schema["maxItems"] = json.RawMessage("true"), json.RawMessage("0")
+	}
+	if err := normalizeImplicitType(schema); err != nil {
+		return nil, err
+	}
+	allowed := map[string]bool{
+		"type": true, "format": true, "description": true, "nullable": true,
+		"enum": true, "items": true, "properties": true, "required": true,
+		"minItems": true, "maxItems": true, "minProperties": true, "maxProperties": true,
+		"minimum": true, "maximum": true, "minLength": true, "maxLength": true,
+		"pattern": true, "example": true, "oneOf": true, "anyOf": true,
+		"allOf": true, "not": true, "propertyOrdering": true,
+		"$schema": true, "additionalProperties": true, "default": true, "exclusiveMinimum": true,
+		"propertyNames": true, "prefixItems": true,
+	}
+	for name := range schema {
+		if !allowed[name] {
+			return nil, &UnverifiedProtocolError{Feature: "JSON schema 字段 " + name}
+		}
+	}
+	typeName, err := schemaType(schema)
+	if err != nil {
+		return nil, err
+	}
+	typeName = strings.ToLower(typeName)
+	typeCode, ok := schemaTypeCodes[typeName]
+	if !ok && typeName != "" {
+		return nil, fmt.Errorf("未知 schema.type %q", typeName)
+	}
+	wire := []any{typeCode}
+	if value, ok := schema["format"]; ok {
+		format, err := schemaString(value, "format")
+		if err != nil {
+			return nil, err
+		}
+		wire = setWireField(wire, 1, format)
+	}
+	if value, ok := schema["description"]; ok {
+		description, err := schemaString(value, "description")
+		if err != nil {
+			return nil, err
+		}
+		wire = setWireField(wire, 2, description)
+	}
+	if value, ok := schema["nullable"]; ok {
+		var nullable bool
+		if err := json.Unmarshal(value, &nullable); err != nil {
+			return nil, fmt.Errorf("schema.nullable 必须是布尔值")
+		}
+		wire = setWireField(wire, 3, nullable)
+	}
+	if value, ok := schema["enum"]; ok {
+		values, err := schemaStrings(value, "enum")
+		if err != nil {
+			return nil, err
+		}
+		wire = setWireField(wire, 4, values)
+	}
+	if value, ok := schema["items"]; ok {
+		items, err := encodeJSONSchema(value)
+		if err != nil {
+			return nil, fmt.Errorf("schema.items: %w", err)
+		}
+		wire = setWireField(wire, 5, items)
+	}
+	for _, field := range []struct {
+		name  string
+		index int
+	}{
+		{name: "minItems", index: 21},
+		{name: "maxItems", index: 20},
+		{name: "minProperties", index: 8},
+		{name: "maxProperties", index: 9},
+		{name: "minLength", index: 12},
+		{name: "maxLength", index: 13},
+	} {
+		if value, ok := schema[field.name]; ok {
+			integer, err := schemaInteger(value, field.name)
+			if err != nil {
+				return nil, err
+			}
+			wire = setWireField(wire, field.index, integer)
+		}
+	}
+	if value, ok := schema["properties"]; ok {
+		var properties map[string]json.RawMessage
+		if err := json.Unmarshal(value, &properties); err != nil || properties == nil {
+			return nil, fmt.Errorf("schema.properties 必须是 JSON object")
+		}
+		names := make([]string, 0, len(properties))
+		for name := range properties {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		var required []string
+		_ = json.Unmarshal(schema["required"], &required)
+		entries := make([]any, 0, len(names))
+		for _, name := range names {
+			// 可选属性为 false 表示该属性不出现
+			if bytes.Equal(bytes.TrimSpace(properties[name]), []byte("false")) && !slices.Contains(required, name) {
+				continue
+			}
+			property, err := encodeJSONSchema(properties[name])
+			if err != nil {
+				return nil, fmt.Errorf("schema.properties.%s: %w", name, err)
+			}
+			entries = append(entries, []any{name, property})
+		}
+		if len(entries) > 0 {
+			wire = setWireField(wire, 6, entries)
+		}
+	}
+	if value, ok := schema["required"]; ok {
+		required, err := schemaStrings(value, "required")
+		if err != nil {
+			return nil, err
+		}
+		wire = setWireField(wire, 7, required)
+	}
+	for _, field := range []struct {
+		name  string
+		index int
+	}{
+		{name: "minimum", index: 10},
+		{name: "maximum", index: 11},
+	} {
+		if value, ok := schema[field.name]; ok {
+			number, err := schemaNumber(value, field.name)
+			if err != nil {
+				return nil, err
+			}
+			wire = setWireField(wire, field.index, number)
+		}
+	}
+	if value, ok := schema["pattern"]; ok {
+		pattern, err := schemaString(value, "pattern")
+		if err != nil {
+			return nil, err
+		}
+		wire = setWireField(wire, 14, pattern)
+	}
+	if value, ok := schema["example"]; ok {
+		var example any
+		if err := json.Unmarshal(value, &example); err != nil {
+			return nil, fmt.Errorf("schema.example 必须是 JSON value")
+		}
+		wire = setWireField(wire, 15, encodeWireValue(example))
+	}
+	for _, field := range []struct {
+		name  string
+		index int
+	}{
+		{name: "oneOf", index: 16},
+		{name: "anyOf", index: 17},
+		{name: "allOf", index: 18},
+	} {
+		if value, ok := schema[field.name]; ok {
+			variants, err := encodeSchemaVariants(value, field.name)
+			if err != nil {
+				return nil, err
+			}
+			if len(variants) > 0 {
+				wire = setWireField(wire, field.index, variants)
+			}
+		}
+	}
+	if value, ok := schema["not"]; ok {
+		notSchema, err := encodeJSONSchema(value)
+		if err != nil {
+			return nil, fmt.Errorf("schema.not: %w", err)
+		}
+		wire = setWireField(wire, 19, notSchema)
+	}
+	if value, ok := schema["propertyOrdering"]; ok {
+		ordering, err := schemaStrings(value, "propertyOrdering")
+		if err != nil {
+			return nil, err
+		}
+		wire = setWireField(wire, 22, ordering)
+	}
+	return wire, nil
+}
+
+// normalizeNullableVariants 将 JSON Schema null 联合映射为 AI Studio nullable
+func normalizeNullableVariants(schema map[string]json.RawMessage) error {
+	if raw, ok := schema["type"]; ok {
+		var typeName string
+		if err := json.Unmarshal(raw, &typeName); err != nil {
+			var typeNames []string
+			if arrayErr := json.Unmarshal(raw, &typeNames); arrayErr != nil || len(typeNames) == 0 {
+				return fmt.Errorf("schema.type 必须是字符串或字符串数组")
+			}
+			nonNull := make([]string, 0, len(typeNames))
+			nullable := false
+			for _, name := range typeNames {
+				if strings.EqualFold(name, "null") {
+					nullable = true
+					continue
+				}
+				nonNull = append(nonNull, name)
+			}
+			if len(nonNull) == 0 {
+				return fmt.Errorf("schema.type 必须包含非 null 类型")
+			}
+			encodedType, marshalErr := json.Marshal(nonNull[0])
+			if marshalErr != nil {
+				return marshalErr
+			}
+			schema["type"] = encodedType
+			if len(nonNull) > 1 {
+				delete(schema, "type")
+				variants := make([]map[string]string, 0, len(nonNull))
+				for _, name := range nonNull {
+					variants = append(variants, map[string]string{"type": name})
+				}
+				encodedVariants, marshalErr := json.Marshal(variants)
+				if marshalErr != nil {
+					return marshalErr
+				}
+				schema["anyOf"] = encodedVariants
+			}
+			if nullable {
+				schema["nullable"] = json.RawMessage("true")
+			}
+		}
+	}
+	for _, name := range []string{"anyOf", "oneOf"} {
+		raw, ok := schema[name]
+		if !ok {
+			continue
+		}
+		var variants []json.RawMessage
+		if err := json.Unmarshal(raw, &variants); err != nil {
+			return fmt.Errorf("schema.%s 必须是 JSON object 数组", name)
+		}
+		filtered := variants[:0]
+		nullable := false
+		for _, variant := range variants {
+			if bytes.Equal(bytes.TrimSpace(variant), []byte("true")) || bytes.Equal(bytes.TrimSpace(variant), []byte("false")) {
+				filtered = append(filtered, variant)
+				continue
+			}
+			var value map[string]json.RawMessage
+			if err := json.Unmarshal(variant, &value); err != nil || value == nil {
+				return fmt.Errorf("schema.%s 必须是 JSON object 数组", name)
+			}
+			typeValue, exists := value["type"]
+			if exists {
+				typeName, err := schemaString(typeValue, "type")
+				if err != nil {
+					return err
+				}
+				if strings.EqualFold(typeName, "null") {
+					nullable = true
+					continue
+				}
+			}
+			filtered = append(filtered, variant)
+		}
+		if !nullable {
+			continue
+		}
+		if len(filtered) == 0 {
+			return fmt.Errorf("schema.%s 必须包含非 null 类型", name)
+		}
+		encoded, err := json.Marshal(filtered)
+		if err != nil {
+			return err
+		}
+		schema[name] = encoded
+		schema["nullable"] = json.RawMessage("true")
+	}
+	return nil
+}
+
+// normalizeConstAndMetadata 将字符串常量和说明字段转换为可发送结构
+func normalizeConstAndMetadata(schema map[string]json.RawMessage) error {
+	delete(schema, "title")
+	delete(schema, "$id")
+	delete(schema, "$comment")
+	if raw, ok := schema["const"]; ok {
+		var decoded any
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			return fmt.Errorf("schema.const 必须是字符串")
+		}
+		value, ok := decoded.(string)
+		if !ok {
+			return fmt.Errorf("schema.const 只支持字符串")
+		}
+		if rawType, exists := schema["type"]; exists {
+			typeName, err := schemaString(rawType, "type")
+			if err != nil || !strings.EqualFold(typeName, "string") {
+				return fmt.Errorf("schema.const 只支持 string 类型")
+			}
+		} else {
+			schema["type"] = json.RawMessage(`"string"`)
+		}
+		enum, err := json.Marshal([]string{value})
+		if err != nil {
+			return err
+		}
+		schema["enum"] = enum
+		delete(schema, "const")
+	}
+	for _, name := range []string{"anyOf", "oneOf", "allOf"} {
+		raw, ok := schema[name]
+		if !ok {
+			continue
+		}
+		var variants []json.RawMessage
+		if err := json.Unmarshal(raw, &variants); err != nil {
+			return fmt.Errorf("schema.%s 必须是 JSON object 数组", name)
+		}
+		for index, variant := range variants {
+			if bytes.Equal(bytes.TrimSpace(variant), []byte("true")) || bytes.Equal(bytes.TrimSpace(variant), []byte("false")) {
+				continue
+			}
+			var subSchema map[string]json.RawMessage
+			if err := json.Unmarshal(variant, &subSchema); err != nil || subSchema == nil {
+				return fmt.Errorf("schema.%s 必须是 JSON object 数组", name)
+			}
+			if err := normalizeConstAndMetadata(subSchema); err != nil {
+				return fmt.Errorf("schema.%s[%d]: %w", name, index, err)
+			}
+			encoded, err := json.Marshal(subSchema)
+			if err != nil {
+				return err
+			}
+			variants[index] = encoded
+		}
+		encoded, err := json.Marshal(variants)
+		if err != nil {
+			return err
+		}
+		schema[name] = encoded
+	}
+	return nil
+}
+
+// cleanJSONSchemaInput 清理 Schema 可选空值并保留数据值与属性名称
+func cleanJSONSchemaInput(raw json.RawMessage) (json.RawMessage, error) {
+	return cleanSchemaInput(raw, false)
+}
+
+// cleanSchemaInput 清理可选空值并按工具与输出契约保留组合节点
+func cleanSchemaInput(raw json.RawMessage, preserveCombinations bool) (json.RawMessage, error) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return json.RawMessage(`{"type":"object"}`), nil
+	}
+	if bytes.Equal(raw, []byte("true")) || bytes.Equal(raw, []byte("false")) {
+		return raw, nil
+	}
+	var schema map[string]json.RawMessage
+	if json.Unmarshal(raw, &schema) != nil || schema == nil {
+		return nil, fmt.Errorf("schema 必须是 JSON object 或 boolean")
+	}
+	for _, name := range []string{"type", "format", "description", "nullable", "enum", "items", "properties", "required", "minItems", "maxItems", "minProperties", "maxProperties", "minimum", "maximum", "minLength", "maxLength", "pattern", "oneOf", "anyOf", "allOf", "not", "propertyOrdering"} {
+		if bytes.Equal(bytes.TrimSpace(schema[name]), []byte("null")) {
+			delete(schema, name)
+		}
+	}
+	var typeName string
+	if json.Unmarshal(schema["type"], &typeName) == nil && strings.EqualFold(typeName, "TYPE_UNSPECIFIED") {
+		delete(schema, "type")
+	}
+	for _, name := range []string{"minItems", "maxItems", "minProperties", "maxProperties", "minLength", "maxLength"} {
+		if value, ok := schema[name]; ok {
+			schema[name] = canonicalSchemaInteger(value)
+		}
+	}
+	for _, name := range []string{"items", "not"} {
+		if nested := bytes.TrimSpace(schema[name]); len(nested) > 0 && nested[0] == '{' {
+			cleaned, err := cleanSchemaInput(nested, preserveCombinations)
+			if err != nil {
+				return nil, fmt.Errorf("schema.%s: %w", name, err)
+			}
+			schema[name] = cleaned
+		}
+	}
+	if value, ok := schema["properties"]; ok {
+		var properties map[string]json.RawMessage
+		if json.Unmarshal(value, &properties) != nil || properties == nil {
+			return nil, fmt.Errorf("schema.properties 必须是 JSON object")
+		}
+		for name, property := range properties {
+			if bytes.Equal(bytes.TrimSpace(property), []byte("null")) {
+				property = json.RawMessage("true")
+			}
+			cleaned, err := cleanSchemaInput(property, preserveCombinations)
+			if err != nil {
+				return nil, fmt.Errorf("schema.properties.%s: %w", name, err)
+			}
+			properties[name] = cleaned
+		}
+		schema["properties"], _ = json.Marshal(properties)
+	}
+	for _, name := range []string{"anyOf", "oneOf", "allOf", "prefixItems"} {
+		if raw, ok := schema[name]; ok {
+			var variants []json.RawMessage
+			if json.Unmarshal(raw, &variants) != nil {
+				return nil, fmt.Errorf("schema.%s 必须是 Schema 数组", name)
+			}
+			filtered := make([]json.RawMessage, 0, len(variants))
+			unrestricted := false
+			for index, variant := range variants {
+				cleaned, err := cleanSchemaInput(variant, preserveCombinations)
+				if err != nil {
+					return nil, fmt.Errorf("schema.%s[%d]: %w", name, index, err)
+				}
+				if preserveCombinations {
+					filtered = append(filtered, cleaned)
+					continue
+				}
+				if name == "anyOf" && bytes.Equal(cleaned, []byte("true")) {
+					unrestricted = true
+					break
+				}
+				if name == "allOf" && bytes.Equal(cleaned, []byte("false")) {
+					return nil, fmt.Errorf("schema.allOf %w", errSchemaForbidsAll)
+				}
+				if (name == "anyOf" || name == "oneOf") && bytes.Equal(cleaned, []byte("false")) || name == "allOf" && bytes.Equal(cleaned, []byte("true")) {
+					continue
+				}
+				filtered = append(filtered, cleaned)
+			}
+			if unrestricted || name == "allOf" && len(filtered) == 0 {
+				delete(schema, name)
+			} else if len(filtered) == 0 && (name == "anyOf" || name == "oneOf") {
+				return nil, fmt.Errorf("schema.%s %w", name, errSchemaForbidsAll)
+			} else {
+				schema[name], _ = json.Marshal(filtered)
+			}
+		}
+	}
+	return json.Marshal(schema)
+}
+
+// normalizeNotSchema 保留排除值并处理不接受任何值的约束
+func normalizeNotSchema(schema map[string]json.RawMessage) error {
+	raw, ok := schema["not"]
+	if !ok {
+		return nil
+	}
+	raw = bytes.TrimSpace(raw)
+	if bytes.Equal(raw, []byte("false")) {
+		delete(schema, "not")
+		return nil
+	}
+	if bytes.Equal(raw, []byte("true")) || bytes.Equal(raw, []byte("{}")) {
+		return fmt.Errorf("schema.not %w", errSchemaForbidsAll)
+	}
+	var sub map[string]json.RawMessage
+	if json.Unmarshal(raw, &sub) == nil && sub != nil {
+		var typeName string
+		if len(sub) == 1 && json.Unmarshal(sub["type"], &typeName) == nil && strings.EqualFold(typeName, "null") {
+			delete(schema, "not")
+			schema["nullable"] = json.RawMessage("false")
+		}
+		return nil
+	}
+	var values []string
+	if json.Unmarshal(raw, &values) != nil {
+		var value string
+		if json.Unmarshal(raw, &value) != nil {
+			return fmt.Errorf("schema.not 必须是 Schema 或字符串排除值")
+		}
+		values = []string{value}
+	}
+	if len(values) == 0 {
+		delete(schema, "not")
+		return nil
+	}
+	schema["not"], _ = json.Marshal(map[string]any{"type": "string", "enum": values})
+	return nil
+}
+
+// normalizeImplicitType 从节点约束推导类型并保留开放的数组元素
+func normalizeImplicitType(schema map[string]json.RawMessage) error {
+	if _, ok := schema["type"]; !ok {
+		var typed map[string]json.RawMessage
+		conflictingType, conflictingItems := false, false
+		for _, name := range []string{"anyOf", "oneOf", "allOf"} {
+			var variants []map[string]json.RawMessage
+			if raw, ok := schema[name]; ok && json.Unmarshal(raw, &variants) == nil {
+				for _, variant := range variants {
+					if value, ok := variant["type"]; ok {
+						if typed == nil {
+							typed = variant
+						} else {
+							conflictingType = conflictingType || !bytes.Equal(bytes.TrimSpace(value), bytes.TrimSpace(typed["type"]))
+							conflictingItems = conflictingItems || !bytes.Equal(bytes.TrimSpace(variant["items"]), bytes.TrimSpace(typed["items"]))
+						}
+					}
+				}
+			}
+		}
+		switch {
+		case schema["properties"] != nil:
+			schema["type"] = json.RawMessage(`"object"`)
+		case schema["items"] != nil || schema["prefixItems"] != nil:
+			schema["type"] = json.RawMessage(`"array"`)
+		default:
+			if schema["enum"] != nil || schema["pattern"] != nil || schema["format"] != nil || schema["minLength"] != nil || schema["maxLength"] != nil {
+				schema["type"] = json.RawMessage(`"string"`)
+			}
+		}
+		if typed != nil && !conflictingType {
+			schema["type"] = typed["type"]
+			if items, ok := typed["items"]; ok && schema["items"] == nil && !conflictingItems {
+				schema["items"] = items
+			}
+		}
+	}
+	var typeName string
+	if json.Unmarshal(schema["type"], &typeName) != nil || !strings.EqualFold(typeName, "array") || schema["items"] != nil {
+		return nil
+	}
+	schema["items"] = json.RawMessage(`true`)
+	var prefix []map[string]json.RawMessage
+	if raw, ok := schema["prefixItems"]; ok && json.Unmarshal(raw, &prefix) == nil {
+		typed := make([]map[string]json.RawMessage, 0, len(prefix))
+		for _, item := range prefix {
+			if _, ok := item["type"]; ok {
+				typed = append(typed, item)
+			}
+		}
+		if len(typed) > 0 {
+			encoded, err := json.Marshal(map[string]any{"anyOf": typed})
+			if err != nil {
+				return err
+			}
+			schema["items"] = encoded
+		}
+	}
+	return nil
+}
+
+func schemaType(schema map[string]json.RawMessage) (string, error) {
+	if value, ok := schema["type"]; ok {
+		typeName, err := schemaString(value, "type")
+		if err != nil || typeName == "" {
+			return "", fmt.Errorf("schema.type 必须是字符串")
+		}
+		return typeName, nil
+	}
+	return "", nil
+}
+
+// canonicalSchemaInteger 把 Gemini Schema 的字符串 int64 与零小数数字改写为整数字面量，其他值保持原样
+func canonicalSchemaInteger(raw json.RawMessage) json.RawMessage {
+	value := string(bytes.TrimSpace(raw))
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		value = text
+	}
+	if integer, err := strconv.ParseInt(value, 10, 64); err == nil {
+		return json.RawMessage(strconv.FormatInt(integer, 10))
+	}
+	number, err := strconv.ParseFloat(value, 64)
+	if err != nil || number != math.Trunc(number) || math.Abs(number) > 1<<53 {
+		return raw
+	}
+	return json.RawMessage(strconv.FormatInt(int64(number), 10))
+}
+
+func schemaInteger(raw json.RawMessage, name string) (int64, error) {
+	value, err := strconv.ParseInt(string(raw), 10, 64)
+	if err != nil || value < 0 {
+		return 0, fmt.Errorf("schema.%s 必须是非负整数", name)
+	}
+	return value, nil
+}
+
+func schemaNumber(raw json.RawMessage, name string) (float64, error) {
+	value, err := strconv.ParseFloat(string(raw), 64)
+	if err != nil {
+		return 0, fmt.Errorf("schema.%s 必须是数字", name)
+	}
+	return value, nil
+}
+
+func encodeSchemaVariants(raw json.RawMessage, name string) ([]any, error) {
+	var variants []json.RawMessage
+	if err := json.Unmarshal(raw, &variants); err != nil {
+		return nil, fmt.Errorf("schema.%s 必须是 JSON object 数组", name)
+	}
+	encoded := make([]any, 0, len(variants))
+	for index, variant := range variants {
+		wire, err := encodeJSONSchema(variant)
+		if err != nil {
+			return nil, fmt.Errorf("schema.%s[%d]: %w", name, index, err)
+		}
+		encoded = append(encoded, wire)
+	}
+	return encoded, nil
+}
+
+func schemaString(raw json.RawMessage, name string) (string, error) {
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "", fmt.Errorf("schema.%s 必须是字符串", name)
+	}
+	return value, nil
+}
+
+func schemaStrings(raw json.RawMessage, name string) ([]string, error) {
+	var values []string
+	if err := json.Unmarshal(raw, &values); err != nil {
+		return nil, fmt.Errorf("schema.%s 必须是字符串数组", name)
+	}
+	return values, nil
+}
+
+func setWireField(wire []any, index int, value any) []any {
+	for len(wire) <= index {
+		wire = append(wire, nil)
+	}
+	wire[index] = value
+	return wire
+}
+
+// normalizeFunctionParameters 将零参数定义归一化为对象，并为 required 中未定义的属性补充不限类型的定义
+func normalizeFunctionParameters(raw json.RawMessage) (json.RawMessage, error) {
+	cleaned, err := cleanSchemaInput(raw, true)
+	if err != nil {
+		return nil, err
+	}
+	if bytes.Equal(cleaned, []byte("{}")) || bytes.Equal(cleaned, []byte("true")) {
+		return json.RawMessage(`{"type":"object"}`), nil
+	}
+	schema, err := decodeSchemaValue(cleaned)
+	if err != nil {
+		return nil, err
+	}
+	if !defineRequiredProperties(schema) {
+		return cleaned, nil
+	}
+	return json.Marshal(schema)
+}
+
+// decodeSchemaValue 解码 Schema 并保留数值原文
+func decodeSchemaValue(raw json.RawMessage) (any, error) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return nil, err
+	}
+	return value, nil
+}
+
+// defineRequiredProperties 为 required 列出而 properties 未定义的属性补充不限类型的定义，返回是否修改
+func defineRequiredProperties(value any) bool {
+	schema, ok := value.(map[string]any)
+	if !ok {
+		return false
+	}
+	changed := false
+	if required, ok := schema["required"].([]any); ok {
+		properties, _ := schema["properties"].(map[string]any)
+		for _, item := range required {
+			name, ok := item.(string)
+			if !ok {
+				continue
+			}
+			if _, defined := properties[name]; defined {
+				continue
+			}
+			if properties == nil {
+				properties = map[string]any{}
+				schema["properties"] = properties
+			}
+			properties[name] = map[string]any{}
+			changed = true
+		}
+	}
+	for key, child := range schema {
+		switch key {
+		case "properties", "$defs", "definitions":
+			if children, ok := child.(map[string]any); ok {
+				for _, nested := range children {
+					changed = defineRequiredProperties(nested) || changed
+				}
+			}
+		case "items", "additionalProperties", "not":
+			changed = defineRequiredProperties(child) || changed
+		case "anyOf", "oneOf", "allOf", "prefixItems":
+			if children, ok := child.([]any); ok {
+				for _, nested := range children {
+					changed = defineRequiredProperties(nested) || changed
+				}
+			}
+		}
+	}
+	return changed
+}
+
+// inlineSchemaRefs 把指向根 $defs 或 definitions 的本地 $ref 替换为被引用的定义，循环引用保留原节点
+func inlineSchemaRefs(raw json.RawMessage) (json.RawMessage, error) {
+	value, err := decodeSchemaValue(raw)
+	if err != nil {
+		return nil, err
+	}
+	root, ok := value.(map[string]any)
+	if !ok {
+		return raw, nil
+	}
+	definitions := map[string]any{}
+	for _, key := range []string{"$defs", "definitions"} {
+		if entries, ok := root[key].(map[string]any); ok {
+			for name, definition := range entries {
+				definitions["#/"+key+"/"+name] = definition
+			}
+		}
+	}
+	if len(definitions) == 0 {
+		return raw, nil
+	}
+	resolved := resolveSchemaRefs(root, definitions, nil).(map[string]any)
+	delete(resolved, "$defs")
+	delete(resolved, "definitions")
+	return json.Marshal(resolved)
+}
+
+// resolveSchemaRefs 递归替换本地 $ref，节点自身的其他字段优先于被引用定义的同名字段
+func resolveSchemaRefs(value any, definitions map[string]any, active []string) any {
+	switch node := value.(type) {
+	case map[string]any:
+		if ref, ok := node["$ref"].(string); ok {
+			if definition, ok := definitions[ref]; ok && !slices.Contains(active, ref) {
+				merged := map[string]any{}
+				if target, ok := resolveSchemaRefs(definition, definitions, append(slices.Clip(active), ref)).(map[string]any); ok {
+					for key, item := range target {
+						merged[key] = item
+					}
+				}
+				for key, item := range node {
+					if key != "$ref" {
+						merged[key] = resolveSchemaRefs(item, definitions, active)
+					}
+				}
+				return merged
+			}
+		}
+		result := make(map[string]any, len(node))
+		for key, item := range node {
+			result[key] = resolveSchemaRefs(item, definitions, active)
+		}
+		return result
+	case []any:
+		result := make([]any, len(node))
+		for index, item := range node {
+			result[index] = resolveSchemaRefs(item, definitions, active)
+		}
+		return result
+	}
+	return value
+}
+
+// responseSchemaNote 为附加在结构化输出根说明中的完整 Schema 前缀
+const responseSchemaNote = "The response must follow this JSON Schema: "
+
+// encodeResponseSchema 编码结构化输出 Schema；无法直接表达的 Schema 按层级与类型编码并在根说明附完整 Schema
+func encodeResponseSchema(raw json.RawMessage) ([]any, error) {
+	wire, err := encodeJSONSchema(raw)
+	if err == nil {
+		return wire, nil
+	}
+	if errors.Is(err, errSchemaForbidsAll) {
+		return nil, err
+	}
+	var schema any
+	if json.Unmarshal(raw, &schema) != nil {
+		return nil, err
+	}
+	if _, ok := schema.(map[string]any); !ok {
+		return nil, err
+	}
+	shape, shapeErr := json.Marshal(toolSchemaShape(schema))
+	if shapeErr != nil {
+		return nil, err
+	}
+	wire, shapeErr = encodeJSONSchema(shape)
+	if shapeErr != nil {
+		return nil, err
+	}
+	return describeResponseSchema(wire, raw), nil
+}
+
+// describeResponseSchema 在根节点说明中附加完整 JSON Schema
+func describeResponseSchema(wire []any, raw json.RawMessage) []any {
+	description := ""
+	if len(wire) > 2 {
+		description, _ = wire[2].(string)
+	}
+	if strings.Contains(description, responseSchemaNote) {
+		return wire
+	}
+	var compact bytes.Buffer
+	if json.Compact(&compact, raw) != nil {
+		compact.Reset()
+		compact.Write(raw)
+	}
+	return setWireField(wire, 2, strings.TrimSpace(description+"\n"+responseSchemaNote+compact.String()))
+}
+
+// projectPlaygroundResponseSchema 为 Playground 补齐开放节点的载体类型并附完整 Schema
+func projectPlaygroundResponseSchema(wire []any, raw json.RawMessage) []any {
+	if !schemaWireNeedsBuild(wire) {
+		return wire
+	}
+	projectToolSchema(wire)
+	return describeResponseSchema(wire, raw)
+}
+
+// RequestNeedsBuildSchema 判断结构化输出 Schema 是否含 Playground 需要补齐类型的开放节点
+func RequestNeedsBuildSchema(request GenerateRequest) bool {
+	if len(request.Config.ResponseSchema) == 0 {
+		return false
+	}
+	wire, err := encodeResponseSchema(request.Config.ResponseSchema)
+	return err == nil && schemaWireNeedsBuild(wire)
+}
+
+// schemaWireNeedsBuild 查找 Playground 不接受的无类型节点
+func schemaWireNeedsBuild(wire []any) bool {
+	if len(wire) > 0 && wire[0] == int64(0) {
+		return true
+	}
+	for _, index := range []int{5, 19} {
+		if len(wire) > index && wire[index] != nil && schemaWireNeedsBuild(wire[index].([]any)) {
+			return true
+		}
+	}
+	if len(wire) > 6 && wire[6] != nil {
+		for _, entry := range wire[6].([]any) {
+			if schemaWireNeedsBuild(entry.([]any)[1].([]any)) {
+				return true
+			}
+		}
+	}
+	for _, index := range []int{16, 17, 18} {
+		if len(wire) > index && wire[index] != nil {
+			for _, variant := range wire[index].([]any) {
+				if schemaWireNeedsBuild(variant.([]any)) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}

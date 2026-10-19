@@ -28,7 +28,7 @@ func RunQuotaMaintenance(ctx context.Context, db *platform.DB, secret, proxy str
 }
 
 func recoverLimitedAccounts(ctx context.Context, db *platform.DB, secret, proxy string) {
-	accounts, err := db.Q.ListLimitedAccounts(ctx)
+	accounts, err := db.Q.ListLimitedAccounts(ctx, "openai")
 	if err != nil {
 		log.Printf("quota: list limited accounts failed: %v", err)
 		return
@@ -58,14 +58,14 @@ func recoverLimitedAccounts(ctx context.Context, db *platform.DB, secret, proxy 
 		reset := quota.DefaultResetAt().Unix()
 		if quota.Remaining != nil && *quota.Remaining > 0 {
 			r := int64(*quota.Remaining)
-			if _, err := db.Q.SyncAccountQuota(ctx, store.SyncAccountQuotaParams{QuotaRemaining: &r, QuotaResetAt: &reset, ID: a.ID}); err == nil {
+			if _, err := db.Q.SyncAccountQuota(ctx, store.SyncAccountQuotaParams{QuotaRemaining: &r, QuotaResetAt: &reset, ID: a.ID, Provider: "openai"}); err == nil {
 				_, _ = db.Q.RecoverAccount(ctx, a.ID)
 			}
 			continue
 		}
 		// 额度仍 0：保持 limited 等下一轮，刷新恢复时间，到点自动再探
 		zero := int64(0)
-		_, _ = db.Q.SyncAccountQuota(ctx, store.SyncAccountQuotaParams{QuotaRemaining: &zero, QuotaResetAt: &reset, ID: a.ID})
+		_, _ = db.Q.SyncAccountQuota(ctx, store.SyncAccountQuotaParams{QuotaRemaining: &zero, QuotaResetAt: &reset, ID: a.ID, Provider: "openai"})
 		_ = db.Q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: "limited", Note: "每日额度已用完，等待恢复", ID: a.ID})
 	}
 }

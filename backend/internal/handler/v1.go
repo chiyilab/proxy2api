@@ -24,6 +24,7 @@ import (
 	"github.com/cyi-cc/vivid2api/backend/internal/config"
 	"github.com/cyi-cc/vivid2api/backend/internal/dto"
 	"github.com/cyi-cc/vivid2api/backend/internal/provider"
+	"github.com/cyi-cc/vivid2api/backend/internal/provider/aistudio"
 	"github.com/cyi-cc/vivid2api/backend/internal/provider/chatgpt"
 	"github.com/cyi-cc/vivid2api/backend/internal/service"
 	"github.com/cyi-cc/vivid2api/backend/internal/store"
@@ -447,7 +448,7 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 		}
 		// 挑号：normal + active + 并发未满 + 配额非零；按 last_used_at 轮询
 		// 取最多 maxAccountAttempts 个候选，失败自动换下一个（对齐老 vividai）。
-		accounts, err := v1.Q.ListDispatchableAccounts(context.Background(), "openai")
+		accounts, err := v1.Q.ListDispatchableAccounts(context.Background(), mapping.Provider)
 		if err != nil {
 			v1Err(c, http.StatusInternalServerError, 5001, "账号池加载失败")
 			return nil
@@ -509,9 +510,13 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 			tid := token.ID
 			logStatus, logErr := "failed", "客户端断流"
 			var logAccountID *int64
+			upstreamURL := "https://chatgpt.com/backend-api"
+			if mapping.Provider == "aistudio" {
+				upstreamURL = "https://alkalimakersuite-pa.clients6.google.com"
+			}
 			logRow, _ := v1.Q.InsertRequestLog(context.Background(), store.InsertRequestLogParams{
 				TokenID: &tid, Model: d.Model, Prompt: truncPrompt(d.Prompt), Params: logParams(d),
-				Status: "running", ClientIp: &clientIP, UpstreamUrl: "https://chatgpt.com/backend-api",
+				Status: "running", ClientIp: &clientIP, UpstreamUrl: upstreamURL,
 			})
 			defer func() {
 				_ = v1.Q.UpdateRequestLog(context.Background(), store.UpdateRequestLogParams{
@@ -548,7 +553,7 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 					res, retryable, rerr := v1.runAccount(bg, c, a, cred, kind, mapping.UpstreamModel, d, refs)
 					if rerr == nil {
 						_ = v1.Q.AccountOutcome(bg, store.AccountOutcomeParams{SuccessCount: 1, ID: a.ID})
-						if imageCall {
+						if imageCall && a.Provider == "openai" {
 							// 成功才扣额度：失败不占配额，文本不动 image_gen 桶
 							_, _ = v1.Q.ConsumeAccountQuota(bg, a.ID)
 						}
@@ -558,13 +563,29 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 					_ = v1.Q.AccountOutcome(bg, store.AccountOutcomeParams{FailedCount: 1, ID: a.ID})
 					lastErr = rerr
 					switch {
-					case errors.Is(rerr, chatgpt.ErrAuth):
+					case errors.Is(rerr, chatgpt.ErrAuth), errors.Is(rerr, aistudio.ErrAuth):
 						_ = v1.Q.SetAccountStatus(bg, store.SetAccountStatusParams{Status: "failed", Note: "凭据失效（401）", ID: a.ID})
 					case errors.Is(rerr, chatgpt.ErrLimited):
 						// reset 时间留空：巡检下一轮探测时拿真实恢复时间
-						_, _ = v1.Q.MarkAccountLimited(bg, store.MarkAccountLimitedParams{Note: "上游额度耗尽", ID: a.ID})
-					case retryable:
+						_, _ = v1.Q.MarkAccountLimited(bg, store.MarkAccountLimitedParams{Note: "上游额度耗尽", ID: a.ID, Provider: a.Provider})
 					default:
+						if a.Provider == "aistudio" {
+							if kind_, resetAt := service.AIStudioClassify(rerr); kind_ == "daily" {
+								// 日配额耗尽:黄色 limited,太平洋零点恢复调度
+								_, _ = v1.Q.MarkAccountLimited(bg, store.MarkAccountLimitedParams{
+									QuotaResetAt: &resetAt, Note: "AI Studio 每日额度已用完，美西零点恢复",
+									ID: a.ID, Provider: "aistudio",
+								})
+								continue
+							} else if kind_ == "fatal" {
+								done <- outcome{account: a, err: rerr}
+								return
+							}
+							continue // retry:换号
+						}
+						if retryable {
+							continue
+						}
 						done <- outcome{account: a, err: rerr}
 						return
 					}
@@ -625,6 +646,39 @@ func (v1 *V1) runAccount(ctx context.Context, c *fun.RouteCtx, account *store.Pr
 	proxy, perr := service.ResolveUpstreamProxy(ctx, v1.Q)
 	if perr != nil {
 		return "", true, fmt.Errorf("代理提取失败: %w", perr)
+	}
+	if account.Provider == "aistudio" {
+		out, err := service.AIStudio(v1.Q, v1.Cfg.DataSecret).Generate(ctx, aistudio.AccountRuntime{
+			ID: account.ID, StorageJSON: []byte(cred), Proxy: proxy,
+			WorkDir: service.AIStudioWorkDir(v1.Cfg, account.ID),
+		}, model, d.Prompt, kind != "text")
+		if err != nil {
+			kind_, _ := service.AIStudioClassify(err)
+			return "", kind_ == "retry", err
+		}
+		if kind == "text" {
+			res, serr := v1.storeResult(ctx, c, out.Text, "txt", "text/plain; charset=utf-8")
+			return res, false, serr
+		}
+		for _, media := range out.Media {
+			if len(media.Data) == 0 {
+				continue
+			}
+			ext := "png"
+			for e, m := range extMime {
+				if m == media.MIME {
+					ext = e
+					break
+				}
+			}
+			res, serr := v1.storeResult(ctx, c, string(media.Data), ext, media.MIME)
+			return res, false, serr
+		}
+		if out.Text != "" {
+			res, serr := v1.storeResult(ctx, c, out.Text, "txt", "text/plain; charset=utf-8")
+			return res, false, serr
+		}
+		return "", false, errors.New("上游未返回产物")
 	}
 	p := &chatgpt.Client{}
 	switch kind {

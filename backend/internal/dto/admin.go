@@ -94,6 +94,7 @@ type ModelView struct {
 	Id              int64        `json:"id"`
 	PublicName      string       `json:"publicName"`
 	UpstreamModel   string       `json:"upstreamModel"`
+	Provider        string       `json:"provider"`
 	ChannelName     string       `json:"channelName"`
 	Kind            string       `json:"kind"`
 	Qualities       []string     `json:"qualities"`

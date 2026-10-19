@@ -17,6 +17,7 @@ import (
 
 	"github.com/cyi-cc/vivid2api/backend/internal/dto"
 	"github.com/cyi-cc/vivid2api/backend/internal/provider"
+	"github.com/cyi-cc/vivid2api/backend/internal/provider/aistudio"
 	"github.com/cyi-cc/vivid2api/backend/internal/provider/chatgpt"
 	"github.com/cyi-cc/vivid2api/backend/internal/store"
 )
@@ -59,7 +60,7 @@ func (s *ModelSvc) Test(d dto.ModelTestDto) (dto.ModelTestView, error) {
 	if len(spec.Qualities) > 0 {
 		quality = spec.Qualities[0]
 	}
-	accounts, err := s.DB.Q.ListDispatchableAccounts(ctx, "openai")
+	accounts, err := s.DB.Q.ListDispatchableAccounts(ctx, m.Provider)
 	if err != nil {
 		return dto.ModelTestView{}, err
 	}
@@ -97,7 +98,7 @@ func (s *ModelSvc) Test(d dto.ModelTestDto) (dto.ModelTestView, error) {
 			lastErr = err
 			continue
 		}
-		res, retryable, rerr := s.testRun(ctx, cred, kind, m.UpstreamModel, prompt, quality, proxy)
+		res, retryable, rerr := s.testRun(ctx, a.ID, m.Provider, cred, kind, m.UpstreamModel, prompt, quality, proxy)
 		_ = s.DB.Q.AccountOutcome(ctx, store.AccountOutcomeParams{ID: a.ID})
 		if rerr == nil {
 			if imageCall {
@@ -114,7 +115,7 @@ func (s *ModelSvc) Test(d dto.ModelTestDto) (dto.ModelTestView, error) {
 		case errors.Is(rerr, chatgpt.ErrAuth):
 			_ = s.DB.Q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: "failed", Note: "凭据失效（401）", ID: a.ID})
 		case errors.Is(rerr, chatgpt.ErrLimited):
-			_, _ = s.DB.Q.MarkAccountLimited(ctx, store.MarkAccountLimitedParams{Note: "上游额度耗尽", ID: a.ID})
+			_, _ = s.DB.Q.MarkAccountLimited(ctx, store.MarkAccountLimitedParams{Note: "上游额度耗尽", ID: a.ID, Provider: "openai"})
 		case retryable:
 		default:
 			return dto.ModelTestView{}, fun.Error(5001, testErrMsg(rerr))
@@ -126,7 +127,39 @@ func (s *ModelSvc) Test(d dto.ModelTestDto) (dto.ModelTestView, error) {
 
 // testRun 单号试跑：text 收全文直返，image 下载产物入本地存储换签名地址。
 // 代理只在下单会话生效，下载直连。
-func (s *ModelSvc) testRun(ctx context.Context, cred, kind, model, prompt, quality, proxy string) (string, bool, error) {
+func (s *ModelSvc) testRun(ctx context.Context, accountID int64, prov, cred, kind, model, prompt, quality, proxy string) (string, bool, error) {
+	if prov == "aistudio" {
+		out, err := AIStudio(s.DB.Q, s.Cfg.DataSecret).Generate(ctx, aistudio.AccountRuntime{
+			ID: accountID, StorageJSON: []byte(cred), Proxy: proxy,
+			WorkDir: AIStudioWorkDir(s.Cfg, accountID),
+		}, model, prompt, kind != "text")
+		if err != nil {
+			return "", aistudioRetryable(err), err
+		}
+		if kind == "text" {
+			return out.Text, false, nil
+		}
+		for _, media := range out.Media {
+			if len(media.Data) == 0 {
+				continue
+			}
+			ext := map[string]string{
+				"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif",
+			}[media.MIME]
+			if ext == "" {
+				ext = "png"
+			}
+			key := fmt.Sprintf("results/test-%s.%s", randHex(16), ext)
+			if serr := s.putTestBlob(ctx, key, media.MIME, media.Data); serr != nil {
+				return "", false, serr
+			}
+			return s.signTestFileURL("GET", "/v1/file/"+key), false, nil
+		}
+		if out.Text != "" {
+			return out.Text, false, nil
+		}
+		return "", false, errors.New("上游未返回产物")
+	}
 	p := &chatgpt.Client{}
 	if kind == "text" {
 		var buf strings.Builder
