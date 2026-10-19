@@ -98,6 +98,16 @@ func truncPrompt(s string) string {
 	return string(r)
 }
 
+// truncErrMsg 失败帧错误文案截断：防超长堆栈/换行污染下行日志展示。
+func truncErrMsg(s string, max int) string {
+	s = strings.Join(strings.Fields(s), " ") // 压平空白（换行/制表）
+	r := []rune(s)
+	if len(r) > max {
+		return string(r[:max]) + "…"
+	}
+	return s
+}
+
 // logParams 日志参数列：比例 · 档位 · 参考素材数（老版 "1:1 · 2K · 图片1" 同款）。
 func logParams(d dto.GenerateDto) string {
 	parts := []string{}
@@ -581,8 +591,13 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 			logErr = ""
 			if out.err != nil {
 				var ue *provider.UserError
-				msg := "上游生成失败"
 				logErr = out.err.Error()
+				// 透传真实错误给下游（下游同构实例会把终态帧文案直接给用户），
+				// 只对已知类别做用户友好改写；其余截断原样下发。
+				msg := truncErrMsg(logErr, 300)
+				if msg == "" {
+					msg = "上游生成失败"
+				}
 				switch {
 				case errors.Is(out.err, chatgpt.ErrAuth):
 					msg = "账号凭据失效"
