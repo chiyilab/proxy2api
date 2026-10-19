@@ -16,7 +16,7 @@ interface ModelRow {
 
 const rows = ref<ModelRow[]>([])
 const loading = ref(true)
-const busy = ref(false)
+const pending = new Set<number>()
 const kind = ref('')
 
 const tabs = [
@@ -37,11 +37,12 @@ async function load() {
 }
 
 async function toggle(m: ModelRow) {
-  if (busy.value) return
-  busy.value = true
-  const r = await client.modelSvc.save({ id: m.id, enabled: !m.enabled })
-  busy.value = false
-  if (r.status === 0) m.enabled = !m.enabled
+  if (pending.has(m.id)) return
+  pending.add(m.id)
+  m.enabled = !m.enabled // 乐观更新，失败回滚
+  const r = await client.modelSvc.save({ id: m.id, enabled: m.enabled })
+  if (r.status !== 0) m.enabled = !m.enabled
+  pending.delete(m.id)
 }
 
 async function del(m: ModelRow) {
