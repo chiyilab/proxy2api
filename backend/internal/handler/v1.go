@@ -652,6 +652,13 @@ func (v1 *V1) runAccount(ctx context.Context, c *fun.RouteCtx, account *store.Pr
 				continue
 			}
 			if data, mime, derr := p.Download(ctx, cred, "", r.URL); derr == nil {
+				// estuary 常把图片报成 text/plain：非媒体头一律按字节嗅探，
+				// 否则 MIME 被原样透传成 text/plain，下游存桶后前端拿不到可渲染类型
+				if !strings.HasPrefix(mime, "image/") && !strings.HasPrefix(mime, "video/") {
+					if det := http.DetectContentType(data); strings.HasPrefix(det, "image/") || strings.HasPrefix(det, "video/") {
+						mime = det
+					}
+				}
 				ext := "png"
 				for e, m := range extMime {
 					if m == mime {
