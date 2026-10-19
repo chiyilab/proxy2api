@@ -139,7 +139,6 @@ onMounted(load)
               <td>
                 <code class="mono model-code">{{ m.publicName }}</code>
                 <span v-if="m.provider !== 'aistudio'" class="sub mono">{{ m.upstreamModel }}</span>
-                <span v-else class="sub" style="color:#b45309">AI Studio</span>
               </td>
               <td><span class="tag" :class="m.kind">{{ kindText[m.kind] || m.kind }}</span></td>
               <td>
