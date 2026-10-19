@@ -43,11 +43,53 @@ func TestZZText(t *testing.T) {
 	out, err := cl.Generate(ctx, AccountRuntime{
 		ID: 1, StorageJSON: liveState(t), Proxy: "socks5://127.0.0.1:7897",
 		WorkDir: "/tmp/aitest/acct1",
-	}, "gemini-3.8-flash", "用一句话说你好", false)
+	}, "gemini-3.8-flash", "用一句话说你好", false, nil, nil)
 	if err != nil {
 		t.Fatalf("generate: %v", err)
 	}
 	t.Logf("text=%q usage=%+v", out.Text, out.Usage)
+}
+
+func TestZZUpload(t *testing.T) {
+	if os.Getenv("AISTUDIO_LIVE") != "1" {
+		t.Skip()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cl := NewClient(nil)
+	pool := cl.poolFor(AccountRuntime{
+		ID: 1, StorageJSON: liveState(t), Proxy: "socks5://127.0.0.1:7897",
+		WorkDir: "/tmp/aitest/acct1",
+	})
+	worker, release, err := pool.Acquire(ctx, "gemini-3.8-flash")
+	if err != nil { t.Fatal(err) }
+	defer release()
+	ref, _ := os.ReadFile("/tmp/cat2.jpg")
+	file, err := cl.uploadRefFile(ctx, worker, "socks5://127.0.0.1:7897", Blob{MIME: "image/jpeg", Data: ref}, 1)
+	t.Logf("file=%+v err=%v", file, err)
+}
+
+func TestZZImageRef(t *testing.T) {
+	if os.Getenv("AISTUDIO_LIVE") != "1" {
+		t.Skip()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	cl := NewClient(nil)
+	ref, _ := os.ReadFile("/tmp/cat2.jpg")
+	out, err := cl.Generate(ctx, AccountRuntime{
+		ID: 1, StorageJSON: liveState(t), Proxy: "socks5://127.0.0.1:7897",
+		WorkDir: "/tmp/aitest/acct1",
+	}, "gemini-nano-banana-2.1", "把图里的猫画成像素风", true,
+		[]Blob{{MIME: "image/jpeg", Data: ref}}, &ImageConfig{ImageSize: "2K"})
+	if err != nil {
+		t.Fatalf("generate image ref: %v", err)
+	}
+	t.Logf("text=%q media=%d", out.Text, len(out.Media))
+	for i, m := range out.Media {
+		os.WriteFile("/tmp/ref-img"+string(rune('a'+i))+".jpg", m.Data, 0644)
+		t.Logf("media[%d] mime=%s bytes=%d", i, m.MIME, len(m.Data))
+	}
 }
 
 func TestZZImage(t *testing.T) {
@@ -60,7 +102,7 @@ func TestZZImage(t *testing.T) {
 	out, err := cl.Generate(ctx, AccountRuntime{
 		ID: 1, StorageJSON: liveState(t), Proxy: "socks5://127.0.0.1:7897",
 		WorkDir: "/tmp/aitest/acct1",
-	}, "gemini-nano-banana-2.1", "一只在草地上奔跑的橘猫，摄影风格", true)
+	}, "gemini-nano-banana-2.1", "一只在草地上奔跑的橘猫，摄影风格", true, nil, &ImageConfig{ImageSize: "2K"})
 	if err != nil {
 		t.Fatalf("generate image: %v", err)
 	}

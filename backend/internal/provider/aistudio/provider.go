@@ -172,10 +172,15 @@ func (c *Client) tier(ctx context.Context, worker *Worker, accountID int64) Bene
 	return tier
 }
 
-// Generate 跑一次受保护生成:text → Text,image → Media 列表
-func (c *Client) Generate(ctx context.Context, acct AccountRuntime, modelID, prompt string, image bool) (GenerateResult, error) {
+// maxRefImages 单次生成参考图上限(对齐官网 6 张)
+const maxRefImages = 6
+
+// Generate 跑一次受保护生成:text → Text,image → Media 列表。
+// refs 为参考图内联数据(≤6 张);imgCfg 控制出图档位(1K/2K/4K)与比例。
+func (c *Client) Generate(ctx context.Context, acct AccountRuntime, modelID, prompt string, image bool, refs []Blob, imgCfg *ImageConfig) (GenerateResult, error) {
 	pool := c.poolFor(acct)
-	worker, release, err := pool.Acquire(ctx)
+	wireModel := strings.TrimPrefix(modelID, "models/")
+	worker, release, err := pool.Acquire(ctx, wireModel)
 	if err != nil {
 		return GenerateResult{}, err
 	}
@@ -190,12 +195,33 @@ func (c *Client) Generate(ctx context.Context, acct AccountRuntime, modelID, pro
 	if !ok {
 		return GenerateResult{}, fmt.Errorf("模型 %s 不在账户目录", modelID)
 	}
+	if len(refs) > maxRefImages {
+		refs = refs[:maxRefImages]
+	}
+	parts := make([]Part, 0, len(refs)+1)
+	var bindingParts []string
+	for i := range refs {
+		if len(refs[i].Data) == 0 || refs[i].MIME == "" {
+			continue
+		}
+		file, err := c.uploadRefFile(ctx, worker, acct.Proxy, refs[i], i+1)
+		if err != nil {
+			return GenerateResult{}, fmt.Errorf("参考图 %d 上传失败: %w", i+1, err)
+		}
+		// 官网 proof 绑定按 part 顺序连值:附件 ID 在前、文本在后
+		bindingParts = append(bindingParts, file.ID)
+		parts = append(parts, Part{File: &file})
+	}
+	bindingParts = append(bindingParts, prompt)
+	binding := strings.Join(bindingParts, " ")
+	parts = append(parts, Part{Text: prompt})
 	req := GenerateRequest{
-		Model:    "models/" + strings.TrimPrefix(modelID, "models/"),
-		Contents: []Content{{Role: RoleUser, Parts: []Part{{Text: prompt}}}},
+		Model:    "models/" + wireModel,
+		Contents: []Content{{Role: RoleUser, Parts: parts}},
 	}
 	if image {
 		req.Config.ResponseModalities = []ResponseModality{ResponseModalityImage}
+		req.Config.ImageConfig = imgCfg
 	}
 	body, err := EncodeGenerateContentRequest(req, entry.defaults, RequestContext{Timezone: defaultTimezone})
 	if err != nil {
@@ -221,7 +247,7 @@ func (c *Client) Generate(ctx context.Context, acct AccountRuntime, modelID, pro
 
 	prepared, err := worker.Prepare(ctx, ProtectedRequest{
 		URL: MakerSuiteRPCBase + "GenerateContent", Body: body,
-		Prompt: prompt, PagePrompt: prompt, ProofField: 5,
+		Prompt: binding, PagePrompt: prompt, ProofField: 5,
 	})
 	if err != nil {
 		return GenerateResult{}, err
@@ -281,6 +307,30 @@ func (c *Client) Generate(ctx context.Context, acct AccountRuntime, modelID, pro
 		return out, err
 	}
 	return out, nil
+}
+
+// uploadRefFile 官网媒体附件路径:GenerateAccessToken 拿 Drive 授权 →
+// multipart 上传 googleapis Drive → 返回 GenerateContent 可用的 FileRef。
+func (c *Client) uploadRefFile(ctx context.Context, worker *Worker, proxy string, blob Blob, index int) (FileRef, error) {
+	status, raw, err := c.callRPC(ctx, worker, "GenerateAccessToken", []byte(`["users/me"]`))
+	if err != nil {
+		return FileRef{}, err
+	}
+	if status != http.StatusOK {
+		return FileRef{}, DecodeRPCError("GenerateAccessToken", status, raw)
+	}
+	token, err := parseAccessToken(bytes.NewReader(raw))
+	if err != nil {
+		return FileRef{}, err
+	}
+	client, err := NewProxyHTTPClient(proxy)
+	if err != nil {
+		return FileRef{}, err
+	}
+	return uploadDriveMultipart(ctx, client, token, UploadRequest{
+		Name: fmt.Sprintf("ref-%d", index), MIME: blob.MIME,
+		Size: int64(len(blob.Data)), Reader: bytes.NewReader(blob.Data),
+	})
 }
 
 func (c *Client) persistCookies(accountID int64, worker *Worker) {

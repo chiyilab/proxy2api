@@ -648,10 +648,21 @@ func (v1 *V1) runAccount(ctx context.Context, c *fun.RouteCtx, account *store.Pr
 		return "", true, fmt.Errorf("代理提取失败: %w", perr)
 	}
 	if account.Provider == "aistudio" {
+		blobs := make([]aistudio.Blob, 0, len(refs))
+		for _, r := range refs {
+			blobs = append(blobs, aistudio.Blob{MIME: r.MIME, Data: r.Data})
+		}
+		var imgCfg *aistudio.ImageConfig
+		if kind != "text" {
+			imgCfg = &aistudio.ImageConfig{ImageSize: d.Quality}
+			if d.Ratio != nil {
+				imgCfg.AspectRatio = *d.Ratio
+			}
+		}
 		out, err := service.AIStudio(v1.Q, v1.Cfg.DataSecret).Generate(ctx, aistudio.AccountRuntime{
 			ID: account.ID, StorageJSON: []byte(cred), Proxy: proxy,
 			WorkDir: service.AIStudioWorkDir(v1.Cfg, account.ID),
-		}, model, d.Prompt, kind != "text")
+		}, model, d.Prompt, kind != "text", blobs, imgCfg)
 		if err != nil {
 			kind_, _ := service.AIStudioClassify(err)
 			return "", kind_ == "retry", err

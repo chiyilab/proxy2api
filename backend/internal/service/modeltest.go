@@ -129,10 +129,14 @@ func (s *ModelSvc) Test(d dto.ModelTestDto) (dto.ModelTestView, error) {
 // 代理只在下单会话生效，下载直连。
 func (s *ModelSvc) testRun(ctx context.Context, accountID int64, prov, cred, kind, model, prompt, quality, proxy string) (string, bool, error) {
 	if prov == "aistudio" {
+		var imgCfg *aistudio.ImageConfig
+		if kind != "text" {
+			imgCfg = &aistudio.ImageConfig{ImageSize: quality}
+		}
 		out, err := AIStudio(s.DB.Q, s.Cfg.DataSecret).Generate(ctx, aistudio.AccountRuntime{
 			ID: accountID, StorageJSON: []byte(cred), Proxy: proxy,
 			WorkDir: AIStudioWorkDir(s.Cfg, accountID),
-		}, model, prompt, kind != "text")
+		}, model, prompt, kind != "text", nil, imgCfg)
 		if err != nil {
 			return "", aistudioRetryable(err), err
 		}

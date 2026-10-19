@@ -10,8 +10,10 @@ import (
 // MaxConcurrentPerWorker 单个 WAA VM 允许的在途并发数
 const MaxConcurrentPerWorker = 3
 
-// slot 一个常驻 VM 的并发槽位;starting 期间 ready 未关闭,后来者仍可占位等待
+// slot 一个常驻 VM 的并发槽位;starting 期间 ready 未关闭,后来者仍可占位等待。
+// VM 绑启动页模型(上游同:workers 按 account+model 分),跨模型不复用。
 type slot struct {
+	model    string
 	worker   *Worker
 	inFlight int
 	starting bool
@@ -34,9 +36,9 @@ func NewPool(accountID string, options Options) *Pool {
 	return &Pool{options: options, account: accountID}
 }
 
-// Acquire 取一个可用 VM:有空位(含启动中未满 3 的)先用,否则新建。
-// 返回 release 回调;启动失败返回错误。
-func (p *Pool) Acquire(ctx context.Context) (*Worker, func(), error) {
+// Acquire 取一个 model 模型的可用 VM:同模型槽位有空位(含启动中未满 3 的)
+// 先用,否则为该模型新建。返回 release 回调;启动失败返回错误。
+func (p *Pool) Acquire(ctx context.Context, model string) (*Worker, func(), error) {
 	for {
 		p.mu.Lock()
 		if p.closed {
@@ -56,9 +58,9 @@ func (p *Pool) Acquire(ctx context.Context) (*Worker, func(), error) {
 			kept = append(kept, s)
 		}
 		p.slots = kept
-		// 找有空位的槽位(启动中的也算:占位后等就绪)
+		// 找有空位的同模型槽位(启动中的也算:占位后等就绪)
 		for _, s := range p.slots {
-			if s.inFlight < MaxConcurrentPerWorker {
+			if s.model == model && s.inFlight < MaxConcurrentPerWorker {
 				s.inFlight++
 				p.mu.Unlock()
 				if s.starting {
@@ -77,11 +79,13 @@ func (p *Pool) Acquire(ctx context.Context) (*Worker, func(), error) {
 			}
 		}
 		// 全部满:占一个新槽位,解锁后后台启动
-		s := &slot{starting: true, inFlight: 1, expires: now.Add(waaLifetime), ready: make(chan struct{})}
+		s := &slot{model: model, starting: true, inFlight: 1, expires: now.Add(waaLifetime), ready: make(chan struct{})}
 		p.slots = append(p.slots, s)
 		p.mu.Unlock()
 
-		worker, err := NewWorker(ctx, p.account, p.options)
+		options := p.options
+		options.Model = model
+		worker, err := NewWorker(ctx, p.account, options)
 		p.mu.Lock()
 		s.starting = false
 		s.worker = worker

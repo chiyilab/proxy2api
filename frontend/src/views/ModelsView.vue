@@ -138,8 +138,8 @@ onMounted(load)
             <tr v-for="m in filtered" :key="m.id">
               <td>
                 <code class="mono model-code">{{ m.publicName }}</code>
-                <span class="sub mono">{{ m.upstreamModel }}</span>
-                <span v-if="m.provider === 'aistudio'" class="sub" style="color:#b45309">AI Studio</span>
+                <span v-if="m.provider !== 'aistudio'" class="sub mono">{{ m.upstreamModel }}</span>
+                <span v-else class="sub" style="color:#b45309">AI Studio</span>
               </td>
               <td><span class="tag" :class="m.kind">{{ kindText[m.kind] || m.kind }}</span></td>
               <td>
