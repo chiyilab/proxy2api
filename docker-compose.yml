@@ -46,20 +46,10 @@ services:
       # sqlite 持久化：号池凭据/设置/日志全在里面，容器重建不丢
       - app-data:/data
     networks:
-      # traefik 反代面（Dokploy 共享网络）：labels 直接挂路由，不依赖面板域名绑定
+      # Dokploy 共享网络：面板的域名绑定会生成 traefik 路由，
+      # 不在 compose 里手写 labels，避免两份路由配置冲突。
       - dokploy-network
       - default
-    labels:
-      - traefik.enable=true
-      - traefik.docker.network=dokploy-network
-      - traefik.http.services.vivid2api.loadbalancer.server.port=80
-      - traefik.http.routers.vivid2api.rule=Host(`vivid2api.cyi.cc`)
-      - traefik.http.routers.vivid2api.entrypoints=websecure
-      - traefik.http.routers.vivid2api.tls=true
-      - traefik.http.routers.vivid2api.tls.certresolver=letsencrypt
-      - traefik.http.routers.vivid2api-http.rule=Host(`vivid2api.cyi.cc`)
-      - traefik.http.routers.vivid2api-http.entrypoints=web
-      - traefik.http.routers.vivid2api-http.middlewares=redirect-to-https@file
 
 networks:
   dokploy-network:
