@@ -835,18 +835,18 @@ func (v1 *V1) runAccount(ctx context.Context, c *fun.RouteCtx, account *store.Pr
 				continue
 			}
 			// 下载最多重试 3 次：文件链瞬时 4xx/断流不该直接判死整条生成。
+			// 下载脱离生成 budget（对齐老 vividai materialize 独立阶段），
+			// 每次单独 3min——生成卡到 deadline 也不该把已出的产物掐死。
 			var data []byte
 			var mime string
 			var derr error
 			for try := 0; try < 3; try++ {
 				if try > 0 {
-					select {
-					case <-ctx.Done():
-						return "", true, ctx.Err()
-					case <-time.After(2 * time.Second):
-					}
+					time.Sleep(2 * time.Second)
 				}
-				data, mime, derr = p.Download(ctx, cred, "", r.URL)
+				dlCtx, dlCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
+				data, mime, derr = p.Download(dlCtx, cred, "", r.URL)
+				dlCancel()
 				if derr == nil {
 					break
 				}
