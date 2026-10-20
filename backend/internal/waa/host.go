@@ -18,6 +18,9 @@ import (
 //go:embed dom.js
 var domJavaScript string
 
+//go:embed dom_ext.js
+var domExtendedJavaScript string
+
 //go:embed firefox152.json.gz
 var firefoxShapeGzip []byte
 
@@ -72,6 +75,8 @@ type hostState struct {
 	debugMissing    func(string)
 	debugBrandError func(string, string)
 	debugBrandSelf  func(string, string, goja.Value, goja.Value)
+	// domScript 覆盖宿主 DOM 脚本：sherlock 用扩展面集，WAA 用原版
+	domScript string
 }
 
 // topPageAge 是官网页面加载到 BotGuard VM 初始化之间的页面时长
@@ -147,7 +152,11 @@ func (state *hostState) installRealmHost(vm *goja.Runtime, realm string, createI
 	if err := installQueueMicrotask(vm); err != nil {
 		return nil, err
 	}
-	installDOM, err := vm.RunScript(hostScriptName, domJavaScript)
+	script := state.domScript
+	if script == "" {
+		script = domJavaScript
+	}
+	installDOM, err := vm.RunScript(hostScriptName, script)
 	if err != nil {
 		return nil, fmt.Errorf("编译 WAA DOM 宿主: %w", err)
 	}

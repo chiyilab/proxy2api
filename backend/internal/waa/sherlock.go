@@ -437,6 +437,7 @@ func SherlockStart(ctx context.Context, opts SherlockOptions) (*SherlockResult, 
 		pending:   &m.pending,
 		cookieGet: m.cookieGet,
 		cookieSet: m.cookieSet,
+		domScript: domExtendedJavaScript,
 		profile: Profile{
 			PageURL:  opts.PageURL,
 			Locale:   "zh-CN",
