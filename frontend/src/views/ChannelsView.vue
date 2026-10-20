@@ -308,7 +308,8 @@ async function add() {
   try {
     const r = await client.accountSvc.add({ provider: addForm.value.provider, name: '', credentials, weight: Number(addForm.value.weight) || 1, concurrency: Number(addForm.value.concurrency) || 1 })
     if (r.status !== 0) return showApiError(r, '添加失败')
-    const { imported = 0, skipped = 0, accounts: created = [] } = r.data || {}
+    const { imported = 0, skipped = 0 } = r.data || {}
+    const created = (r.data && r.data.accounts) || [] // 后端无新账号时 accounts 可能是 null
     if (created.length) {
       created.forEach(a => seenImporting.add(a.id)); accounts.value.unshift(...created)
       message.success(`导入 ${imported} 个${skipped ? `，跳过 ${skipped} 个` : ''}，正在探测`)

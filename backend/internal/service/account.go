@@ -251,6 +251,9 @@ func (s *AccountSvc) Add(d dto.AccountAddDto) (dto.AccountAddView, error) {
 			go probeAccount(s.DB.Q, s.Cfg.DataSecret, newest.ID, cred, "", d.Provider)
 		}
 	}
+	if created == nil {
+		created = []dto.AccountView{} // nil slice 序列化成 null,前端 created.length 会崩
+	}
 	return dto.AccountAddView{Imported: imported, Skipped: skipped, Accounts: created}, nil
 }
 
