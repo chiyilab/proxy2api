@@ -5,11 +5,6 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
-	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -17,18 +12,12 @@ import (
 	"github.com/cyi-cc/vivid2api/backend/internal/waa"
 )
 
-// sherlockSourceURL 是 sherlock.min.js 的线上地址（firefly 页面注入的
-// Amsterdam SDK）。运行时抓取并缓存在 WorkDir，过期重抓。
-const sherlockSourceURL = "https://commerce.adobe.com/amsterdam/sdk/sherlock.min.js"
-
-// sherlockEmbedded 编译期打进二进制的兜底 SDK：线上拉取失败（CDN EOF/
-// 网络不通）、本地无缓存时使用，保证 sherlock 链路不直接死。
+// sherlockEmbedded 编译期打进二进制的 sherlock SDK（Amsterdam
+// sherlock.min.js），直接用本地副本，不做线上抓取——部署环境
+// 到 commerce.adobe.com 偶发不通。
 //
 //go:embed sherlock.min.js
 var sherlockEmbedded string
-
-// sherlockCacheAge 本地缓存的 sherlock.min.js 保鲜期。
-const sherlockCacheAge = 24 * time.Hour
 
 // sherlockUA 与铸造页一致（mint 工具实测过的 Edge UA）。
 const sherlockUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36 Edg/136.0.0.0"
@@ -71,15 +60,10 @@ type ProbeResult struct {
 type Pool struct {
 	apiKey string
 
-	mu       sync.Mutex
-	arps     map[int64]*arpEntry
-	tokens   map[int64]cachedToken
-	strikes  map[int64]int
-	srcCache struct {
-		js  string
-		at  time.Time
-		err error
-	}
+	mu      sync.Mutex
+	arps    map[int64]*arpEntry
+	tokens  map[int64]cachedToken
+	strikes map[int64]int
 }
 
 type arpEntry struct {
@@ -155,75 +139,12 @@ func tokenExpiry(token string, expiresIn int) time.Time {
 	return time.Now().Add(time.Hour)
 }
 
-// sherlockSource 取 sherlock.min.js：内存 → WorkDir 磁盘缓存 → 线上抓取。
-func (p *Pool) sherlockSource(ctx context.Context, rt AccountRuntime) (string, error) {
-	p.mu.Lock()
-	if p.srcCache.js != "" && time.Since(p.srcCache.at) < sherlockCacheAge {
-		js := p.srcCache.js
-		p.mu.Unlock()
-		return js, nil
+// sherlockSource 直接用编译期内嵌的 SDK 副本，不联网。
+func (p *Pool) sherlockSource() (string, error) {
+	if len(sherlockEmbedded) < 10_000 {
+		return "", errors.New("内嵌 sherlock.min.js 缺失")
 	}
-	p.mu.Unlock()
-
-	path := filepath.Join(rt.WorkDir, "sherlock.min.js")
-	if info, err := os.Stat(path); err == nil && time.Since(info.ModTime()) < sherlockCacheAge {
-		if raw, err := os.ReadFile(path); err == nil && len(raw) > 10_000 {
-			p.mu.Lock()
-			p.srcCache.js, p.srcCache.at = string(raw), info.ModTime()
-			p.mu.Unlock()
-			return string(raw), nil
-		}
-	}
-	js, err := fetchSherlockJS(ctx, rt.Proxy)
-	if err != nil {
-		// 抓不动先用旧磁盘缓存兜底（哪怕已过期），最后退回内嵌版。
-		if raw, rerr := os.ReadFile(path); rerr == nil && len(raw) > 10_000 {
-			return string(raw), nil
-		}
-		if len(sherlockEmbedded) > 10_000 {
-			return sherlockEmbedded, nil
-		}
-		return "", fmt.Errorf("拉取 sherlock.min.js 失败: %w", err)
-	}
-	_ = os.MkdirAll(rt.WorkDir, 0o755)
-	_ = os.WriteFile(path, []byte(js), 0o644)
-	p.mu.Lock()
-	p.srcCache.js, p.srcCache.at = js, time.Now()
-	p.mu.Unlock()
-	return js, nil
-}
-
-// fetchSherlockJS 走代理拉 SDK 源码（静态 CDN 文件，无指纹敏感）。
-func fetchSherlockJS(ctx context.Context, proxy string) (string, error) {
-	transport := &http.Transport{}
-	if proxy != "" {
-		if u, err := url.Parse(proxy); err == nil {
-			transport.Proxy = http.ProxyURL(u)
-		}
-	}
-	client := &http.Client{Transport: transport, Timeout: 30 * time.Second}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sherlockSourceURL, nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("User-Agent", sherlockUA)
-	req.Header.Set("Referer", "https://firefly.adobe.com/")
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("sherlock sdk http %d", resp.StatusCode)
-	}
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", err
-	}
-	if !strings.Contains(string(raw[:min(len(raw), 4096)]), "SherlockSdk") {
-		return "", errors.New("sherlock sdk 内容不符合预期")
-	}
-	return string(raw), nil
+	return sherlockEmbedded, nil
 }
 
 // arpWarmWait 新会话暖机上限:Arkose 挑战在 VM 里异步跑,过早 Extract 的
@@ -245,7 +166,7 @@ func (p *Pool) arpValue(ctx context.Context, rt AccountRuntime) (string, error) 
 	defer entry.mu.Unlock()
 	fresh := false
 	if entry.sess == nil {
-		src, err := p.sherlockSource(ctx, rt)
+		src, err := p.sherlockSource()
 		if err != nil {
 			return "", err
 		}
