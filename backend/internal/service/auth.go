@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/cyi-cc/fun"
@@ -229,9 +228,9 @@ func (g *AuthGuard) Guard(ctx fun.Ctx) error {
 	if policy == policyPublic {
 		return nil
 	}
-	// 授权闸门:未激活/失效时整站管理接口拒用(LicenseSvc.* 除外);
-	// 登录态无关——先返回授权错误,前端切激活界面而不是踢回登录页。
-	if !strings.HasPrefix(ctx.ServiceName, "LicenseSvc.") && !Licensed() {
+	// 授权闸门:未激活/失效时整站管理接口拒用(LicenseSvc 自身除外,
+	// 否则前端拿不到状态无法弹激活界面);先返回授权错误而不是踢回登录页。
+	if ctx.ServiceName != "LicenseSvc" && !Licensed() {
 		return fun.Error(licenseErrCode, "授权无效,请先激活卡密")
 	}
 	if ctx.RequestCtx == nil {
