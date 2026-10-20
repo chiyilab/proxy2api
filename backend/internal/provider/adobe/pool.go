@@ -216,6 +216,10 @@ func fetchSherlockJS(ctx context.Context, proxy string) (string, error) {
 	return string(raw), nil
 }
 
+// arpWarmWait 新会话暖机上限:Arkose 挑战在 VM 里异步跑,过早 Extract 的
+// token 缺 ark 段,提交必被 408。轮询到有 ark 或超时(到时还是拿去试)。
+const arpWarmWait = 100 * time.Second
+
 // arpValue 取该账号当前 warm 会话的最新 ARP（sherlockToken）；没有会话时
 // 新起一条 VM。每个号一条会话，互不共享。
 func (p *Pool) arpValue(ctx context.Context, rt AccountRuntime) (string, error) {
@@ -229,35 +233,59 @@ func (p *Pool) arpValue(ctx context.Context, rt AccountRuntime) (string, error) 
 
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
-	if entry.sess != nil {
-		res, err := entry.sess.Extract()
-		if err == nil && strings.TrimSpace(res.Token) != "" {
-			return res.Token, nil
+	fresh := false
+	if entry.sess == nil {
+		src, err := p.sherlockSource(ctx, rt)
+		if err != nil {
+			return "", err
 		}
-		// Extract 失败/空 token：会话已死，重建
-		entry.sess.Close()
-		entry.sess = nil
+		res, sess, err := waa.SherlockStart(ctx, waa.SherlockOptions{
+			SherlockJS:  src,
+			SeedCookies: rt.Cookie,
+			PageURL:     "https://firefly.adobe.com/",
+			ClientID:    clioClientID,
+			UserAgent:   sherlockUA,
+			Proxy:       rt.Proxy,
+		})
+		if err != nil {
+			return "", fmt.Errorf("ARP 会话铸造失败: %w", err)
+		}
+		if res == nil || strings.TrimSpace(res.Token) == "" {
+			sess.Close()
+			return "", errors.New("ARP 会话铸造未产出 token")
+		}
+		entry.sess = sess
+		fresh = true
 	}
-	src, err := p.sherlockSource(ctx, rt)
-	if err != nil {
-		return "", err
+
+	// 新会话先暖机:轮询 Extract 等 Arkose 段就位;老会话直接取最新
+	deadline := time.Now().Add(arpWarmWait)
+	var last *waa.SherlockResult
+	for {
+		res, err := entry.sess.Extract()
+		if err != nil {
+			entry.sess.Close()
+			entry.sess = nil
+			return "", fmt.Errorf("ARP extract 失败: %w", err)
+		}
+		if strings.TrimSpace(res.Token) != "" {
+			last = res
+			if !fresh || res.Arkose != "" || time.Now().After(deadline) {
+				return res.Token, nil
+			}
+		}
+		if time.Now().After(deadline) {
+			if last != nil {
+				return last.Token, nil
+			}
+			return "", errors.New("ARP 会话暖机超时且无 token")
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(3 * time.Second):
+		}
 	}
-	res, sess, err := waa.SherlockStart(ctx, waa.SherlockOptions{
-		SherlockJS:  src,
-		SeedCookies: rt.Cookie,
-		PageURL:     "https://firefly.adobe.com/",
-		ClientID:    clioClientID,
-		UserAgent:   sherlockUA,
-		Proxy:       rt.Proxy,
-	})
-	if err != nil {
-		return "", fmt.Errorf("ARP 会话铸造失败: %w", err)
-	}
-	entry.sess = sess
-	if res == nil || strings.TrimSpace(res.Token) == "" {
-		return "", errors.New("ARP 会话铸造未产出 token")
-	}
-	return res.Token, nil
 }
 
 // dropSession 408 时调用：销毁该号当前 ARP 会话并累计打击数，返回是否判死。

@@ -130,11 +130,14 @@ func TestARPFromCookie(t *testing.T) {
 // ---- payloads ----
 
 func TestResolveModelSpec(t *testing.T) {
-	for _, id := range []string{"gpt-image-2", "gpt-image-2.5-flare"} {
-		spec := ResolveModelSpec(id)
-		if spec.UpstreamModelID != "gpt-image" || spec.UpstreamModelVersion != id {
-			t.Errorf("%s → %+v", id, spec)
-		}
+	// gpt-image-2 上游 version 就是 "2";2.5-flare 用完整名
+	spec := ResolveModelSpec("gpt-image-2")
+	if spec.UpstreamModelID != "gpt-image" || spec.UpstreamModelVersion != "2" {
+		t.Errorf("gpt-image-2 → %+v", spec)
+	}
+	spec = ResolveModelSpec("gpt-image-2.5-flare")
+	if spec.UpstreamModelID != "gpt-image" || spec.UpstreamModelVersion != "gpt-image-2.5-flare" {
+		t.Errorf("2.5-flare → %+v", spec)
 	}
 	if spec := ResolveModelSpec(""); spec.UpstreamModelVersion != "gpt-image-2.5-flare" {
 		t.Errorf("empty model → %+v", spec)

@@ -11,10 +11,14 @@ type modelSpec struct {
 }
 
 // ResolveModelSpec 把 vivid2api models 表的 upstream_model 解析成 Adobe 上游
-// (modelId, modelVersion)。两个对外模型都走 firefly-3p 的 gpt-image 通道，
-// upstream_model 直接就是 modelVersion：gpt-image-2 / gpt-image-2.5-flare。
+// (modelId, modelVersion)。都走 firefly-3p 的 gpt-image 通道;上游 version
+// 命名规则照 adobe2api-plus 抓包:gpt-image-2 的 version 就是 "2",
+// 2.5-flare 沿用 image2api 验证过的 "gpt-image-2.5-flare"。
 func ResolveModelSpec(modelID string) modelSpec {
 	v := defaultString(modelID, "gpt-image-2.5-flare")
+	if v == "gpt-image-2" {
+		v = "2"
+	}
 	return modelSpec{UpstreamModelID: "gpt-image", UpstreamModelVersion: v}
 }
 
@@ -35,6 +39,9 @@ func BuildImagePayloadCandidates(modelID, prompt, aspectRatio, outputResolution 
 	resolution := strings.ToUpper(defaultString(outputResolution, "2K"))
 	size := getSize(gptImageSize, resolution, ratio, "1:1")
 
+	// 抓包形态(adobe2api-plus):顶层 size 是 {width,height} 对象 +
+	// outputResolution 档位 + modelSpecificPayload.size 是 "WxH" 字符串;
+	// detailLevel 官网映射 low:1/medium:3/high:5,默认 3。
 	base := map[string]any{
 		"modelId":              spec.UpstreamModelID,
 		"modelVersion":         spec.UpstreamModelVersion,
@@ -45,7 +52,9 @@ func BuildImagePayloadCandidates(modelID, prompt, aspectRatio, outputResolution 
 		"referenceBlobs":       []any{},
 		"generationMetadata":   map[string]any{"module": "text2image", "submodule": "ff-image-generate"},
 		"modelSpecificPayload": map[string]any{"size": sizeString(size)},
+		"outputResolution":     resolution,
 		"generationSettings":   map[string]any{"detailLevel": 3},
+		"size":                 map[string]int{"width": size[0], "height": size[1]},
 		"caiClaimVersion":      2,
 	}
 	auto := cloneMap(base)

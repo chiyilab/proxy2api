@@ -447,8 +447,9 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 				return nil
 			}
 		}
-		// 挑号：normal + active + 并发未满 + 配额非零；按 last_used_at 轮询
-		// 取最多 maxAccountAttempts 个候选，失败自动换下一个（对齐老 vividai）。
+		// 挑号：normal + active + 并发未满 + 配额非零；按 last_used_at 轮询，
+		// 失败自动换下一个（对齐老 vividai）。满载/限额跳过不占重试位：
+		// 真正发起生成才算一次，上限 maxAccountAttempts 次。
 		accounts, err := v1.Q.ListDispatchableAccounts(context.Background(), mapping.Provider)
 		if err != nil {
 			v1Err(c, http.StatusInternalServerError, 5001, "账号池加载失败")
@@ -456,21 +457,23 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 		}
 		// 文本不消耗 image_gen 额度桶：挑号不看配额、流程不预扣/退还。
 		imageCall := kind != "text"
-		candidates := make([]store.ProviderAccount, 0, maxAccountAttempts)
-		for i := range accounts {
-			a := accounts[i]
+		dispatchable := func(a *store.ProviderAccount) bool {
 			if a.RunningCount >= a.Concurrency {
-				continue
+				return false
 			}
 			if imageCall && a.QuotaRemaining != nil && *a.QuotaRemaining <= 0 {
-				continue
+				return false
 			}
-			candidates = append(candidates, a)
-			if len(candidates) == maxAccountAttempts {
+			return true
+		}
+		hasCandidate := false
+		for i := range accounts {
+			if dispatchable(&accounts[i]) {
+				hasCandidate = true
 				break
 			}
 		}
-		if len(candidates) == 0 {
+		if !hasCandidate {
 			v1Err(c, http.StatusServiceUnavailable, 4029, "暂无可用账号（全部满载/限额/失效）")
 			return nil
 		}
@@ -542,8 +545,18 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 			go func() {
 				bg := context.Background()
 				var lastErr error
-				for i := range candidates {
-					a := &candidates[i]
+				var lastAccount *store.ProviderAccount
+				attempts := 0
+				for i := range accounts {
+					a := &accounts[i]
+					if !dispatchable(a) {
+						continue // 满载/限额不算重试次数
+					}
+					if attempts >= maxAccountAttempts {
+						break
+					}
+					attempts++
+					lastAccount = a
 					_ = v1.Q.IncrAccountRunning(bg, a.ID)
 					// 账号锁定即落到日志行：进行中就能看到当前在试哪个号
 					_ = v1.Q.SetRequestLogAccount(bg, store.SetRequestLogAccountParams{AccountID: &a.ID, ID: logRow})
@@ -572,13 +585,16 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 					case errors.Is(rerr, chatgpt.ErrAuth), errors.Is(rerr, aistudio.ErrAuth), errors.Is(rerr, adobe.ErrAuth):
 						_ = v1.Q.SetAccountStatus(bg, store.SetAccountStatusParams{Status: "failed", Note: "凭据失效（401）", ID: a.ID})
 					case errors.Is(rerr, chatgpt.ErrLimited):
+						// 限额不算重试次数:回吐一次尝试位
+						attempts--
 						// reset 时间留空：巡检下一轮探测时拿真实恢复时间
 						_, _ = v1.Q.MarkAccountLimited(bg, store.MarkAccountLimitedParams{Note: "上游额度耗尽", ID: a.ID, Provider: a.Provider})
 					default:
 						if a.Provider == "adobe" {
 							switch kind_, resetAt := service.AdobeClassify(rerr); kind_ {
 							case "daily":
-								// 上游日额度耗尽:次日8点(Asia/Shanghai)恢复
+								// 上游日额度耗尽:次日8点(Asia/Shanghai)恢复,限额不占重试位
+								attempts--
 								_, _ = v1.Q.MarkAccountLimited(bg, store.MarkAccountLimitedParams{
 									QuotaResetAt: &resetAt, Note: "Adobe 日额度已用完，次日8点恢复",
 									ID: a.ID, Provider: "adobe",
@@ -593,7 +609,8 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 						}
 						if a.Provider == "aistudio" {
 							if kind_, resetAt := service.AIStudioClassify(rerr); kind_ == "daily" {
-								// 日配额耗尽:黄色 limited,太平洋零点恢复调度
+								// 日配额耗尽:黄色 limited,太平洋零点恢复调度,不占重试位
+								attempts--
 								_, _ = v1.Q.MarkAccountLimited(bg, store.MarkAccountLimitedParams{
 									QuotaResetAt: &resetAt, Note: "AI Studio 每日额度已用完，美西零点恢复",
 									ID: a.ID, Provider: "aistudio",
@@ -612,7 +629,7 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 						return
 					}
 				}
-				done <- outcome{account: &candidates[len(candidates)-1], err: lastErr}
+				done <- outcome{account: lastAccount, err: lastErr}
 			}()
 
 			var out outcome
@@ -629,8 +646,10 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 				}
 			}
 		finished:
-			aid := out.account.ID
-			logAccountID = &aid
+			if out.account != nil {
+				aid := out.account.ID
+				logAccountID = &aid
+			}
 			logErr = ""
 			if out.err != nil {
 				var ue *provider.UserError
