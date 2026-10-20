@@ -33,6 +33,7 @@ type Model struct {
 	Enabled       int64   `db:"enabled" json:"enabled"`
 	CreatedAt     string  `db:"created_at" json:"createdAt"`
 	Provider      string  `db:"provider" json:"provider"`
+	Deleted       int64   `db:"deleted" json:"deleted"`
 }
 
 type ModelMapping struct {
