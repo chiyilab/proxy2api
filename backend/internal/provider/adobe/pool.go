@@ -2,6 +2,7 @@ package adobe
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +20,12 @@ import (
 // sherlockSourceURL 是 sherlock.min.js 的线上地址（firefly 页面注入的
 // Amsterdam SDK）。运行时抓取并缓存在 WorkDir，过期重抓。
 const sherlockSourceURL = "https://commerce.adobe.com/amsterdam/sdk/sherlock.min.js"
+
+// sherlockEmbedded 编译期打进二进制的兜底 SDK：线上拉取失败（CDN EOF/
+// 网络不通）、本地无缓存时使用，保证 sherlock 链路不直接死。
+//
+//go:embed sherlock.min.js
+var sherlockEmbedded string
 
 // sherlockCacheAge 本地缓存的 sherlock.min.js 保鲜期。
 const sherlockCacheAge = 24 * time.Hour
@@ -169,9 +176,12 @@ func (p *Pool) sherlockSource(ctx context.Context, rt AccountRuntime) (string, e
 	}
 	js, err := fetchSherlockJS(ctx, rt.Proxy)
 	if err != nil {
-		// 抓不动时用旧缓存兜底（哪怕已过期）
+		// 抓不动先用旧磁盘缓存兜底（哪怕已过期），最后退回内嵌版。
 		if raw, rerr := os.ReadFile(path); rerr == nil && len(raw) > 10_000 {
 			return string(raw), nil
+		}
+		if len(sherlockEmbedded) > 10_000 {
+			return sherlockEmbedded, nil
 		}
 		return "", fmt.Errorf("拉取 sherlock.min.js 失败: %w", err)
 	}
