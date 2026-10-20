@@ -836,10 +836,6 @@ func (v1 *V1) runAccount(ctx context.Context, c *fun.RouteCtx, account *store.Pr
 			}
 			data, mime, derr := p.Download(ctx, cred, "", r.URL)
 			if derr != nil {
-				// 直取失败再试账号代理：files 链接可能绑定生成出口 IP
-				data, mime, derr = p.Download(ctx, cred, proxy, r.URL)
-			}
-			if derr != nil {
 				// 不能把上游 URL 漏给下游——会话签名链 vivid 侧裸拉必 403，
 				// 转存必败。按可重试错误换号。
 				return "", true, fmt.Errorf("产物下载失败: %w", derr)
