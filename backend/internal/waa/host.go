@@ -66,6 +66,12 @@ type hostState struct {
 	brands    goja.Value
 	storage   *goja.Object
 	topAPI    goja.Value
+	// adobe sherlock extensions — cookie jar + debug hooks our dom.js calls
+	cookieGet       func() string
+	cookieSet       func(string)
+	debugMissing    func(string)
+	debugBrandError func(string, string)
+	debugBrandSelf  func(string, string, goja.Value, goja.Value)
 }
 
 // topPageAge 是官网页面加载到 BotGuard VM 初始化之间的页面时长
@@ -124,6 +130,11 @@ const hostJavaScript = `
     orderKeys: input.orderKeys,
     intl: input.intl,
     intlHost: input.intlHost,
+    cookieGet: input.cookieGet,
+    cookieSet: input.cookieSet,
+    debugMissing: input.debugMissing,
+    debugBrandError: input.debugBrandError,
+    debugBrandSelf: input.debugBrandSelf,
   });
 })
 `
@@ -252,6 +263,33 @@ func (state *hostState) installRealmHost(vm *goja.Runtime, realm string, createI
 	_ = input.Set("orderKeys", func(object *goja.Object, names []string) {
 		object.OrderOwnKeys(names)
 	})
+	if state.cookieGet != nil {
+		_ = input.Set("cookieGet", func(goja.FunctionCall) goja.Value { return vm.ToValue(state.cookieGet()) })
+	}
+	if state.cookieSet != nil {
+		_ = input.Set("cookieSet", func(call goja.FunctionCall) goja.Value {
+			state.cookieSet(call.Argument(0).String())
+			return goja.Undefined()
+		})
+	}
+	if state.debugMissing != nil {
+		_ = input.Set("debugMissing", func(call goja.FunctionCall) goja.Value {
+			state.debugMissing(call.Argument(0).String())
+			return goja.Undefined()
+		})
+	}
+	if state.debugBrandError != nil {
+		_ = input.Set("debugBrandError", func(call goja.FunctionCall) goja.Value {
+			state.debugBrandError(call.Argument(0).String(), call.Argument(1).String())
+			return goja.Undefined()
+		})
+	}
+	if state.debugBrandSelf != nil {
+		_ = input.Set("debugBrandSelf", func(call goja.FunctionCall) goja.Value {
+			state.debugBrandSelf(call.Argument(0).String(), call.Argument(1).String(), call.Argument(2), call.Argument(3))
+			return goja.Undefined()
+		})
+	}
 	api, err := install(goja.Undefined(), input)
 	if err != nil {
 		return nil, fmt.Errorf("安装 WAA %s 宿主: %w", realm, err)

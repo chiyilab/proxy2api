@@ -82,11 +82,40 @@ func RunAIStudioMaintenance(ctx context.Context, q *store.Queries, secret string
 			continue
 		}
 		for _, a := range accounts {
-			if a.Provider != "aistudio" {
-				continue
-			}
 			if ctx.Err() != nil {
 				return
+			}
+			// adobe:到重置点(Asia/Shanghai 8:00)重探测并回补日额度 3。
+			// normal 号额度归零后靠 dispatch 过滤停摆,巡检统一按 reset_at 补。
+			if a.Provider == "adobe" {
+				if a.Status == "failed" || a.QuotaResetAt == nil || *a.QuotaResetAt > time.Now().Unix() {
+					continue
+				}
+				cred, err := DecryptAccount(secret, a)
+				if err != nil {
+					continue
+				}
+				status, note, name, quota := ProbeAdobe(ctx, cred, "")
+				if name != "" && strings.HasPrefix(a.Name, "adobe-") {
+					_, _ = q.SetAccountName(ctx, store.SetAccountNameParams{Name: name, ID: a.ID})
+				}
+				switch status {
+				case "normal":
+					next := NextAdobeReset().Unix()
+					_, _ = q.RecoverAccount(ctx, a.ID)
+					_ = q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: "normal", Note: note + " · 日额度已重置", ID: a.ID})
+					_, _ = q.SyncAccountQuota(ctx, store.SyncAccountQuotaParams{QuotaRemaining: &quota, QuotaResetAt: &next, ID: a.ID, Provider: "adobe"})
+				case "failed":
+					_ = q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: "failed", Note: note, ID: a.ID})
+				default:
+					// 探测异常但非凭据问题:一小时后再试(保留原剩余额度)
+					next := time.Now().Add(time.Hour).Unix()
+					_, _ = q.SyncAccountQuota(ctx, store.SyncAccountQuotaParams{QuotaRemaining: a.QuotaRemaining, QuotaResetAt: &next, ID: a.ID, Provider: "adobe"})
+				}
+				continue
+			}
+			if a.Provider != "aistudio" {
+				continue
 			}
 			// limited:到 reset 点才重新探测(太平洋零点,美国日界线)
 			if a.Status == "limited" {

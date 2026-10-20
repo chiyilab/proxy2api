@@ -1,0 +1,881 @@
+package adobe
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand"
+	"net/url"
+	"strings"
+	"time"
+
+	http "github.com/bogdanfinn/fhttp"
+	tlsclient "github.com/bogdanfinn/tls-client"
+	"github.com/bogdanfinn/tls-client/profiles"
+)
+
+const (
+	submitURL     = "https://firefly-3p.ff.adobe.io/v2/3p-images/generate-async"
+	uploadURL     = "https://firefly-3p.ff.adobe.io/v2/storage/image"
+	creditsURL    = "https://firefly.adobe.io/v1/credits/balance"
+	creditsAPIKey = "SunbreakWebUI1"
+)
+
+var (
+	ErrAuth              = errors.New("adobe auth failed")
+	ErrQuotaExhausted    = errors.New("adobe quota exhausted")
+	ErrTemporaryUpstream = errors.New("adobe upstream temporary error")
+	ErrDeadUpstream      = errors.New("adobe upstream fatal error")
+	ErrRateLimited       = errors.New("adobe rate limited")
+	// ErrContentRejected 内容审核拒绝（451 *_unsafe / reference_image_privacy_error）。
+	// 是请求的问题不是号的问题——不罚号、不换号、直接透传。
+	ErrContentRejected = errors.New("adobe content rejected")
+	// ErrNotEntitled 403 user_not_entitled：账号没有 Firefly 权益，刷新 cookie
+	// 也救不回来，直接判死。包着 ErrAuth 所以按 auth 类处理仍生效。
+	ErrNotEntitled = fmt.Errorf("%w: user not entitled", ErrAuth)
+	// ErrSession408 提交返回 HTTP 408：sherlock 风控把这条 ARP 会话读成死会话。
+	// 账号本身可能没问题——调用方必须丢弃当前 ARP 会话、新铸一个再试；
+	// 连续 N 个新铸会话都 408 才判死号。
+	ErrSession408 = errors.New("adobe arp session rejected (408)")
+)
+
+// isContentRejection 判定内容审核拒绝而非上游/账号故障。
+func isContentRejection(status int, body string) bool {
+	if status != 451 {
+		return false
+	}
+	return strings.Contains(body, "unsafe") || strings.Contains(body, "privacy_error")
+}
+
+// isClassifierGlitch 判定 Adobe 媒体审核后端读不到刚上传素材的瞬时故障
+// （重放同一请求即成功），不能算账号的锅。
+func isClassifierGlitch(status int, body string) bool {
+	if status != 400 {
+		return false
+	}
+	return strings.Contains(body, "media_classification_client_error") ||
+		strings.Contains(body, "classification API returned")
+}
+
+var profileURLs = []string{
+	"https://ims-na1.adobelogin.com/ims/profile/v1",
+	"https://adobeid-na1.services.adobe.com/ims/profile/v1",
+}
+
+type Client struct {
+	apiKey string
+	proxy  string
+}
+
+func NewClient(apiKey, proxy string) *Client {
+	return &Client{
+		apiKey: defaultString(apiKey, clientID),
+		proxy:  strings.TrimSpace(proxy),
+	}
+}
+
+// arpSessionID 选择本次提交的 x-arp-session-id：优先调用方传入的 VM 新铸值
+// （携带真实 Arkose 段），没有时退回按 token 稳定的合成形态。
+func (c *Client) arpSessionID(token, arp string) string {
+	if strings.TrimSpace(arp) != "" {
+		return refreshARPTimestamp(arp)
+	}
+	if id := arpIdentity(token); strings.TrimSpace(id.arp) != "" {
+		return refreshARPTimestamp(id.arp)
+	}
+	return buildARPSessionID(token)
+}
+
+func (c *Client) SetProxy(proxy string) {
+	c.proxy = strings.TrimSpace(proxy)
+}
+
+func (c *Client) ExchangeCookie(ctx context.Context, cookie string) (*CookieExchangeResult, error) {
+	sess, err := c.newDirectTLSClient()
+	if err != nil {
+		return nil, err
+	}
+	return exchangeCookieWithTLSClient(ctx, sess, cookie)
+}
+
+// uploadMaxRetries 瞬时上传失败（传输层/429/451/5xx）换连接原地重试次数。
+const uploadMaxRetries = 5
+
+// UploadImage 上传参考图拿 blob id。瞬时失败原地重试 uploadMaxRetries 次；
+// 参考图上传走本机 IP（同 image2api 行为）。
+func (c *Client) UploadImage(ctx context.Context, token string, content []byte, contentType string) (string, error) {
+	body, err, retryable := c.uploadImageOnce(ctx, token, content, contentType)
+	for attempt := 0; err != nil && retryable && attempt < uploadMaxRetries && ctx.Err() == nil; attempt++ {
+		body, err, retryable = c.uploadImageOnce(ctx, token, content, contentType)
+	}
+	if err != nil {
+		return "", err
+	}
+
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return "", fmt.Errorf("adobe upload bad response: %w (%s)", err, clip(body, 300))
+	}
+	if id := blobIDFromUploadPayload(payload); id != "" {
+		return id, nil
+	}
+	return "", fmt.Errorf("adobe upload missing blob id: %s", clip(body, 300))
+}
+
+// blobIDFromUploadPayload 从 storage 响应里挖 blob id。
+func blobIDFromUploadPayload(payload map[string]any) string {
+	if id := strings.TrimSpace(stringValue(payload["id"])); id != "" {
+		return id
+	}
+	for _, key := range []string{"images", "videos", "audios", "audio", "assets", "files"} {
+		items, ok := payload[key].([]any)
+		if !ok || len(items) == 0 {
+			continue
+		}
+		first, ok := items[0].(map[string]any)
+		if !ok {
+			continue
+		}
+		if id := strings.TrimSpace(stringValue(first["id"])); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+func (c *Client) uploadImageOnce(ctx context.Context, token string, content []byte, contentType string) ([]byte, error, bool) {
+	sess, err := c.newDirectTLSClient()
+	if err != nil {
+		return nil, err, false
+	}
+
+	req, err := http.NewRequest(http.MethodPost, uploadURL, bytes.NewReader(content))
+	if err != nil {
+		return nil, err, false
+	}
+	req = req.WithContext(ctx)
+	req.Header = http.Header{
+		"authorization": {"Bearer " + strings.TrimSpace(token)},
+		"x-api-key":     {c.apiKey},
+		"content-type":  {defaultString(contentType, "image/png")},
+		"accept":        {"*/*"},
+		"user-agent":    {sess.fp.userAgent},
+		http.HeaderOrderKey: {
+			"authorization",
+			"x-api-key",
+			"content-type",
+			"accept",
+			"user-agent",
+		},
+	}
+
+	resp, err := sess.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("adobe upload request: %w", err), true
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err, true
+	}
+	if resp.StatusCode == 401 || resp.StatusCode == 403 {
+		return nil, fmt.Errorf("%w (upload %d %s: %s)", ErrAuth, resp.StatusCode, resp.Header.Get("x-access-error"), clip(body, 300)), false
+	}
+	if resp.StatusCode == 429 {
+		return nil, fmt.Errorf("%w (upload %d): %s", ErrRateLimited, resp.StatusCode, clip(body, 300)), false
+	}
+	if resp.StatusCode == 451 || resp.StatusCode >= 500 {
+		return nil, fmt.Errorf("adobe upload failed: %d %s", resp.StatusCode, clip(body, 300)), true
+	}
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("adobe upload failed: %d %s", resp.StatusCode, clip(body, 300)), false
+	}
+	return body, nil, true
+}
+
+// GenerateImage 提交 → 轮询 → 下载。arp 由调用方按账号注入（VM 新铸的
+// sherlockToken）；提交走代理，轮询/下载走本机。返回图片字节 + meta。
+func (c *Client) GenerateImage(ctx context.Context, token, arp, modelID, prompt, aspectRatio, resolution string, blobIDs []string, downloadResult bool) ([]byte, map[string]any, error) {
+	submitSess, err := c.newTLSClient()
+	if err != nil {
+		return nil, nil, err
+	}
+	pollSess, err := c.newDirectTLSClient()
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var lastBody []byte
+	var lastErr error
+	candidates := BuildImagePayloadCandidates(modelID, prompt, aspectRatio, resolution, blobIDs)
+	for _, payload := range candidates {
+		respBody, pollURL, err := c.submitImage(ctx, submitSess, token, arp, prompt, submitURL, payload)
+		if err == nil {
+			meta, data, pollErr := c.pollImage(ctx, pollSess, token, pollURL, downloadResult)
+			if pollErr != nil {
+				return nil, nil, pollErr
+			}
+			return data, meta, nil
+		}
+		lastBody = respBody
+		lastErr = err
+		if errors.Is(err, ErrAuth) || errors.Is(err, ErrQuotaExhausted) ||
+			errors.Is(err, ErrContentRejected) || errors.Is(err, ErrSession408) {
+			return nil, nil, err
+		}
+	}
+	if errors.Is(lastErr, ErrContentRejected) {
+		return nil, nil, fmt.Errorf("%w: adobe submit: %s", ErrContentRejected, submitDetail(lastErr, lastBody))
+	}
+	if errors.Is(lastErr, ErrDeadUpstream) {
+		return nil, nil, fmt.Errorf("%w: adobe submit: %s", ErrDeadUpstream, submitDetail(lastErr, lastBody))
+	}
+	if errors.Is(lastErr, ErrTemporaryUpstream) {
+		return nil, nil, fmt.Errorf("%w: adobe submit: %s", ErrTemporaryUpstream, submitDetail(lastErr, lastBody))
+	}
+	return nil, nil, fmt.Errorf("adobe submit failed: %s", submitDetail(lastErr, lastBody))
+}
+
+// submitDetail 拼接上游细节：优先响应体，空响应体（传输层错误）退回内层错误文本。
+func submitDetail(err error, body []byte) string {
+	if s := clip(body, 300); strings.TrimSpace(s) != "" {
+		return s
+	}
+	if err != nil {
+		return err.Error()
+	}
+	return "(empty response)"
+}
+
+func (c *Client) FetchAccountProfile(ctx context.Context, token string) (map[string]any, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return map[string]any{}, nil
+	}
+	sess, err := c.newDirectTLSClient()
+	if err != nil {
+		return nil, err
+	}
+
+	for _, rawURL := range profileURLs {
+		req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req = req.WithContext(ctx)
+		req.Header = http.Header{
+			"authorization": {"Bearer " + token},
+			"accept":        {"application/json"},
+			"user-agent":    {sess.fp.userAgent},
+			http.HeaderOrderKey: {
+				"authorization",
+				"accept",
+				"user-agent",
+			},
+		}
+
+		resp, err := sess.client.Do(req)
+		if err != nil {
+			continue
+		}
+		body, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if readErr != nil || resp.StatusCode != 200 {
+			continue
+		}
+
+		var payload map[string]any
+		if err := json.Unmarshal(body, &payload); err != nil {
+			continue
+		}
+		email := strings.TrimSpace(stringValue(payload["email"]))
+		displayName := strings.TrimSpace(stringValue(payload["displayName"]))
+		if displayName == "" {
+			displayName = strings.TrimSpace(stringValue(payload["name"]))
+		}
+		if displayName == "" {
+			displayName = strings.TrimSpace(stringValue(payload["fullName"]))
+		}
+		userID := strings.TrimSpace(stringValue(payload["userId"]))
+		if userID == "" {
+			userID = strings.TrimSpace(stringValue(payload["authId"]))
+		}
+		if email != "" || displayName != "" || userID != "" {
+			return map[string]any{
+				"email":        emptyStringNil(email),
+				"display_name": emptyStringNil(displayName),
+				"user_id":      emptyStringNil(userID),
+			}, nil
+		}
+	}
+
+	return map[string]any{}, nil
+}
+
+func (c *Client) FetchCreditsBalance(ctx context.Context, token string) (map[string]any, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return map[string]any{
+			"remaining": nil, "used": nil, "total": nil,
+			"available_until": nil, "unknown": true, "error": "empty token",
+		}, nil
+	}
+
+	accountID := ExtractAccountID(token)
+	if accountID == "" {
+		return map[string]any{
+			"remaining": nil, "used": nil, "total": nil,
+			"available_until": nil, "unknown": true, "error": "no account id",
+		}, nil
+	}
+
+	sess, err := c.newTLSClient()
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequest(http.MethodGet, creditsURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	req.Header = http.Header{
+		"authorization": {"Bearer " + token},
+		"x-api-key":     {creditsAPIKey},
+		"x-account-id":  {accountID},
+		"accept":        {"application/json"},
+		"content-type":  {"application/json"},
+		"user-agent":    {sess.fp.userAgent},
+		http.HeaderOrderKey: {
+			"authorization",
+			"x-api-key",
+			"x-account-id",
+			"accept",
+			"content-type",
+			"user-agent",
+		},
+	}
+
+	resp, err := sess.client.Do(req)
+	if err != nil {
+		return map[string]any{
+			"remaining": nil, "used": nil, "total": nil,
+			"available_until": nil, "unknown": true, "error": "network: " + err.Error(),
+		}, nil
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == 401 {
+		return nil, ErrAuth
+	}
+	if resp.StatusCode != 200 {
+		return map[string]any{
+			"remaining": nil, "used": nil, "total": nil,
+			"available_until": nil, "unknown": true,
+			"error": fmt.Sprintf("http %d: %s", resp.StatusCode, clip(body, 160)),
+		}, nil
+	}
+
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return map[string]any{
+			"remaining": nil, "used": nil, "total": nil,
+			"available_until": nil, "unknown": true, "error": "non-json",
+		}, nil
+	}
+
+	totalInfo, _ := payload["total"].(map[string]any)
+	quota, _ := totalInfo["quota"].(map[string]any)
+	return map[string]any{
+		"remaining":       intOrNil(quota["available"]),
+		"used":            intOrNil(quota["used"]),
+		"total":           intOrNil(quota["total"]),
+		"available_until": emptyStringNil(strings.TrimSpace(stringValue(totalInfo["availableUntil"]))),
+		"plan":            strings.TrimSpace(stringValue(totalInfo["planCap"])),
+		"unknown":         false,
+		"error":           nil,
+	}, nil
+}
+
+func (c *Client) submitImage(ctx context.Context, sess *tlsSession, token, arp, prompt, endpoint string, payload map[string]any) ([]byte, string, error) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, "", err
+	}
+	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, "", err
+	}
+	req = req.WithContext(ctx)
+	req.Header = http.Header{
+		"authorization":      {"Bearer " + strings.TrimSpace(token)},
+		"x-api-key":          {c.apiKey},
+		"x-arp-session-id":   {c.arpSessionID(token, arp)},
+		"content-type":       {"application/json"},
+		"accept":             {"*/*"},
+		"accept-language":    {"zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6"},
+		"origin":             {"https://firefly.adobe.com"},
+		"priority":           {"u=1, i"},
+		"referer":            {"https://firefly.adobe.com/"},
+		"sec-ch-ua":          {sess.fp.secCHUA},
+		"sec-ch-ua-mobile":   {"?0"},
+		"sec-ch-ua-platform": {sess.fp.platform},
+		"sec-fetch-dest":     {"empty"},
+		"sec-fetch-mode":     {"cors"},
+		"sec-fetch-site":     {"cross-site"},
+		"user-agent":         {sess.fp.userAgent},
+		http.HeaderOrderKey: {
+			// 与真实浏览器线上字母序一致
+			"accept",
+			"accept-language",
+			"authorization",
+			"content-type",
+			"origin",
+			"priority",
+			"referer",
+			"sec-ch-ua",
+			"sec-ch-ua-mobile",
+			"sec-ch-ua-platform",
+			"sec-fetch-dest",
+			"sec-fetch-mode",
+			"sec-fetch-site",
+			"user-agent",
+			"x-api-key",
+			"x-arp-session-id",
+			"x-nonce",
+		},
+	}
+	if nonce := buildSubmitNonce(token, prompt); nonce != "" {
+		req.Header.Set("x-nonce", nonce)
+	}
+
+	resp, err := sess.client.Do(req)
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: %v", ErrTemporaryUpstream, err)
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, "", err
+	}
+	// 408 单独出列：sherlock 风控把这条 ARP 会话判死。换 ARP 会话再试才有意义，
+	// 走通用非 200 分支会被当成普通拒绝。
+	if resp.StatusCode == 408 {
+		return respBody, "", fmt.Errorf("%w: %s", ErrSession408, clip(respBody, 300))
+	}
+	if resp.StatusCode == 401 || resp.StatusCode == 403 {
+		accessErr := resp.Header.Get("x-access-error")
+		if strings.EqualFold(accessErr, "taste_exhausted") {
+			return respBody, "", ErrQuotaExhausted
+		}
+		if strings.EqualFold(accessErr, "user_not_entitled") {
+			return respBody, "", fmt.Errorf("%w (submit %d %s: %s)", ErrNotEntitled, resp.StatusCode, accessErr, clip(respBody, 300))
+		}
+		return respBody, "", fmt.Errorf("%w (submit %d %s: %s)", ErrAuth, resp.StatusCode, accessErr, clip(respBody, 300))
+	}
+	if b := string(respBody); strings.Contains(b, "system under load") || strings.Contains(b, "timeout_error") {
+		return respBody, "", ErrTemporaryUpstream
+	}
+	if isContentRejection(resp.StatusCode, string(respBody)) {
+		return respBody, "", ErrContentRejected
+	}
+	if resp.StatusCode == 429 || resp.StatusCode == 451 || resp.StatusCode >= 500 {
+		return respBody, "", fmt.Errorf("%w (submit %d: %s)", ErrDeadUpstream, resp.StatusCode, clip(respBody, 300))
+	}
+	if resp.StatusCode != 200 {
+		return respBody, "", fmt.Errorf("submit rejected: %d %s", resp.StatusCode, clip(respBody, 300))
+	}
+
+	var payloadResp map[string]any
+	if err := json.Unmarshal(respBody, &payloadResp); err != nil {
+		return respBody, "", err
+	}
+	if override := strings.TrimSpace(resp.Header.Get("x-override-status-link")); override != "" {
+		return respBody, normalizePollURL(override), nil
+	}
+	if links, ok := payloadResp["links"].(map[string]any); ok {
+		if result, ok := links["result"].(map[string]any); ok {
+			if href := strings.TrimSpace(stringValue(result["href"])); href != "" {
+				return respBody, normalizePollURL(href), nil
+			}
+		}
+		if href := strings.TrimSpace(stringValue(links["result"])); href != "" {
+			return respBody, normalizePollURL(href), nil
+		}
+	}
+	return respBody, "", errors.New("submit ok but no poll url")
+}
+
+func (c *Client) pollImage(ctx context.Context, sess *tlsSession, token, pollURL string, downloadResult bool) (map[string]any, []byte, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, fmt.Errorf("adobe generation timed out: %w", err)
+		}
+
+		req, err := http.NewRequest(http.MethodGet, pollURL, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		req = req.WithContext(ctx)
+		req.Header = http.Header{
+			"authorization": {"Bearer " + strings.TrimSpace(token)},
+			"accept":        {"*/*"},
+			"origin":        {"https://new.express.adobe.com"},
+			"referer":       {"https://new.express.adobe.com/"},
+			"user-agent":    {sess.fp.userAgent},
+			http.HeaderOrderKey: {
+				"authorization",
+				"accept",
+				"origin",
+				"referer",
+				"user-agent",
+			},
+		}
+
+		resp, err := sess.client.Do(req)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: %v", ErrTemporaryUpstream, err)
+		}
+		body, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if readErr != nil {
+			return nil, nil, readErr
+		}
+		if b := string(body); strings.Contains(b, "system under load") || strings.Contains(b, "timeout_error") {
+			return nil, nil, ErrTemporaryUpstream
+		}
+		if isContentRejection(resp.StatusCode, string(body)) {
+			return nil, nil, fmt.Errorf("%w: %s", ErrContentRejected, clip(body, 300))
+		}
+		if resp.StatusCode == 429 || resp.StatusCode == 451 || resp.StatusCode >= 500 {
+			return nil, nil, fmt.Errorf("%w (poll %d: %s)", ErrDeadUpstream, resp.StatusCode, clip(body, 300))
+		}
+		if isClassifierGlitch(resp.StatusCode, string(body)) {
+			return nil, nil, fmt.Errorf("%w (poll classifier: %s)", ErrTemporaryUpstream, clip(body, 300))
+		}
+		if resp.StatusCode != 200 {
+			return nil, nil, fmt.Errorf("adobe poll failed: %d %s", resp.StatusCode, clip(body, 300))
+		}
+
+		var payload map[string]any
+		if err := json.Unmarshal(body, &payload); err != nil {
+			return nil, nil, err
+		}
+		if outputs, ok := payload["outputs"].([]any); ok && len(outputs) > 0 {
+			if first, ok := outputs[0].(map[string]any); ok {
+				if image, ok := first["image"].(map[string]any); ok {
+					if url := strings.TrimSpace(stringValue(image["presignedUrl"])); url != "" {
+						payload["image_url"] = url
+						if !downloadResult {
+							return payload, nil, nil
+						}
+						data, err := c.download(ctx, sess, url)
+						if err != nil {
+							return nil, nil, err
+						}
+						return payload, data, nil
+					}
+				}
+			}
+		}
+
+		status := strings.ToUpper(strings.TrimSpace(stringValue(payload["status"])))
+		if status == "FAILED" || status == "CANCELLED" || status == "ERROR" {
+			return nil, nil, fmt.Errorf("adobe job failed: %s", clip(body, 300))
+		}
+		time.Sleep(3 * time.Second)
+	}
+}
+
+// download 拉 Adobe presigned S3 产物。产物已生成，网络抖动不能废掉整单，
+// 退避重试后再放弃。
+const downloadTimeout = 3 * time.Minute
+
+func (c *Client) download(parent context.Context, sess *tlsSession, url string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), downloadTimeout)
+	defer cancel()
+	var data []byte
+	var err error
+	for _, wait := range []time.Duration{0, 1 * time.Second, 2 * time.Second, 5 * time.Second, 10 * time.Second} {
+		if wait > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(wait):
+			}
+		}
+		data, err = c.downloadOnce(ctx, sess, url)
+		if err == nil || !errors.Is(err, ErrTemporaryUpstream) {
+			break
+		}
+	}
+	return data, err
+}
+
+func (c *Client) downloadOnce(ctx context.Context, sess *tlsSession, url string) ([]byte, error) {
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	req.Header = http.Header{
+		"accept":     {"*/*"},
+		"user-agent": {sess.fp.userAgent},
+		http.HeaderOrderKey: {
+			"accept",
+			"user-agent",
+		},
+	}
+	resp, err := sess.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrTemporaryUpstream, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode >= 500 {
+			return nil, fmt.Errorf("%w: adobe download failed: %d %s", ErrTemporaryUpstream, resp.StatusCode, clip(body, 200))
+		}
+		return nil, fmt.Errorf("adobe download failed: %d %s", resp.StatusCode, clip(body, 200))
+	}
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("%w: read body: %v", ErrTemporaryUpstream, err)
+	}
+	return data, nil
+}
+
+// fingerprint 把 TLS ClientProfile 和配套浏览器头绑在一起，JA3/JA4 与
+// UA/client hints 在单个请求内保持一致。
+type fingerprint struct {
+	profile   profiles.ClientProfile
+	userAgent string
+	secCHUA   string
+	platform  string // 带引号的 sec-ch-ua-platform 值，如 `"Windows"`
+}
+
+const (
+	osWindows = iota
+	osMac
+)
+
+func newChromeFingerprint(profile profiles.ClientProfile, major, osKind int, secCHUA string) fingerprint {
+	ua := fmt.Sprintf("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%d.0.0.0 Safari/537.36", major)
+	platform := `"Windows"`
+	if osKind == osMac {
+		ua = fmt.Sprintf("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%d.0.0.0 Safari/537.36", major)
+		platform = `"macOS"`
+	}
+	return fingerprint{
+		profile:   profile,
+		userAgent: ua,
+		secCHUA:   secCHUA,
+		platform:  platform,
+	}
+}
+
+// adobeFingerprints 近期桌面 Chrome 指纹池（Windows/macOS）。UA 不高于池内
+// 最大 TLS profile：UA 比握手还新是比落后几个版本更尖锐的信号。
+var adobeFingerprints = []fingerprint{
+	newChromeFingerprint(profiles.Chrome_146, 146, osWindows, `"Chromium";v="146", "Google Chrome";v="146", "Not?A_Brand";v="24"`),
+	newChromeFingerprint(profiles.Chrome_146, 146, osMac, `"Chromium";v="146", "Google Chrome";v="146", "Not?A_Brand";v="24"`),
+	newChromeFingerprint(profiles.Chrome_144, 144, osWindows, `"Chromium";v="144", "Google Chrome";v="144", "Not?A_Brand";v="24"`),
+	newChromeFingerprint(profiles.Chrome_144, 144, osMac, `"Chromium";v="144", "Google Chrome";v="144", "Not?A_Brand";v="24"`),
+	newChromeFingerprint(profiles.Chrome_133, 133, osWindows, `"Not(A:Brand";v="99", "Google Chrome";v="133", "Chromium";v="133"`),
+	newChromeFingerprint(profiles.Chrome_131, 131, osMac, `"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"`),
+}
+
+func randomFingerprint() fingerprint {
+	return adobeFingerprints[rand.Intn(len(adobeFingerprints))]
+}
+
+// tlsSession TLS client + 配套指纹，保证下游头构造广告同一 UA/CH。
+type tlsSession struct {
+	client tlsclient.HttpClient
+	fp     fingerprint
+}
+
+// newTLSClient 走配置代理；newDirectTLSClient 永远走本机。只有生图提交走
+// 代理；参考图上传、轮询、产物下载走本机。
+func (c *Client) newTLSClient() (*tlsSession, error) {
+	return c.newTLSSession(randomFingerprint(), true)
+}
+
+func (c *Client) newDirectTLSClient() (*tlsSession, error) {
+	return c.newTLSSession(randomFingerprint(), false)
+}
+
+func (c *Client) newTLSSession(fp fingerprint, useProxy bool) (*tlsSession, error) {
+	options := []tlsclient.HttpClientOption{
+		tlsclient.WithTimeoutSeconds(60),
+		tlsclient.WithClientProfile(fp.profile),
+		tlsclient.WithNotFollowRedirects(),
+		tlsclient.WithRandomTLSExtensionOrder(),
+	}
+	if useProxy && c.proxy != "" {
+		options = append(options, tlsclient.WithProxyUrl(c.proxy))
+	}
+	client, err := tlsclient.NewHttpClient(tlsclient.NewNoopLogger(), options...)
+	if err != nil {
+		return nil, err
+	}
+	return &tlsSession{client: client, fp: fp}, nil
+}
+
+func exchangeCookieWithTLSClient(ctx context.Context, sess *tlsSession, cookie string) (*CookieExchangeResult, error) {
+	cookie = normalizeCookie(cookie)
+	if cookie == "" {
+		return nil, ErrAdobeCookieEmpty
+	}
+
+	body := "client_id=" + clientID + "&guest_allowed=true&scope=" + strings.ReplaceAll(scopeValue, ",", "%2C")
+	payload, err := doCookieExchange(ctx, sess, cookie, body, "https://new.express.adobe.com")
+	if err != nil {
+		return nil, err
+	}
+	token := strings.TrimSpace(stringValue(payload["access_token"]))
+	if token == "" {
+		return nil, errors.New("adobe cookie exchange missing access_token")
+	}
+	// Express token(projectx_webapp)覆盖图像模型；再按 user_id 铸一枚
+	// clio-playground-web token（带 creative_production scope，Firefly 原生
+	// 模型需要）。cookie 缺 ims_sid 只能铸匿名 guest token——直接换不成，
+	// 避免把死号放进池。
+	uid := ExtractAccountID(token)
+	if uid == "" {
+		return nil, errors.New("adobe cookie has no IMS session (ims_sid); minted token is anonymous")
+	}
+	clioBody := "client_id=" + clioClientID + "&scope=" + strings.ReplaceAll(clioScopeValue, ",", "%2C") + "&user_id=" + url.QueryEscape(uid)
+	if clioPayload, err := doCookieExchange(ctx, sess, cookie, clioBody, "https://firefly.adobe.com"); err == nil {
+		if clioToken := strings.TrimSpace(stringValue(clioPayload["access_token"])); clioToken != "" {
+			return &CookieExchangeResult{
+				AccessToken: clioToken,
+				ExpiresIn:   intValue(clioPayload["expires_in"]),
+				Raw:         clioPayload,
+			}, nil
+		}
+	}
+	return &CookieExchangeResult{
+		AccessToken: token,
+		ExpiresIn:   intValue(payload["expires_in"]),
+		Raw:         payload,
+	}, nil
+}
+
+func doCookieExchange(ctx context.Context, sess *tlsSession, cookie, body, origin string) (map[string]any, error) {
+	req, err := http.NewRequest(http.MethodPost, refreshURL, strings.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	req.Header = http.Header{
+		"accept":          {"*/*"},
+		"accept-language": {"en-US,en;q=0.9"},
+		"content-type":    {"application/x-www-form-urlencoded;charset=UTF-8"},
+		"cookie":          {cookie},
+		"origin":          {origin},
+		"referer":         {origin + "/"},
+		"user-agent":      {sess.fp.userAgent},
+		http.HeaderOrderKey: {
+			"accept", "accept-language", "content-type", "cookie",
+			"origin", "referer", "user-agent",
+		},
+	}
+	resp, err := sess.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("adobe cookie exchange network error: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("adobe cookie exchange upstream %d: %s", resp.StatusCode, clip(respBody, 200))
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(respBody, &payload); err != nil {
+		return nil, fmt.Errorf("adobe cookie exchange invalid json: %w", err)
+	}
+	return payload, nil
+}
+
+func buildSubmitNonce(token, prompt string) string {
+	claims := decodeJWTPayload(token)
+	userID := strings.TrimSpace(stringValue(claims["user_id"]))
+	if userID == "" {
+		userID = strings.TrimSpace(stringValue(claims["aa_id"]))
+	}
+	if userID == "" {
+		userID = strings.TrimSpace(stringValue(claims["sub"]))
+	}
+	prompt = strings.TrimSpace(prompt)
+	if userID == "" || prompt == "" {
+		return ""
+	}
+	if len(prompt) > 256 {
+		prompt = prompt[:256]
+	}
+	sum := sha256.Sum256([]byte(userID + "-" + prompt))
+	return hex.EncodeToString(sum[:])
+}
+
+func ExtractAccountID(token string) string {
+	claims := decodeJWTPayload(token)
+	userID := strings.TrimSpace(stringValue(claims["user_id"]))
+	if userID == "" {
+		userID = strings.TrimSpace(stringValue(claims["aa_id"]))
+	}
+	if userID == "" {
+		userID = strings.TrimSpace(stringValue(claims["sub"]))
+	}
+	return userID
+}
+
+func normalizePollURL(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return raw
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	host := parsed.Hostname()
+	if !strings.HasPrefix(host, "firefly-epo") {
+		return raw
+	}
+	parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+	if len(parts) == 0 {
+		return raw
+	}
+	jobID := strings.TrimSpace(parts[len(parts)-1])
+	hostSuffix := strings.TrimPrefix(host, "firefly-epo")
+	hostSuffix = strings.SplitN(hostSuffix, ".", 2)[0]
+	if len(hostSuffix) != 4 {
+		return raw
+	}
+	for _, ch := range hostSuffix {
+		if ch < '0' || ch > '9' {
+			return raw
+		}
+	}
+	return "https://bks-epo" + hostSuffix + ".adobe.io/v2/jobs/result/" + jobID + "?host=" + parsed.Host + "/"
+}
+
+func clip(v []byte, n int) string {
+	s := strings.TrimSpace(string(v))
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
+}

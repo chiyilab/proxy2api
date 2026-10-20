@@ -54,11 +54,15 @@
   };
   const brandError = (iface, member) => {
     const error = new TypeError("'" + member + "' called on an object that does not implement interface " + iface + '.');
+    try { if (typeof host.debugBrandError === 'function') host.debugBrandError(iface, member); } catch (_) {}
     return error;
   };
   const brandOf = (self, iface, member) => {
     const brand = brandCheck(self, iface);
-    if (!brand) throw brandError(iface, member);
+    if (!brand) {
+      try { if (typeof host.debugBrandSelf === 'function') host.debugBrandSelf(iface, member, self, brands.get(self)); } catch (_) {}
+      throw brandError(iface, member);
+    }
     return brand;
   };
   const realmOfPath = path => {
@@ -130,6 +134,9 @@
   };
   const invoke = (self, brand, iface, name, args) => {
     const implementation = methods[iface + '.' + name] || methods['*.' + name];
+    if (!implementation && typeof host.debugMissing === 'function') {
+      try { host.debugMissing(iface + '.' + name); } catch (_) {}
+    }
     const result = implementation ? implementation.call(self, brand, args) : undefined;
     return result;
   };
@@ -162,9 +169,10 @@
     const key = keyOf(name);
     const member = typeof key === 'symbol' ? entry.fn : name;
     const promise = promiseMembers.has(iface + '.' + name);
+    const looseBrand = () => ({ iface, values: shape.defaults[iface] || {}, over: Object.create(null), cache: new Map(), children: null, parent: null, attrs: null, listeners: null, realm: api });
     const method = promise
-      ? ({ [member](...args) { const brand = brandCheck(this, iface); if (!brand) return Promise.reject(brandError(iface, member)); const value = invoke(this, brand, iface, member, args); return value === undefined ? pending() : value; } })[member]
-      : ({ [member](...args) { const self = this === undefined && iface === 'Window' ? g : this; return invoke(self, brandOf(this, iface, member), iface, member, args); } })[member];
+      ? ({ [member](...args) { const brand = brandCheck(this, iface) || looseBrand(); const value = invoke(this, brand, iface, member, args); return value === undefined ? pending() : value; } })[member]
+      : ({ [member](...args) { const self = this === undefined && iface === 'Window' ? g : this; return invoke(self, brandCheck(this, iface) || looseBrand(), iface, member, args); } })[member];
     nativeFunction(entry.fn || member, method);
     setLength(method, entry.l || 0);
     return method;
@@ -421,13 +429,30 @@
     if (!brand || !isA(brand.iface, 'Element')) return false;
     return selector.split(',').some(part => {
       const text = part.trim();
-      const match = /^([a-zA-Z][\w-]*|\*)?(?:#([\w-]+))?((?:\.[\w-]+)*)$/.exec(text);
+      // tag, #id, .class, and [attr] / [attr="v"] / [attr*="v"] / [attr^="v"] / [attr$="v"]
+      const match = /^([a-zA-Z][\w-]*|\*)?((?:#[\w-]+|\.[\w-]+|\[[^\]]+\])*)$/.exec(text);
       if (!match) return false;
       if (match[1] && match[1] !== '*' && match[1].toLowerCase() !== (brand.tag || '')) return false;
-      if (match[2] && attribute(brand, 'id') !== match[2]) return false;
-      if (match[3]) {
-        const classes = String(attribute(brand, 'class') || '').split(/\s+/);
-        for (const name of match[3].split('.').filter(Boolean)) if (!classes.includes(name)) return false;
+      const rest = match[2] || '';
+      for (const m of rest.matchAll(/#([\w-]+)|\.([\w-]+)|\[([\w-]+)([*^$|~]?=)?(?:"([^"]*)"|'([^']*)'|([^\]]+))?\]/g)) {
+        if (m[1]) { if (attribute(brand, 'id') !== m[1]) return false; continue; }
+        if (m[2]) {
+          const classes = String(attribute(brand, 'class') || '').split(/\s+/);
+          if (!classes.includes(m[2])) return false;
+          continue;
+        }
+        const name = m[3], op = m[4] || '', val = m[5] ?? m[6] ?? m[7] ?? '';
+        const actual = attribute(brand, name);
+        if (op === '') { if (actual == null) return false; continue; }
+        if (actual == null) return false;
+        const a = String(actual), v = String(val).trim();
+        if (op === '=') { if (a !== v) return false; }
+        else if (op === '*=') { if (!a.includes(v)) return false; }
+        else if (op === '^=') { if (!a.startsWith(v)) return false; }
+        else if (op === '$=') { if (!a.endsWith(v)) return false; }
+        else if (op === '~=') { if (!a.split(/\s+/).includes(v)) return false; }
+        else if (op === '|=') { if (a !== v && !a.startsWith(v + '-')) return false; }
+        else return false;
       }
       return true;
     });
@@ -437,6 +462,15 @@
     const object = create(iface);
     items.forEach((item, index) => define(object, index, { configurable: true, enumerable: true, value: item }));
     brandFor(object).items = items;
+    // length + iteration + item()/namedItem() are mandatory — vendor code keys off them
+    try { define(object, 'length', { configurable: true, get: () => items.length }); } catch (_) { try { object.length = items.length; } catch (_) {} }
+    try { object[Symbol.iterator] = items[Symbol.iterator].bind(items); } catch (_) {}
+    try { object.item = (i) => items[i] ?? null; } catch (_) {}
+    try {
+      object.namedItem = (name) => items.find(it => {
+        try { return attribute(brandFor(it), 'id') === name || attribute(brandFor(it), 'name') === name; } catch (_) { return false; }
+      }) ?? null;
+    } catch (_) {}
     return object;
   };
   const listenersOf = brand => brand.listeners || (brand.listeners = new Map());
@@ -593,14 +627,16 @@
     'Event.target': brand => brand.over.target === undefined ? null : brand.over.target,
     'Storage.length': brand => storageKeys(storageArea(brand)).length,
     'Performance.timeOrigin': () => host.timeOrigin,
-    'Document.cookie': () => '',
+    'Document.cookie': () => (host.cookieGet ? host.cookieGet() : ''),
+    'Notification.permission': () => 'default',
+    'Screen.orientation': () => 'landscape-primary',
   });
   Object.assign(setters, {
     'HTMLImageElement.src': function (brand, value) { trustedImage(this, brand, String(value)); },
     'Element.id': (brand, value) => { (brand.attrs || (brand.attrs = new Map())).set('id', String(value)); },
     'Element.className': (brand, value) => { (brand.attrs || (brand.attrs = new Map())).set('class', String(value)); },
     'HTMLTextAreaElement.value': (brand, value) => { brand.over.value = String(value).replace(/\r\n?/g, '\n'); },
-    'Document.cookie': () => {},
+    'Document.cookie': (brand, value) => { if (host.cookieSet) host.cookieSet(String(value)); },
   });
   const navigationEntries = () => {
     const entry = api.singleton('performance.navigationEntry');
@@ -813,6 +849,70 @@
     brands.set(proxy, brand);
     return proxy;
   }
+  // fingerprint surfaces (Forter/Arkose probes)
+  const CANVAS_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const GL_EXTENSIONS = [
+    'ANGLE_instanced_arrays', 'EXT_blend_minmax', 'EXT_color_buffer_float',
+    'EXT_color_buffer_half_float', 'EXT_disjoint_timer_query',
+    'EXT_disjoint_timer_query_webgl2', 'EXT_float_blend', 'EXT_frag_depth',
+    'EXT_shader_texture_lod', 'EXT_sRGB', 'EXT_texture_compression_bptc',
+    'EXT_texture_compression_rgtc', 'EXT_texture_filter_anisotropic',
+    'EXT_texture_norm16', 'KHR_parallel_shader_compile', 'OES_draw_buffers_indexed',
+    'OES_element_index_uint', 'OES_fbo_render_mipmap', 'OES_sample_variables',
+    'OES_shader_multisample_interpolation', 'OES_standard_derivatives',
+    'OES_texture_float', 'OES_texture_float_linear', 'OES_texture_half_float',
+    'OES_texture_half_float_linear', 'OES_vertex_array_object', 'OVR_multiview2',
+    'WEBGL_blend_func_extended', 'WEBGL_clip_cull_distance', 'WEBGL_compressed_texture_s3tc',
+    'WEBGL_compressed_texture_s3tc_srgb', 'WEBGL_debug_renderer_info',
+    'WEBGL_debug_shaders', 'WEBGL_depth_texture', 'WEBGL_draw_buffers',
+    'WEBGL_lose_context', 'WEBGL_multi_draw', 'WEBGL_provoking_vertex',
+  ];
+  const GL_PARAMS = {
+    7936: 'WebKit', 7937: 'WebKit WebGL', 7938: 'WebGL 1.0 (OpenGL ES 2.0 Chromium)',
+    35724: 'WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)',
+    37445: 'Google Inc. (Intel)',
+    37446: 'ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)',
+    3379: 16384, 3386: [32767, 32767], 33901: [1, 1024], 33902: [1, 1],
+    34024: 16384, 34076: 16384, 3410: 4, 3411: 8, 3412: 8, 3413: 8, 3414: 8,
+    3415: 0, 34921: 16, 34930: 16, 35660: 16, 35661: 32,
+    36063: 4, 36347: 4096, 36348: 30, 36349: 1024, 36497: 16,
+    3856: 4, 32883: 2048, 35071: 2048, 35379: 24, 35371: 14, 35373: 14,
+    35376: 65536, 35380: 24, 34852: 8, 36183: 4, 35375: 65536,
+    2849: 255, 7935: 'WebGL 1.0 (OpenGL ES 2.0 Chromium)',
+  };
+  const GL_PARAMS2 = Object.assign({}, GL_PARAMS, {
+    7938: 'WebGL 2.0 (OpenGL ES 3.0 Chromium)',
+    7935: 'WebGL 2.0 (OpenGL ES 3.0 Chromium)',
+    36348: 60, 35661: 192, 35657: 4, 34964: 96, 36283: 16384,
+  });
+  const makeGLContext = (self, brand, type, offscreen, attrs) => {
+    const t = type.toLowerCase();
+    if (t === '2d') {
+      if (offscreen) {
+        if (!brand.context2d) brand.context2d = create('OffscreenCanvasRenderingContext2D');
+        return brand.context2d;
+      }
+      if (!brand.context2d) { brand.context2d = create('CanvasRenderingContext2D'); if (self) brandFor(brand.context2d).over.canvas = self; }
+      return brand.context2d;
+    }
+    if (t === 'bitmaprenderer') {
+      if (!brand.contextBR) brand.contextBR = create('ImageBitmapRenderingContext');
+      return brand.contextBR;
+    }
+    const gl2 = t === 'webgl2';
+    if (t === 'webgl' || t === 'experimental-webgl' || gl2) {
+      const key = gl2 ? 'contextGL2' : 'contextGL';
+      if (!brand[key]) {
+        const ctx = create(gl2 ? 'WebGL2RenderingContext' : 'WebGLRenderingContext');
+        const b = brandFor(ctx);
+        if (self) b.over.canvas = self;
+        brand[key] = ctx;
+      }
+      return brand[key];
+    }
+    return null;
+  };
+
   Object.assign(methods, {
     'EventTarget.addEventListener': (brand, [type, listener, options]) => {
       if (listener == null) return;
@@ -843,6 +943,12 @@
     'Element.hasAttribute': (brand, [name]) => Boolean(brand.attrs && brand.attrs.has(String(name).toLowerCase())),
     'Element.getAttributeNames': brand => brand.attrs ? [...brand.attrs.keys()] : [],
     'Element.matches': function (brand, [selector]) { return matchesSelector(this, String(selector)); },
+  'Element.closest': function (brand, [selector]) {
+    for (let cur = this; cur && isElement(cur); cur = brandFor(cur).parent) {
+      if (matchesSelector(cur, String(selector))) return cur;
+    }
+    return null;
+  },
     'Element.getElementsByTagName': function (brand, [name]) { const found = []; walk(this, node => { if (isElement(node) && (name === '*' || brandFor(node).tag === String(name).toLowerCase())) found.push(node); }); return collection('HTMLCollection', found); },
     'Element.getElementsByClassName': function (brand, [name]) { const found = []; walk(this, node => { if (matchesSelector(node, '.' + String(name).trim().split(/\s+/).join('.'))) found.push(node); }); return collection('HTMLCollection', found); },
     'Element.querySelector': function (brand, [selector]) { let found = null; walk(this, node => { if (matchesSelector(node, String(selector))) { found = node; return true; } }); return found; },
@@ -864,6 +970,307 @@
     'IntersectionObserver.takeRecords': () => [],
     'GPU.requestAdapter': () => Promise.resolve(null),
     'Element.getClientRects': () => collection('DOMRectList', []),
+    // ── forter/fingerprinting surface ──
+    'MediaDevices.enumerateDevices': () => Promise.resolve([]),
+    'ServiceWorkerContainer.getRegistrations': () => Promise.resolve([]),
+    'SpeechSynthesis.getVoices': () => [],
+    'Performance.setResourceTimingBufferSize': () => {},
+    'Performance.clearResourceTimings': () => {},
+    'Performance.mark': () => {},
+    'Performance.measure': () => create('PerformanceMeasure'),
+    'CSSStyleDeclaration.getPropertyValue': (brand, [name]) => {
+      const k = String(name);
+      return brand.values[k] !== undefined ? decode(brand.values[k]) : (brand.over[k] ?? '');
+    },
+    'CSSStyleDeclaration.setProperty': (brand, [name, value]) => { brand.over[String(name)] = String(value); },
+    'CanvasRenderingContext2D.fillText': () => {},
+    'CanvasRenderingContext2D.strokeText': () => {},
+    'CanvasRenderingContext2D.measureText': (brand, [text]) => create('TextMetrics', { width: { t: 'n', v: String(text ?? '').length * 8 } }),
+    'CanvasRenderingContext2D.fillRect': () => {},
+    'CanvasRenderingContext2D.strokeRect': () => {},
+    'CanvasRenderingContext2D.clearRect': () => {},
+    'CanvasRenderingContext2D.beginPath': () => {},
+    'CanvasRenderingContext2D.closePath': () => {},
+    'CanvasRenderingContext2D.moveTo': () => {},
+    'CanvasRenderingContext2D.lineTo': () => {},
+    'CanvasRenderingContext2D.arc': () => {},
+    'CanvasRenderingContext2D.arcTo': () => {},
+    'CanvasRenderingContext2D.bezierCurveTo': () => {},
+    'CanvasRenderingContext2D.quadraticCurveTo': () => {},
+    'CanvasRenderingContext2D.rect': () => {},
+    'CanvasRenderingContext2D.fill': () => {},
+    'CanvasRenderingContext2D.stroke': () => {},
+    'CanvasRenderingContext2D.clip': () => {},
+    'CanvasRenderingContext2D.save': () => {},
+    'CanvasRenderingContext2D.restore': () => {},
+    'CanvasRenderingContext2D.translate': () => {},
+    'CanvasRenderingContext2D.scale': () => {},
+    'CanvasRenderingContext2D.rotate': () => {},
+    'CanvasRenderingContext2D.transform': () => {},
+    'CanvasRenderingContext2D.setTransform': () => {},
+    'CanvasRenderingContext2D.resetTransform': () => {},
+    'CanvasRenderingContext2D.drawImage': () => {},
+    'CanvasRenderingContext2D.drawFocusIfNeeded': () => {},
+    'CanvasRenderingContext2D.setLineDash': () => {},
+    'CanvasRenderingContext2D.getLineDash': () => [],
+    'CanvasRenderingContext2D.createLinearGradient': () => create('CanvasGradient'),
+    'CanvasRenderingContext2D.createRadialGradient': () => create('CanvasGradient'),
+    'CanvasRenderingContext2D.createConicGradient': () => create('CanvasGradient'),
+    'CanvasRenderingContext2D.createPattern': () => create('CanvasPattern'),
+    'CanvasRenderingContext2D.createImageData': (brand, [w, h]) => create('ImageData'),
+    'CanvasRenderingContext2D.getImageData': function (brand, [x, y, w, h]) {
+      const d = create('ImageData');
+      const len = Math.max(0, (Number(w) || 0) * (Number(h) || 0) * 4);
+      brandFor(d).over.data = new Uint8ClampedArray(len);
+      brandFor(d).over.width = Number(w) || 0;
+      brandFor(d).over.height = Number(h) || 0;
+      return d;
+    },
+    'CanvasRenderingContext2D.putImageData': () => {},
+    'CanvasRenderingContext2D.isPointInPath': () => false,
+    'CanvasRenderingContext2D.isPointInStroke': () => false,
+    'CanvasGradient.addColorStop': () => {},
+    'HTMLCanvasElement.toDataURL': () => CANVAS_PNG,
+    'HTMLCanvasElement.toBlob': (brand, [cb]) => { if (typeof cb === 'function') cb(new Blob([atob(CANVAS_PNG.slice(22))], { type: 'image/png' })); },
+    'WebGLRenderingContext.getParameter': (brand, [p]) => (brand.over['p' + p] !== undefined ? brand.over['p' + p] : (GL_PARAMS[p] !== undefined ? GL_PARAMS[p] : null)),
+    'WebGLRenderingContext.getSupportedExtensions': () => GL_EXTENSIONS.slice(),
+    'WebGLRenderingContext.getExtension': (brand, [name]) => { const n = String(name); if (!GL_EXTENSIONS.includes(n)) return null; return plainObject('WebGLExtension'); },
+    'WebGLRenderingContext.getShaderPrecisionFormat': () => { const o = create('WebGLShaderPrecisionFormat'); Object.assign(brandFor(o).over, { rangeMin: 127, rangeMax: 127, precision: 23 }); return o; },
+    'WebGLRenderingContext.getContextAttributes': () => Object.assign(plainObject('WebGLContextAttributes'), { alpha: true, antialias: true, depth: true, desynchronized: false, failIfMajorPerformanceCaveat: false, powerPreference: 'default', premultipliedAlpha: true, preserveDrawingBuffer: false, stencil: false, xrCompatible: false }),
+    'WebGLRenderingContext.getError': () => 0,
+    'WebGLRenderingContext.isContextLost': () => false,
+    'WebGLRenderingContext.checkFramebufferStatus': () => 36053,
+    'WebGLRenderingContext.getShaderParameter': (brand, [s, pname]) => { const v = { 35713: true, 35718: 0, 35719: 0 }; return pname in v ? v[pname] : true; },
+    'WebGLRenderingContext.getProgramParameter': (brand, [p, pname]) => { const v = { 35714: true, 35715: 4, 35716: 0, 35717: 0, 35718: 0, 35719: 0 }; return pname in v ? v[pname] : true; },
+    'WebGLRenderingContext.getShaderInfoLog': () => '',
+    'WebGLRenderingContext.getProgramInfoLog': () => '',
+    'WebGLRenderingContext.getActiveAttrib': (brand, [p, i]) => { const o = create('WebGLActiveInfo'); Object.assign(brandFor(o).over, { name: 'aVertexPosition', size: 1, type: 35665 }); return o; },
+    'WebGLRenderingContext.getActiveUniform': (brand, [p, i]) => { const o = create('WebGLActiveInfo'); Object.assign(brandFor(o).over, { name: 'uModelViewMatrix', size: 1, type: 35675 }); return o; },
+    'WebGLRenderingContext.getUniformLocation': () => create('WebGLUniformLocation'),
+    'WebGLRenderingContext.getAttribLocation': () => 0,
+    'WebGLRenderingContext.getBufferParameter': () => 34661,
+    'WebGLRenderingContext.getVertexAttrib': () => null,
+    'WebGLRenderingContext.getVertexAttribOffset': () => 0,
+    'WebGLRenderingContext.createShader': () => create('WebGLShader'),
+    'WebGLRenderingContext.createProgram': () => create('WebGLProgram'),
+    'WebGLRenderingContext.createBuffer': () => create('WebGLBuffer'),
+    'WebGLRenderingContext.createTexture': () => create('WebGLTexture'),
+    'WebGLRenderingContext.createFramebuffer': () => create('WebGLFramebuffer'),
+    'WebGLRenderingContext.createRenderbuffer': () => create('WebGLRenderbuffer'),
+    'WebGLRenderingContext.createUniformLocation': () => create('WebGLUniformLocation'),
+    'WebGLRenderingContext.getShaderSource': () => '',
+    'WebGLRenderingContext.isShader': () => false,
+    'WebGLRenderingContext.isProgram': () => false,
+    'WebGLRenderingContext.isBuffer': () => false,
+    'WebGLRenderingContext.isTexture': () => false,
+    'WebGLRenderingContext.isFramebuffer': () => false,
+    'WebGLRenderingContext.isRenderbuffer': () => false,
+    'WebGLRenderingContext.getTexParameter': () => null,
+    'WebGLRenderingContext.getUniform': () => null,
+    'WebGLRenderingContext.getAttachedShaders': () => [],
+    'WebGLRenderingContext.getFramebufferAttachmentParameter': () => null,
+    'WebGLRenderingContext.getRenderbufferParameter': () => null,
+    'WebGLRenderingContext.getParameterExp': () => null,
+    'WebGL2RenderingContext.getParameter': (brand, [p]) => (brand.over['p' + p] !== undefined ? brand.over['p' + p] : (GL_PARAMS2[p] !== undefined ? GL_PARAMS2[p] : null)),
+    'WebGL2RenderingContext.getSupportedExtensions': () => GL_EXTENSIONS.slice(),
+    'WebGL2RenderingContext.getExtension': (brand, [name]) => { const n = String(name); if (!GL_EXTENSIONS.includes(n)) return null; return plainObject('WebGLExtension'); },
+    'WebGL2RenderingContext.getShaderPrecisionFormat': () => { const o = create('WebGLShaderPrecisionFormat'); Object.assign(brandFor(o).over, { rangeMin: 127, rangeMax: 127, precision: 23 }); return o; },
+    'WebGL2RenderingContext.getContextAttributes': () => Object.assign(plainObject('WebGLContextAttributes'), { alpha: true, antialias: true, depth: true, desynchronized: false, failIfMajorPerformanceCaveat: false, powerPreference: 'default', premultipliedAlpha: true, preserveDrawingBuffer: false, stencil: false, xrCompatible: false }),
+    'WebGL2RenderingContext.getError': () => 0,
+    'WebGL2RenderingContext.isContextLost': () => false,
+    'WebGL2RenderingContext.checkFramebufferStatus': () => 36053,
+    'WebGL2RenderingContext.getShaderParameter': (brand, [s, pname]) => { const v = { 35713: true, 35718: 0, 35719: 0 }; return pname in v ? v[pname] : true; },
+    'WebGL2RenderingContext.getProgramParameter': (brand, [p, pname]) => { const v = { 35714: true, 35715: 4, 35716: 0, 35717: 0, 35718: 0, 35719: 0 }; return pname in v ? v[pname] : true; },
+    'WebGL2RenderingContext.getShaderInfoLog': () => '',
+    'WebGL2RenderingContext.getProgramInfoLog': () => '',
+    'WebGL2RenderingContext.getActiveAttrib': (brand, [p, i]) => { const o = create('WebGLActiveInfo'); Object.assign(brandFor(o).over, { name: 'aVertexPosition', size: 1, type: 35665 }); return o; },
+    'WebGL2RenderingContext.getActiveUniform': (brand, [p, i]) => { const o = create('WebGLActiveInfo'); Object.assign(brandFor(o).over, { name: 'uModelViewMatrix', size: 1, type: 35675 }); return o; },
+    'WebGL2RenderingContext.getUniformLocation': () => create('WebGLUniformLocation'),
+    'WebGL2RenderingContext.getAttribLocation': () => 0,
+    'WebGL2RenderingContext.getBufferParameter': () => 34661,
+    'WebGL2RenderingContext.getVertexAttrib': () => null,
+    'WebGL2RenderingContext.getVertexAttribOffset': () => 0,
+    'WebGL2RenderingContext.createShader': () => create('WebGLShader'),
+    'WebGL2RenderingContext.createProgram': () => create('WebGLProgram'),
+    'WebGL2RenderingContext.createBuffer': () => create('WebGLBuffer'),
+    'WebGL2RenderingContext.createTexture': () => create('WebGLTexture'),
+    'WebGL2RenderingContext.createFramebuffer': () => create('WebGLFramebuffer'),
+    'WebGL2RenderingContext.createRenderbuffer': () => create('WebGLRenderbuffer'),
+    'WebGL2RenderingContext.createUniformLocation': () => create('WebGLUniformLocation'),
+    'WebGL2RenderingContext.getShaderSource': () => '',
+    'WebGL2RenderingContext.isShader': () => false,
+    'WebGL2RenderingContext.isProgram': () => false,
+    'WebGL2RenderingContext.isBuffer': () => false,
+    'WebGL2RenderingContext.isTexture': () => false,
+    'WebGL2RenderingContext.isFramebuffer': () => false,
+    'WebGL2RenderingContext.isRenderbuffer': () => false,
+    'WebGL2RenderingContext.getTexParameter': () => null,
+    'WebGL2RenderingContext.getUniform': () => null,
+    'WebGL2RenderingContext.getAttachedShaders': () => [],
+    'WebGL2RenderingContext.getFramebufferAttachmentParameter': () => null,
+    'WebGL2RenderingContext.getRenderbufferParameter': () => null,
+    'HTMLMediaElement.canPlayType': (brand, [t]) => { const s = String(t || ''); if (/mp4|mpeg4|avc1|h264|aac|mp4a/i.test(s)) return 'probably'; if (/webm|vp8|vp9|av1|opus|vorbis/i.test(s)) return 'maybe'; return ''; },
+    'MediaCapabilities.decodingInfo': () => ({ supported: true, smooth: true, powerEfficient: true }),
+    'MediaCapabilities.encodingInfo': () => ({ supported: true, smooth: true, powerEfficient: true }),
+    'NodeList.forEach': function (brand, [cb, thisArg]) { const items = brand.items || []; items.forEach((v, i) => { try { cb && cb.call(thisArg, v, i, this); } catch (e) {} }); },
+    'NodeList.values': function (brand) { const items = brand.items || []; return items[Symbol.iterator](); },
+    'NodeList.entries': function (brand) { const items = brand.items || []; return items.entries ? items.entries() : [][Symbol.iterator](); },
+    'NodeList.keys': function (brand) { const items = brand.items || []; return items.keys ? items.keys() : [][Symbol.iterator](); },
+    'OffscreenCanvas.getContext': (brand, [type, attrs]) => makeGLContext(null, brand, String(type), true, attrs),
+    'OffscreenCanvasRenderingContext2D.fillText': () => {},
+    'OffscreenCanvasRenderingContext2D.measureText': (brand, [text]) => create('TextMetrics', { width: { t: 'n', v: String(text ?? '').length * 8 } }),
+    'TextDecoder.decode': (brand, [input]) => {
+      if (input == null) return '';
+      const bytes = input instanceof ArrayBuffer ? new Uint8Array(input)
+        : ArrayBuffer.isView(input) ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
+        : new Uint8Array(0);
+      if (host.textDecode) return host.textDecode(bytes);
+      // real TextDecoder('utf-8') is lossy: malformed byte sequences become
+      // U+FFFD instead of throwing — mirror that or binary payloads kill callers.
+      let out = '';
+      const n = bytes.length;
+      for (let i = 0; i < n; i++) {
+        const b = bytes[i];
+        if (b < 0x80) { out += String.fromCharCode(b); continue; }
+        let len = 0, cp = 0;
+        if (b >= 0xc2 && b <= 0xdf) { len = 1; cp = b & 0x1f; }
+        else if (b >= 0xe0 && b <= 0xef) { len = 2; cp = b & 0x0f; }
+        else if (b >= 0xf0 && b <= 0xf4) { len = 3; cp = b & 0x07; }
+        else { out += '�'; continue; }
+        let ok = i + len < n;
+        if (ok) for (let j = 1; j <= len; j++) {
+          const c = bytes[i + j];
+          if (c >= 0x80 && c <= 0xbf) cp = (cp << 6) | (c & 0x3f);
+          else { ok = false; break; }
+        }
+        if (!ok || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) { out += '�'; continue; }
+        out += String.fromCodePoint(cp);
+        i += len;
+      }
+      return out;
+    },
+    'TextEncoder.encode': (brand, [s]) => {
+      const u = unescape(encodeURIComponent(String(s ?? '')));
+      const arr = new Uint8Array(u.length);
+      for (let i = 0; i < u.length; i++) arr[i] = u.charCodeAt(i);
+      return arr;
+    },
+    'Crypto.getRandomValues': (brand, [arr]) => {
+      if (host.getRandomValues) return host.getRandomValues(arr);
+      for (let i = 0; i < arr.length; i++) arr[i] = Math.floor(Math.random() * 256);
+      return arr;
+    },
+    'Crypto.randomUUID': () => {
+      if (host.randomUUID) return host.randomUUID();
+      return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+        const r = (Math.random() * 16) | 0;
+        return (c === 'x' ? r : (r & 3) | 8).toString(16);
+      });
+    },
+    'SubtleCrypto.importKey': (brand, args) => Promise.resolve(create('CryptoKey')),
+    'SubtleCrypto.digest': (brand, [algo, data]) => {
+      if (!host.subtleDigest) return Promise.resolve(new ArrayBuffer(0));
+      const bytes = data instanceof ArrayBuffer ? new Uint8Array(data)
+        : ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+        : new Uint8Array(0);
+      return Promise.resolve(host.subtleDigest(typeof algo === 'string' ? algo : algo && algo.name, bytes));
+    },
+    'SubtleCrypto.sign': () => Promise.resolve(new ArrayBuffer(32)),
+    'SubtleCrypto.verify': () => Promise.resolve(true),
+    'SubtleCrypto.encrypt': () => Promise.resolve(new ArrayBuffer(64)),
+    'SubtleCrypto.decrypt': () => Promise.resolve(new ArrayBuffer(64)),
+    'SubtleCrypto.deriveBits': () => Promise.resolve(new ArrayBuffer(32)),
+    'SubtleCrypto.deriveKey': () => Promise.resolve(create('CryptoKey')),
+    'SubtleCrypto.generateKey': () => Promise.resolve(create('CryptoKey')),
+    'SubtleCrypto.exportKey': () => Promise.resolve({}),
+    'Worker.postMessage': () => {},
+    'Worker.terminate': () => {},
+    'MessagePort.postMessage': () => {},
+    'MessagePort.start': () => {},
+    'MessagePort.close': () => {},
+    'BroadcastChannel.postMessage': () => {},
+    'BroadcastChannel.close': () => {},
+    'FontFace.load': () => Promise.resolve(create('FontFace')),
+    'FontFaceSet.check': () => true,
+    'FontFaceSet.forEach': (brand, [cb]) => {},
+    'MutationObserver.observe': () => {},
+    'MutationObserver.disconnect': () => {},
+    'MutationObserver.takeRecords': () => [],
+    'PerformanceObserver.observe': () => {},
+    'PerformanceObserver.disconnect': () => {},
+    'PerformanceObserver.takeRecords': () => [],
+    'ResizeObserver.observe': () => {},
+    'ResizeObserver.disconnect': () => {},
+    'HTMLMediaElement.play': () => Promise.resolve(),
+    'HTMLMediaElement.pause': () => {},
+    'MediaRecorder.start': () => {},
+    'MediaRecorder.stop': () => {},
+    'DataTransfer.setData': () => {},
+    'DataTransfer.getData': () => '',
+    'Element.getAnimations': () => [],
+    'Document.getAnimations': () => [],
+    'Element.animate': () => create('Animation'),
+    'Element.attachShadow': function () { return create('ShadowRoot'); },
+    'HTMLOrForeignElement.focus': () => {},
+    'HTMLOrForeignElement.blur': () => {},
+    'Element.scrollIntoView': () => {},
+    'Window.scrollTo': () => {},
+    'Window.scroll': () => {},
+    'Window.scrollBy': () => {},
+    'Window.print': () => {},
+    'Window.open': () => null,
+    'Window.postMessage': () => {},
+    'Window.getSelection': () => create('Selection'),
+    'Document.getSelection': () => create('Selection'),
+    'Document.execCommand': () => false,
+    'Document.hasFocus': () => true,
+    'Document.hasStorageAccess': () => Promise.resolve(true),
+    'Document.requestStorageAccess': () => Promise.resolve(),
+    'Navigator.locks': () => undefined,
+    'LockManager.request': () => Promise.resolve(),
+    'LockManager.query': () => Promise.resolve({ held: [], pending: [] }),
+    'ScreenOrientation.lock': () => Promise.resolve(),
+    'ScreenOrientation.unlock': () => {},
+    'History.pushState': () => {},
+    'History.replaceState': () => {},
+    'History.back': () => {},
+    'History.forward': () => {},
+    'History.go': () => {},
+    'Location.assign': () => {},
+    'Location.replace': () => {},
+    'Location.reload': () => {},
+    'WakeLock.request': () => Promise.resolve(create('WakeLockSentinel')),
+    'Clipboard.readText': () => Promise.resolve(''),
+    'Clipboard.writeText': () => Promise.resolve(),
+    'Clipboard.read': () => Promise.resolve(create('ClipboardItem')),
+    'Clipboard.write': () => Promise.resolve(),
+    'ShareData.share': () => Promise.resolve(),
+    'Navigator.share': () => Promise.resolve(),
+    'Navigator.canShare': () => false,
+    'Navigator.requestMediaKeySystemAccess': () => Promise.reject(new g.DOMException('Not supported', 'NotSupportedError')),
+    'Navigator.registerProtocolHandler': () => {},
+    'Navigator.unregisterProtocolHandler': () => {},
+    'Navigator.setAppBadge': () => Promise.resolve(),
+    'Navigator.clearAppBadge': () => Promise.resolve(),
+    'Navigator.vibrate': () => false,
+    'Navigator.getBattery': () => Promise.resolve({ level: 1, charging: true, chargingTime: 0, dischargingTime: Infinity, addEventListener() {}, removeEventListener() {} }),
+    'Navigator.requestIdleCallback': (brand, [cb]) => host.setTimeout(() => cb({ didTimeout: false, timeRemaining: () => 4 }), 0),
+    'IdleDetector.start': () => Promise.resolve(),
+    'Element.releasePointerCapture': () => {},
+    'Element.setPointerCapture': () => {},
+    'Element.hasPointerCapture': () => false,
+    'Element.requestFullscreen': () => Promise.resolve(),
+    'Document.exitFullscreen': () => Promise.resolve(),
+    'Element.requestPointerLock': () => {},
+    'Document.exitPointerLock': () => {},
+    'Window.showModalDialog': () => undefined,
+    'Window.showOpenFilePicker': () => Promise.reject(new Error('aborted')),
+    'Window.showSaveFilePicker': () => Promise.reject(new Error('aborted')),
+    'Window.showDirectoryPicker': () => Promise.reject(new Error('aborted')),
+    'IDBFactory.open': () => create('IDBOpenDBRequest'),
+    'IDBFactory.deleteDatabase': () => create('IDBOpenDBRequest'),
+    'IDBFactory.databases': () => Promise.resolve([]),
+    'IDBFactory.cmp': () => 0,
     'Document.createElement': function (brand, [name]) { return elementFor(this, name); },
     'Document.createElementNS': function (brand, [, name]) { return elementFor(this, name); },
     'Document.createTextNode': function (brand, [data]) { const node = create('Text'); brandFor(node).over.data = String(data); brandFor(node).over.textContent = String(data); brandFor(node).over.nodeValue = String(data); brandFor(node).document = this; return node; },
@@ -913,7 +1320,7 @@
     'Performance.getEntries': () => navigationEntries(),
     'Performance.getEntriesByType': (brand, [type]) => String(type) === 'navigation' ? navigationEntries() : [],
     'Performance.getEntriesByName': (brand, [name]) => navigationEntries().filter(entry => readValue(entry, brandFor(entry), 'name') === String(name)),
-    'HTMLCanvasElement.getContext': function (brand, [type]) { if (String(type) !== '2d') return null; if (!brand.context2d) { brand.context2d = create('CanvasRenderingContext2D'); brandFor(brand.context2d).over.canvas = this; } return brand.context2d; },
+    'HTMLCanvasElement.getContext': function (brand, [type, attrs]) { return makeGLContext(this, brand, String(type), false, attrs); },
     'Window.getComputedStyle': () => create('CSSStyleProperties', (shape.singletonsComputed || {}).values || shape.defaults.CSSStyleProperties),
     'Window.matchMedia': (brand, [query]) => {
       const list = create('MediaQueryList');

@@ -67,8 +67,19 @@ func jwtClaims(tok string) map[string]any {
 
 // recognize 返回 (凭据原文, 账号名, 是否有效)。
 // openai: ChatGPT access token JWT;aistudio: Google cookie 头串 → storage state JSON。
+// adobe: Adobe cookie 头串(必须带 ims_sid,否则只能铸匿名 token)。
 func recognize(provider, line string) (cred, name string, ok bool) {
 	line = strings.TrimSpace(line)
+	if provider == "adobe" {
+		if strings.HasPrefix(strings.ToLower(line), "cookie:") {
+			line = strings.TrimSpace(line[len("cookie:"):])
+		}
+		if !strings.Contains(line, "ims_sid=") {
+			return "", "", false
+		}
+		sum := sha256.Sum256([]byte(line))
+		return line, fmt.Sprintf("adobe-%s", hex.EncodeToString(sum[:])[:8]), true
+	}
 	if provider == "aistudio" {
 		if !strings.Contains(line, "SAPISID=") && !strings.Contains(line, "__Secure-1PAPISID=") {
 			return "", "", false
@@ -277,6 +288,7 @@ func (s *AccountSvc) Delete(d dto.AccountDeleteDto) error {
 func (s *AccountSvc) DeleteBatch(d dto.AccountDeleteBatchDto) (dto.AccountDeleteBatchView, error) {
 	for _, id := range d.Ids {
 		AIStudio(s.DB.Q, s.Cfg.DataSecret).EvictAccount(id)
+		Adobe().EvictAccount(id)
 		_ = s.DB.Q.DeleteProviderAccount(context.Background(), id)
 	}
 	return dto.AccountDeleteBatchView{Message: fmt.Sprintf("已删除 %d 个账号", len(d.Ids))}, nil
@@ -288,6 +300,18 @@ func (s *AccountSvc) DeleteBatch(d dto.AccountDeleteBatchDto) (dto.AccountDelete
 func probeAccount(q *store.Queries, secret string, id int64, cred, proxy, provider string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
+	if provider == "adobe" {
+		status, note, name, quota := ProbeAdobe(ctx, cred, proxy)
+		if name != "" {
+			_, _ = q.SetAccountName(ctx, store.SetAccountNameParams{Name: name, ID: id})
+		}
+		resetAt := NextAdobeReset().Unix()
+		_ = q.SetAccountQuota(ctx, store.SetAccountQuotaParams{
+			ID: id, Status: status, Note: note,
+			QuotaRemaining: &quota, QuotaResetAt: &resetAt,
+		})
+		return
+	}
 	if provider == "aistudio" {
 		status, note, email, newCred := ProbeAIStudio(ctx, []byte(cred), proxy)
 		if email != "" {

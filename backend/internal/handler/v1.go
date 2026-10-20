@@ -24,6 +24,7 @@ import (
 	"github.com/cyi-cc/vivid2api/backend/internal/config"
 	"github.com/cyi-cc/vivid2api/backend/internal/dto"
 	"github.com/cyi-cc/vivid2api/backend/internal/provider"
+	"github.com/cyi-cc/vivid2api/backend/internal/provider/adobe"
 	"github.com/cyi-cc/vivid2api/backend/internal/provider/aistudio"
 	"github.com/cyi-cc/vivid2api/backend/internal/provider/chatgpt"
 	"github.com/cyi-cc/vivid2api/backend/internal/service"
@@ -514,6 +515,9 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 			if mapping.Provider == "aistudio" {
 				upstreamURL = "https://alkalimakersuite-pa.clients6.google.com"
 			}
+			if mapping.Provider == "adobe" {
+				upstreamURL = "https://firefly-3p.ff.adobe.io"
+			}
 			logRow, _ := v1.Q.InsertRequestLog(context.Background(), store.InsertRequestLogParams{
 				TokenID: &tid, Model: d.Model, Prompt: truncPrompt(d.Prompt), Params: logParams(d),
 				Status: "running", ClientIp: &clientIP, UpstreamUrl: upstreamURL,
@@ -553,7 +557,7 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 					res, retryable, rerr := v1.runAccount(bg, c, a, cred, kind, mapping.UpstreamModel, d, refs)
 					if rerr == nil {
 						_ = v1.Q.AccountOutcome(bg, store.AccountOutcomeParams{SuccessCount: 1, ID: a.ID})
-						if imageCall && a.Provider == "openai" {
+						if imageCall && (a.Provider == "openai" || a.Provider == "adobe") {
 							// 成功才扣额度：失败不占配额，文本不动 image_gen 桶
 							_, _ = v1.Q.ConsumeAccountQuota(bg, a.ID)
 						}
@@ -563,12 +567,30 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 					_ = v1.Q.AccountOutcome(bg, store.AccountOutcomeParams{FailedCount: 1, ID: a.ID})
 					lastErr = rerr
 					switch {
-					case errors.Is(rerr, chatgpt.ErrAuth), errors.Is(rerr, aistudio.ErrAuth):
+					case errors.Is(rerr, adobe.ErrARPDead):
+						_ = v1.Q.SetAccountStatus(bg, store.SetAccountStatusParams{Status: "failed", Note: "连续3个ARP会话均被408，判死", ID: a.ID})
+					case errors.Is(rerr, chatgpt.ErrAuth), errors.Is(rerr, aistudio.ErrAuth), errors.Is(rerr, adobe.ErrAuth):
 						_ = v1.Q.SetAccountStatus(bg, store.SetAccountStatusParams{Status: "failed", Note: "凭据失效（401）", ID: a.ID})
 					case errors.Is(rerr, chatgpt.ErrLimited):
 						// reset 时间留空：巡检下一轮探测时拿真实恢复时间
 						_, _ = v1.Q.MarkAccountLimited(bg, store.MarkAccountLimitedParams{Note: "上游额度耗尽", ID: a.ID, Provider: a.Provider})
 					default:
+						if a.Provider == "adobe" {
+							switch kind_, resetAt := service.AdobeClassify(rerr); kind_ {
+							case "daily":
+								// 上游日额度耗尽:次日8点(Asia/Shanghai)恢复
+								_, _ = v1.Q.MarkAccountLimited(bg, store.MarkAccountLimitedParams{
+									QuotaResetAt: &resetAt, Note: "Adobe 日额度已用完，次日8点恢复",
+									ID: a.ID, Provider: "adobe",
+								})
+								continue
+							case "fatal":
+								done <- outcome{account: a, err: rerr}
+								return
+							default:
+								continue // retry:换号
+							}
+						}
 						if a.Provider == "aistudio" {
 							if kind_, resetAt := service.AIStudioClassify(rerr); kind_ == "daily" {
 								// 日配额耗尽:黄色 limited,太平洋零点恢复调度
@@ -620,11 +642,13 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 					msg = "上游生成失败"
 				}
 				switch {
-				case errors.Is(out.err, chatgpt.ErrAuth):
+				case errors.Is(out.err, adobe.ErrARPDead):
+					msg = "账号ARP会话连续被408，已判死"
+				case errors.Is(out.err, chatgpt.ErrAuth), errors.Is(out.err, adobe.ErrAuth):
 					msg = "账号凭据失效"
-				case errors.Is(out.err, chatgpt.ErrLimited):
+				case errors.Is(out.err, chatgpt.ErrLimited), errors.Is(out.err, adobe.ErrQuotaExhausted):
 					msg = "账号额度耗尽"
-				case errors.Is(out.err, chatgpt.ErrContentPolicy):
+				case errors.Is(out.err, chatgpt.ErrContentPolicy), errors.Is(out.err, adobe.ErrContentRejected):
 					msg = "提示词被上游内容审核拒绝"
 				case errors.As(out.err, &ue) && ue.Msg != "":
 					msg = ue.Msg
@@ -690,6 +714,33 @@ func (v1 *V1) runAccount(ctx context.Context, c *fun.RouteCtx, account *store.Pr
 			return res, false, serr
 		}
 		return "", false, errors.New("上游未返回产物")
+	}
+	if account.Provider == "adobe" {
+		blobs := make([]adobe.Blob, 0, len(refs))
+		for _, r := range refs {
+			blobs = append(blobs, adobe.Blob{MIME: r.MIME, Data: r.Data})
+		}
+		ratio := ""
+		if d.Ratio != nil {
+			ratio = *d.Ratio
+		}
+		data, mime, err := service.Adobe().Generate(ctx, adobe.AccountRuntime{
+			ID: account.ID, Cookie: cred, Proxy: proxy,
+			WorkDir: service.AdobeWorkDir(v1.Cfg),
+		}, model, d.Prompt, ratio, d.Quality, blobs)
+		if err != nil {
+			kind_, _ := service.AdobeClassify(err)
+			return "", kind_ == "retry", err
+		}
+		ext := "png"
+		for e, m := range extMime {
+			if m == mime {
+				ext = e
+				break
+			}
+		}
+		res, serr := v1.storeResult(ctx, c, string(data), ext, mime)
+		return res, false, serr
 	}
 	p := &chatgpt.Client{}
 	switch kind {

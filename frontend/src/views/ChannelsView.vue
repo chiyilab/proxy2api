@@ -76,8 +76,8 @@
       <div class="field"><span>供应商</span><div class="provider-options"><button v-for="p in addProviders" :key="p.value" :class="{ active: addForm.provider === p.value }" @click="addForm.provider = p.value; reRecognize()">{{ p.label }}</button></div></div>
       <label class="field">
         <span>凭据（可多行批量）<i class="req">*</i></span>
-        <textarea v-model="addForm.credential" class="no-resize" :readonly="credentialLocked" @input="scheduleRecognition" @paste="scheduleRecognition" rows="6" :placeholder="addForm.provider === 'aistudio' ? '每行一条 Google Cookie（浏览器 F12 复制 aistudio.google.com 的 Cookie 头）' : '每行一个 OpenAI JWT'"></textarea>
-        <span class="hint">{{ addForm.provider === 'aistudio' ? '每行一条完整 Cookie 头（需含 SAPISID）；导入后自动探测权益层，凭据密文存储不回显。' : '每行一个 JWT；不符合规则的行不会提交。导入时自动校验会话并同步额度，凭据密文存储不回显。' }}</span>
+        <textarea v-model="addForm.credential" class="no-resize" :readonly="credentialLocked" @input="scheduleRecognition" @paste="scheduleRecognition" rows="6" :placeholder="credentialPlaceholder"></textarea>
+        <span class="hint">{{ credentialHint }}</span>
         <span v-if="recognizing" class="hint">正在识别…</span>
         <span v-else-if="credentialLocked" class="hint locked">已识别并锁定（有效 {{ importStats.valid }} 条 · 无效 {{ importStats.invalid }} 条），修改请点「重新识别」<button type="button" class="re-recognize" :disabled="recognizing" @click="reRecognize">重新识别</button></span>
         <span v-else-if="importStats" class="hint">有效 {{ importStats.valid }} 条 · 无效 {{ importStats.invalid }} 条</span>
@@ -112,7 +112,7 @@ import CopyText from '../components/CopyText.vue'
 // 一律按失败呈现。库里 status 可能是 normal（本地计数减到 0 不再翻状态），
 // 展示层统一收口，避免出现"正常 + 0 额度"这种自相矛盾的行。
 function rowStatus(a) {
-  if (a.status === 'normal' && a.provider === 'openai' && a.quotaRemaining === 0) return 'limited'
+  if (a.status === 'normal' && (a.provider === 'openai' || a.provider === 'adobe') && a.quotaRemaining === 0) return 'limited'
   return a.status
 }
 const statusText = { importing: '导入中', normal: '正常', failed: '失败', limited: '限额' }
@@ -130,16 +130,26 @@ const credentialLocked = computed(() => !recognizing.value && importStats.value 
 function reRecognize() { importStats.value = null; importSummary.value = null; scheduleRecognition() }
 
 
-const providerText = { openai: 'OpenAI', aistudio: 'AI Studio' }
+const providerText = { openai: 'OpenAI', aistudio: 'AI Studio', adobe: 'Adobe' }
 const providerTabs = [
   { value: '', label: '全部' },
   { value: 'openai', label: 'OpenAI' },
   { value: 'aistudio', label: 'AI Studio' },
+  { value: 'adobe', label: 'Adobe' },
 ]
 const addProviders = [
   { value: 'openai', label: 'OpenAI（ChatGPT）' },
   { value: 'aistudio', label: 'AI Studio（Google Cookie）' },
+  { value: 'adobe', label: 'Adobe（Firefly Cookie）' },
 ]
+const credentialPlaceholder = computed(() => ({
+  aistudio: '每行一条 Google Cookie（浏览器 F12 复制 aistudio.google.com 的 Cookie 头）',
+  adobe: '每行一条 Adobe Cookie（浏览器 F12 复制 firefly.adobe.com 的 Cookie 头）',
+}[addForm.value.provider] || '每行一个 OpenAI JWT'))
+const credentialHint = computed(() => ({
+  aistudio: '每行一条完整 Cookie 头（需含 SAPISID）；导入后自动探测权益层，凭据密文存储不回显。',
+  adobe: '每行一条完整 Cookie 头（必须含 ims_sid）；导入后自动探测邮箱/积分，日额度 3 张、次日 8 点重置，凭据密文存储不回显。',
+}[addForm.value.provider] || '每行一个 JWT；不符合规则的行不会提交。导入时自动校验会话并同步额度，凭据密文存储不回显。'))
 const provider = ref('')
 const st = ref("")
 const page = ref(1)
@@ -217,6 +227,11 @@ function validAIStudioCredential(line) {
   return s.includes('SAPISID=') || s.includes('__Secure-1PAPISID=')
 }
 
+// Adobe 凭据：一行一条 Adobe Cookie 头串，必须含 ims_sid（缺它只能铸匿名 token）
+function validAdobeCredential(line) {
+  return String(line || '').includes('ims_sid=')
+}
+
 function recognitionItems(provider, raw) {
   return splitLines(raw)
 }
@@ -230,7 +245,7 @@ function recognizeImport(serial = recognitionSerial) {
     if (serial === recognitionSerial) importStats.value = null
     return
   }
-  const isValid = provider === 'aistudio' ? validAIStudioCredential : validOpenAICredential
+  const isValid = provider === 'aistudio' ? validAIStudioCredential : (provider === 'adobe' ? validAdobeCredential : validOpenAICredential)
   const validIndexes = items.reduce((acc, item, index) => { if (isValid(item)) acc.push(index); return acc }, [])
   const validIndexSet = new Set(validIndexes)
   const validItems = items.filter((_, index) => validIndexSet.has(index))
