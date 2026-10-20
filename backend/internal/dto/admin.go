@@ -296,8 +296,8 @@ type LicenseStatusView struct {
 	CheckedAt int64  `json:"checkedAt"`
 }
 
-// LicenseActivateDto 卡密激活:domain 缺省取请求 Host。
+// LicenseActivateDto 卡密激活:domain 可选(指针),缺省取请求 Host。
 type LicenseActivateDto struct {
-	Card   string `json:"card"`
-	Domain string `json:"domain"`
+	Card   string  `json:"card"`
+	Domain *string `json:"domain"`
 }

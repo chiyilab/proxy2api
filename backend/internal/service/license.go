@@ -178,7 +178,11 @@ func (s *LicenseSvc) Activate(d dto.LicenseActivateDto) (dto.LicenseStatusView, 
 	if card == "" {
 		return dto.LicenseStatusView{}, fun.Error(4001, "请输入卡密")
 	}
-	domain := normalizeLicenseDomain(d.Domain)
+	rawDomain := ""
+	if d.Domain != nil {
+		rawDomain = *d.Domain
+	}
+	domain := normalizeLicenseDomain(rawDomain)
 	if domain == "" && s.RequestCtx != nil {
 		domain = normalizeLicenseDomain(string(s.RequestCtx.Request.Host()))
 	}
