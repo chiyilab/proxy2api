@@ -45,9 +45,13 @@ const (
 	v1CacheTTL = 60 * time.Second
 	presignTTL = 30 * time.Minute
 	// maxAccountAttempts 单请求最多尝试的账号数（对齐老 vividai
-	// job_executor 的换号上限）：只计可恢复的失败——临时上游故障、
-	// 限额、凭据失效；审核/参数类终态错误不换号。
+	// job_executor 的 maxChannelAttempts=3）：只计真正的可重试失败
+	// （网络/5xx/超时）；凭据失效、限额、解密失败跳过不占次数。
 	maxAccountAttempts = 3
+	// attemptTimeoutImage/attemptTimeoutVideo 单次账号尝试预算（对齐
+	// 老 vividai jobImageTimeout=10min / jobVideoTimeout=60min）。
+	attemptTimeoutImage = 10 * time.Minute
+	attemptTimeoutVideo = 60 * time.Minute
 )
 
 type V1 struct {
@@ -546,88 +550,132 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 				bg := context.Background()
 				var lastErr error
 				var lastAccount *store.ProviderAccount
+				// skipped:判死/限额/凭据坏的号不再重试也不占次数（对齐
+				// job_executor 的 skippedChannels 语义）。
+				skipped := make(map[int64]struct{})
+				attemptTimeout := attemptTimeoutImage
+				if kind == "video" {
+					attemptTimeout = attemptTimeoutVideo
+				}
 				attempts := 0
-				for i := range accounts {
-					a := &accounts[i]
-					if !dispatchable(a) {
-						continue // 满载/限额不算重试次数
-					}
-					if attempts >= maxAccountAttempts {
-						break
-					}
-					attempts++
-					lastAccount = a
-					_ = v1.Q.IncrAccountRunning(bg, a.ID)
-					// 账号锁定即落到日志行：进行中就能看到当前在试哪个号
-					_ = v1.Q.SetRequestLogAccount(bg, store.SetRequestLogAccountParams{AccountID: &a.ID, ID: logRow})
-					cred, err := service.DecryptAccount(v1.Cfg.DataSecret, *a)
-					if err != nil {
-						_ = v1.Q.SetAccountStatus(bg, store.SetAccountStatusParams{Status: "failed", Note: "凭据解密失败", ID: a.ID})
-						_ = v1.Q.AccountOutcome(bg, store.AccountOutcomeParams{FailedCount: 1, ID: a.ID})
-						lastErr = err
-						continue
-					}
-					res, retryable, rerr := v1.runAccount(bg, c, a, cred, kind, mapping.UpstreamModel, d, refs)
-					if rerr == nil {
-						_ = v1.Q.AccountOutcome(bg, store.AccountOutcomeParams{SuccessCount: 1, ID: a.ID})
-						if imageCall && (a.Provider == "openai" || a.Provider == "adobe") {
-							// 成功才扣额度：失败不占配额，文本不动 image_gen 桶
-							_, _ = v1.Q.ConsumeAccountQuota(bg, a.ID)
-						}
-						done <- outcome{account: a, result: res}
-						return
-					}
-					_ = v1.Q.AccountOutcome(bg, store.AccountOutcomeParams{FailedCount: 1, ID: a.ID})
-					lastErr = rerr
-					switch {
-					case errors.Is(rerr, adobe.ErrARPDead):
-						_ = v1.Q.SetAccountStatus(bg, store.SetAccountStatusParams{Status: "failed", Note: "连续3个ARP会话均被408，判死", ID: a.ID})
-					case errors.Is(rerr, chatgpt.ErrAuth), errors.Is(rerr, aistudio.ErrAuth), errors.Is(rerr, adobe.ErrAuth):
-						_ = v1.Q.SetAccountStatus(bg, store.SetAccountStatusParams{Status: "failed", Note: "凭据失效（401）", ID: a.ID})
-					case errors.Is(rerr, chatgpt.ErrLimited):
-						// 限额不算重试次数:回吐一次尝试位
-						attempts--
-						// reset 时间留空：巡检下一轮探测时拿真实恢复时间
-						_, _ = v1.Q.MarkAccountLimited(bg, store.MarkAccountLimitedParams{Note: "上游额度耗尽", ID: a.ID, Provider: a.Provider})
-					default:
-						if a.Provider == "adobe" {
-							switch kind_, resetAt := service.AdobeClassify(rerr); kind_ {
-							case "daily":
-								// 上游日额度耗尽:次日8点(Asia/Shanghai)恢复,限额不占重试位
-								attempts--
-								_, _ = v1.Q.MarkAccountLimited(bg, store.MarkAccountLimitedParams{
-									QuotaResetAt: &resetAt, Note: "Adobe 日额度已用完，次日8点恢复",
-									ID: a.ID, Provider: "adobe",
-								})
-								continue
-							case "fatal":
-								done <- outcome{account: a, err: rerr}
-								return
-							default:
-								continue // retry:换号
-							}
-						}
-						if a.Provider == "aistudio" {
-							if kind_, resetAt := service.AIStudioClassify(rerr); kind_ == "daily" {
-								// 日配额耗尽:黄色 limited,太平洋零点恢复调度,不占重试位
-								attempts--
-								_, _ = v1.Q.MarkAccountLimited(bg, store.MarkAccountLimitedParams{
-									QuotaResetAt: &resetAt, Note: "AI Studio 每日额度已用完，美西零点恢复",
-									ID: a.ID, Provider: "aistudio",
-								})
-								continue
-							} else if kind_ == "fatal" {
-								done <- outcome{account: a, err: rerr}
-								return
-							}
-							continue // retry:换号
-						}
-						if retryable {
+			dispatch:
+				for round := 0; ; round++ {
+					roundAttempts := attempts
+					for i := range accounts {
+						a := &accounts[i]
+						if _, s := skipped[a.ID]; s {
 							continue
 						}
-						done <- outcome{account: a, err: rerr}
-						return
+						if !dispatchable(a) {
+							continue // 满载/限额不算重试次数
+						}
+						if attempts >= maxAccountAttempts {
+							break dispatch
+						}
+						lastAccount = a
+						_ = v1.Q.IncrAccountRunning(bg, a.ID)
+						// 账号锁定即落到日志行：进行中就能看到当前在试哪个号
+						_ = v1.Q.SetRequestLogAccount(bg, store.SetRequestLogAccountParams{AccountID: &a.ID, ID: logRow})
+						cred, err := service.DecryptAccount(v1.Cfg.DataSecret, *a)
+						if err != nil {
+							// 凭据不可用：判死但跳过不占次数
+							skipped[a.ID] = struct{}{}
+							_ = v1.Q.SetAccountStatus(bg, store.SetAccountStatusParams{Status: "failed", Note: "凭据解密失败", ID: a.ID})
+							_ = v1.Q.AccountOutcome(bg, store.AccountOutcomeParams{FailedCount: 1, ID: a.ID})
+							lastErr = err
+							continue
+						}
+						attempts++
+						attCtx, cancelAtt := context.WithTimeout(bg, attemptTimeout)
+						res, retryable, rerr := v1.runAccount(attCtx, c, a, cred, kind, mapping.UpstreamModel, d, refs)
+						cancelAtt()
+						if rerr == nil {
+							_ = v1.Q.AccountOutcome(bg, store.AccountOutcomeParams{SuccessCount: 1, ID: a.ID})
+							if imageCall && (a.Provider == "openai" || a.Provider == "adobe") {
+								// 成功才扣额度：失败不占配额，文本不动 image_gen 桶
+								_, _ = v1.Q.ConsumeAccountQuota(bg, a.ID)
+							}
+							done <- outcome{account: a, result: res}
+							return
+						}
+						_ = v1.Q.AccountOutcome(bg, store.AccountOutcomeParams{FailedCount: 1, ID: a.ID})
+						lastErr = rerr
+						timedOut := attCtx.Err() == context.DeadlineExceeded
+						switch {
+						case errors.Is(rerr, adobe.ErrARPDead):
+							skipped[a.ID] = struct{}{}
+							attempts--
+							_ = v1.Q.SetAccountStatus(bg, store.SetAccountStatusParams{Status: "failed", Note: "连续3个ARP会话均被408，判死", ID: a.ID})
+						case errors.Is(rerr, chatgpt.ErrAuth), errors.Is(rerr, aistudio.ErrAuth), errors.Is(rerr, adobe.ErrAuth):
+							skipped[a.ID] = struct{}{}
+							attempts-- // 凭据失效不占换号次数
+							_ = v1.Q.SetAccountStatus(bg, store.SetAccountStatusParams{Status: "failed", Note: "凭据失效（401）", ID: a.ID})
+						case errors.Is(rerr, chatgpt.ErrLimited):
+							skipped[a.ID] = struct{}{}
+							attempts-- // 限额不占重试次数
+							// reset 时间留空：巡检下一轮探测时拿真实恢复时间
+							_, _ = v1.Q.MarkAccountLimited(bg, store.MarkAccountLimitedParams{Note: "上游额度耗尽", ID: a.ID, Provider: a.Provider})
+						default:
+							if a.Provider == "adobe" {
+								switch kind_, resetAt := service.AdobeClassify(rerr); kind_ {
+								case "daily":
+									// 上游日额度耗尽:次日8点(Asia/Shanghai)恢复,不占次数
+									skipped[a.ID] = struct{}{}
+									attempts--
+									_, _ = v1.Q.MarkAccountLimited(bg, store.MarkAccountLimitedParams{
+										QuotaResetAt: &resetAt, Note: "Adobe 日额度已用完，次日8点恢复",
+										ID: a.ID, Provider: "adobe",
+									})
+									continue
+								case "fatal":
+									done <- outcome{account: a, err: rerr}
+									return
+								default:
+									continue // retry:换号
+								}
+							}
+							if a.Provider == "aistudio" {
+								if kind_, resetAt := service.AIStudioClassify(rerr); kind_ == "daily" {
+									// 日配额耗尽:黄色 limited,太平洋零点恢复调度,不占次数
+									skipped[a.ID] = struct{}{}
+									attempts--
+									_, _ = v1.Q.MarkAccountLimited(bg, store.MarkAccountLimitedParams{
+										QuotaResetAt: &resetAt, Note: "AI Studio 每日额度已用完，美西零点恢复",
+										ID: a.ID, Provider: "aistudio",
+									})
+									continue
+								} else if kind_ == "fatal" {
+									done <- outcome{account: a, err: rerr}
+									return
+								}
+								continue // retry:换号
+							}
+							// 视频超时不重试（重复提交会让上游任务积压互相挤压）；
+							// 其余超时/网络/5xx 计入次数换下一个号。
+							if kind == "video" && timedOut {
+								done <- outcome{account: a, err: errors.New("生成超时或上游暂时不可用，请稍后重试")}
+								return
+							}
+							if timedOut {
+								lastErr = errors.New("上游生成超时（10分钟）")
+								continue
+							}
+							if retryable {
+								continue
+							}
+							done <- outcome{account: a, err: rerr}
+							return
+						}
 					}
+					// 小号池重走：本轮有可重试错误（attempts 涨了）且次数未满，
+					// 等 3s 再走一遍——单号池的瞬时断连不该一次判死。
+					if attempts > roundAttempts && attempts < maxAccountAttempts {
+						select {
+						case <-time.After(3 * time.Second):
+						}
+						continue
+					}
+					break
 				}
 				done <- outcome{account: lastAccount, err: lastErr}
 			}()
