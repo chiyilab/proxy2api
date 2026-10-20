@@ -12,15 +12,19 @@ import (
 
 // StorageStateFromCookieHeader 把浏览器导出的 Cookie 头串转成 storage state JSON。
 func StorageStateFromCookieHeader(raw string) ([]byte, error) {
+	// BOM(U+FEFF)/零宽空格(U+200B)等不可见字符混进 cookie 名会毒化签名，
+	// 从剪贴板/文本工具来的串逐段剥掉。
+	const invisible = " \uFEFF\u200B\t\r\n"
 	raw = strings.TrimSpace(raw)
 	raw = strings.TrimPrefix(raw, "Cookie:")
 	var cookies []StateCookie
 	for _, pair := range strings.Split(raw, ";") {
-		pair = strings.TrimSpace(pair)
+		pair = strings.Trim(pair, invisible)
 		if pair == "" {
 			continue
 		}
 		name, value, found := strings.Cut(pair, "=")
+		name = strings.Trim(name, invisible)
 		if !found || name == "" {
 			continue
 		}
