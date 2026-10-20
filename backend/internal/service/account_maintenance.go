@@ -28,6 +28,12 @@ func RunQuotaMaintenance(ctx context.Context, db *platform.DB, secret, proxy str
 }
 
 func recoverLimitedAccounts(ctx context.Context, db *platform.DB, secret, proxy string) {
+	// proxy 形参是启动时的快照,改在巡检时实时取 settings 里的最新值,
+	// 与生成面共用同一条上游出口。
+	resolveProxy, _ := ResolveUpstreamProxy(ctx, db.Q)
+	if resolveProxy == "" {
+		resolveProxy = proxy
+	}
 	accounts, err := db.Q.ListLimitedAccounts(ctx, "openai")
 	if err != nil {
 		log.Printf("quota: list limited accounts failed: %v", err)
@@ -47,7 +53,7 @@ func recoverLimitedAccounts(ctx context.Context, db *platform.DB, secret, proxy 
 			_ = db.Q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: "failed", Note: "凭据解密失败，请重新导入", ID: a.ID})
 			continue
 		}
-		quota, err := p.FetchQuota(ctx, cred, proxy)
+		quota, err := p.FetchQuota(ctx, cred, resolveProxy)
 		if err != nil {
 			continue // 网络/瞬断不处置，下轮再来
 		}
