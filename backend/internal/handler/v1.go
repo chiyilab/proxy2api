@@ -834,18 +834,25 @@ func (v1 *V1) runAccount(ctx context.Context, c *fun.RouteCtx, account *store.Pr
 			if r.URL == "" {
 				continue
 			}
-			if data, mime, derr := p.Download(ctx, cred, "", r.URL); derr == nil {
-				ext := "png"
-				for e, m := range extMime {
-					if m == mime {
-						ext = e
-						break
-					}
-				}
-				res, serr := v1.storeResult(ctx, c, string(data), ext, mime)
-				return res, false, serr
+			data, mime, derr := p.Download(ctx, cred, "", r.URL)
+			if derr != nil {
+				// 直取失败再试账号代理：files 链接可能绑定生成出口 IP
+				data, mime, derr = p.Download(ctx, cred, proxy, r.URL)
 			}
-			return r.URL, false, nil // 下载失败回退上游 URL（仍由 vivid 侧代理拉取）
+			if derr != nil {
+				// 不能把上游 URL 漏给下游——会话签名链 vivid 侧裸拉必 403，
+				// 转存必败。按可重试错误换号。
+				return "", true, fmt.Errorf("产物下载失败: %w", derr)
+			}
+			ext := "png"
+			for e, m := range extMime {
+				if m == mime {
+					ext = e
+					break
+				}
+			}
+			res, serr := v1.storeResult(ctx, c, string(data), ext, mime)
+			return res, false, serr
 		}
 		return "", false, errors.New("上游未返回产物")
 	}
