@@ -834,7 +834,23 @@ func (v1 *V1) runAccount(ctx context.Context, c *fun.RouteCtx, account *store.Pr
 			if r.URL == "" {
 				continue
 			}
-			data, mime, derr := p.Download(ctx, cred, "", r.URL)
+			// 下载最多重试 3 次：文件链瞬时 4xx/断流不该直接判死整条生成。
+			var data []byte
+			var mime string
+			var derr error
+			for try := 0; try < 3; try++ {
+				if try > 0 {
+					select {
+					case <-ctx.Done():
+						return "", true, ctx.Err()
+					case <-time.After(2 * time.Second):
+					}
+				}
+				data, mime, derr = p.Download(ctx, cred, "", r.URL)
+				if derr == nil {
+					break
+				}
+			}
 			if derr != nil {
 				// 不能把上游 URL 漏给下游——会话签名链 vivid 侧裸拉必 403，
 				// 转存必败。按可重试错误换号。
