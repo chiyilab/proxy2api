@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/cyi-cc/fun"
@@ -209,6 +210,10 @@ var endpointPolicies = map[string]authPolicy{
 	"SystemSvc.GetProxy":  policyAuthenticated,
 	"SystemSvc.SaveProxy": policyAuthenticated,
 	"SystemSvc.TestProxy": policyAuthenticated,
+
+	// 授权端点自身豁免授权闸门(激活/查状态在未授权时也必须可用)
+	"LicenseSvc.Status":   policyAuthenticated,
+	"LicenseSvc.Activate": policyAuthenticated,
 }
 
 // AuthGuard 管理后台唯一鉴权边界：state.token → JWT 校验 + 滑动续签。
@@ -223,6 +228,11 @@ func (g *AuthGuard) Guard(ctx fun.Ctx) error {
 	}
 	if policy == policyPublic {
 		return nil
+	}
+	// 授权闸门:未激活/失效时整站管理接口拒用(LicenseSvc.* 除外);
+	// 登录态无关——先返回授权错误,前端切激活界面而不是踢回登录页。
+	if !strings.HasPrefix(ctx.ServiceName, "LicenseSvc.") && !Licensed() {
+		return fun.Error(licenseErrCode, "授权无效,请先激活卡密")
 	}
 	if ctx.RequestCtx == nil {
 		return errors.New("auth guard: missing request context")

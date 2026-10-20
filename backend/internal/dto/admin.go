@@ -282,3 +282,22 @@ type UserView struct {
 	Status    string `json:"status"`
 	CreatedAt int64  `json:"createdAt"`
 }
+
+// ---- 授权卡密 ----
+
+// LicenseStatusView 授权状态:licensed=false 时前端切激活界面。
+type LicenseStatusView struct {
+	Licensed  bool   `json:"licensed"`
+	Msg       string `json:"msg"`
+	Domain    string `json:"domain"`
+	ExpiresAt int64  `json:"expiresAt"`
+	Card      string `json:"card"`
+	AppID     string `json:"appid"`
+	CheckedAt int64  `json:"checkedAt"`
+}
+
+// LicenseActivateDto 卡密激活:domain 缺省取请求 Host。
+type LicenseActivateDto struct {
+	Card   string `json:"card"`
+	Domain string `json:"domain"`
+}
