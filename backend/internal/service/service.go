@@ -39,6 +39,16 @@ func parseDBTime(s string) int64 {
 	return t.Unix()
 }
 
+// cstDBTime "2006-01-02 15:04:05"(UTC) → "01-02 15:04:05"(UTC+8,去年)。
+// 解析失败原样返回,不吞原始串。
+func cstDBTime(s string) string {
+	t, err := time.Parse("2006-01-02 15:04:05", s)
+	if err != nil {
+		return s
+	}
+	return t.UTC().Add(8 * time.Hour).Format("01-02 15:04:05")
+}
+
 // ---- DashboardSvc ----
 
 type DashboardSvc struct {
@@ -603,7 +613,7 @@ func (s *LogSvc) List(d dto.LogListDto) (dto.LogListView, error) {
 	items := make([]dto.LogView, 0, len(rows))
 	for _, r := range rows {
 		v := dto.LogView{
-			ID: r.ID, CreatedAt: r.CreatedAt, Model: r.Model, Prompt: r.Prompt,
+			ID: r.ID, CreatedAt: cstDBTime(r.CreatedAt), Model: r.Model, Prompt: r.Prompt,
 			Params: r.Params, UpstreamURL: r.UpstreamUrl, DurationMs: r.DurationMs, Status: r.Status,
 			Error: r.Error,
 		}
