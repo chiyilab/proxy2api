@@ -141,7 +141,11 @@ func (c *Client) catalog(ctx context.Context, worker *Worker, accountID int64) (
 		return modelCatalog{}, err
 	}
 	if status != http.StatusOK {
-		return modelCatalog{}, DecodeRPCError("ListModels", status, raw)
+		rpcErr := DecodeRPCError("ListModels", status, raw)
+		if status == http.StatusUnauthorized || (status == http.StatusForbidden && rpcErr.Code == 16) {
+			return modelCatalog{}, fmt.Errorf("%w: %v", ErrAuth, rpcErr)
+		}
+		return modelCatalog{}, rpcErr
 	}
 	catalog, err := parseModelCatalog(bytes.NewReader(raw))
 	if err != nil {
@@ -338,6 +342,9 @@ func (c *Client) uploadRefFiles(ctx context.Context, worker *Worker, proxy strin
 		rpcErr := DecodeRPCError("GenerateAccessToken", status, raw)
 		if driveAuthorizationMissing(rpcErr) {
 			return nil, "", nil, nil
+		}
+		if status == http.StatusUnauthorized || (status == http.StatusForbidden && rpcErr.Code == 16) {
+			return nil, "", nil, fmt.Errorf("%w: %v", ErrAuth, rpcErr)
 		}
 		return nil, "", nil, rpcErr
 	}

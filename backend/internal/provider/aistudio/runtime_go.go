@@ -338,6 +338,9 @@ func (runtime *goWAARuntime) loadPage(ctx context.Context) (string, error) {
 			target = location.String()
 			continue
 		}
+		if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+			return "", fmt.Errorf("%w: AI Studio 页面返回 HTTP %d", ErrAuthenticationRequired, response.StatusCode)
+		}
 		if response.StatusCode != http.StatusOK {
 			return "", fmt.Errorf("AI Studio 页面返回 HTTP %d", response.StatusCode)
 		}

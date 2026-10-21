@@ -109,6 +109,9 @@ func Probe(ctx context.Context, storageJSON []byte, proxy string) (*ProbeResult,
 	if err != nil {
 		return nil, err
 	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return nil, fmt.Errorf("%w: AI Studio 页面返回 HTTP %d", ErrAuth, status)
+	}
 	if status != http.StatusOK {
 		return nil, fmt.Errorf("AI Studio 页面返回 HTTP %d", status)
 	}
@@ -212,6 +215,9 @@ func RefreshCookies(ctx context.Context, storageJSON []byte, proxy string) ([]by
 		}
 		defer resp.Body.Close()
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return fmt.Errorf("%w: %s 返回 HTTP %d", ErrAuth, target, resp.StatusCode)
+		}
 		if email == "" {
 			if m := googleEmailPattern.Find(body); len(m) > 0 {
 				email = string(m)

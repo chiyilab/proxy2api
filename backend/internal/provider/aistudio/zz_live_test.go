@@ -62,7 +62,9 @@ func TestZZUpload(t *testing.T) {
 		WorkDir: "/tmp/aitest/acct1",
 	})
 	worker, release, err := pool.Acquire(ctx, "gemini-3.8-flash")
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer release()
 	ref, _ := os.ReadFile("/tmp/cat2.jpg")
 	files, token, uploaded, err := cl.uploadRefFiles(ctx, worker, "socks5://127.0.0.1:7897", []Blob{{MIME: "image/jpeg", Data: ref}})
