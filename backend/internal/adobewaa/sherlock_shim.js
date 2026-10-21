@@ -95,6 +95,34 @@
 
   // document state
   try { Object.defineProperty(document, 'readyState', { get: () => 'complete', configurable: true }); } catch(e) {}
+  // AbortController/AbortSignal 桩 —— fetch/cancel 路径要
+  try {
+    __setG('AbortSignal', globalThis.AbortSignal || class { constructor() { this.aborted = false; this._l = []; } static abort() { const o = new (globalThis.AbortSignal || Object)(); o.aborted = true; return o; } addEventListener(t, f) { (this._l.push(f)); } removeEventListener() {} });
+    __setG('AbortController', globalThis.AbortController || class {
+      constructor() { this.signal = new (globalThis.AbortSignal || Object)(); }
+      abort() { this.signal.aborted = true; (this.signal._l || []).forEach(f => { try { f({ type: 'abort' }); } catch (_) {} }); }
+    });
+  } catch (_) {}
+  // Document.importNode —— sherlock/bfp 拷贝节点用,直接浅克隆
+  try {
+    if (typeof document.importNode !== 'function') {
+      document.importNode = function (node, deep) {
+        try {
+          const tag = String(node && (node.nodeName || node.tagName) || 'div').replace(/^#/, '').toLowerCase();
+          const el = document.createElement(/^\w+$/.test(tag) ? tag : 'div');
+          if (node && node.attrs) for (const [k, v] of Object.entries(node.attrs)) { try { el.setAttribute(k, v); } catch (_) {} }
+          if (deep && node && node.childNodes) for (const c of node.childNodes) { try { el.appendChild(document.importNode(c, true)); } catch (_) {} }
+          return el;
+        } catch (_) { return node; }
+      };
+    }
+  } catch (_) {}
+  // imacros 探测扩展会在非元素对象上裸调 target.getAttribute——兜底返回 null
+  for (const __o of [window, document]) {
+    try { if (typeof __o.getAttribute !== 'function') __o.getAttribute = function () { return null; }; } catch (_) {}
+    try { if (typeof __o.setAttribute !== 'function') __o.setAttribute = function () {}; } catch (_) {}
+    try { if (typeof __o.hasAttribute !== 'function') __o.hasAttribute = function () { return false; }; } catch (_) {}
+  }
   try { Object.defineProperty(document, 'visibilityState', { get: () => 'visible', configurable: true }); } catch(e) {}
   try { Object.defineProperty(document, 'hidden', { get: () => false, configurable: true }); } catch(e) {}
   try { document.hasFocus = () => true; } catch(e) {}
@@ -112,6 +140,69 @@
         writeLog: __ftrFn, logError: __ftrFn,
         BI: { options: { user: {} }, errors: [] },
         nopx: false,
+        JSON3: JSON,
+        // ftr__.utils.request — pow 扩展靠它把 PoW 解回传 forter(缺了
+        // pow 槽永远空,token 没有 <rand>=-<n>-v2 签名段);success 要拿到
+        // JSON 解析后的对象(cdn123 响应用 .c/.d 字段传挑战)。
+        // utils.md5 —— worker 源码用 self.md5=t0.utils.md5.toString() 拼,
+        // 必须是可序列化的真实现。
+        utils: {
+          md5: function md5(input) {
+            function l(a, b) { return (a << b) | (a >>> (32 - b)); }
+            function k(x, y) { var i, t; x &= 2147483648; y &= 2147483648; var x8 = x & 1073741824, y8 = y & 1073741824; t = (x & 1073741823) + (y & 1073741823); return x8 & y8 ? t ^ 2147483648 ^ x ^ y : x8 | y8 ? t & 1073741824 ? t ^ 3221225472 ^ x ^ y : t ^ 1073741824 ^ x ^ y : t ^ x ^ y; }
+            function F(x, y, z) { return (x & y) | (~x & z); }
+            function G(x, y, z) { return (x & z) | (y & ~z); }
+            function H(x, y, z) { return x ^ y ^ z; }
+            function I(x, y, z) { return y ^ (x | ~z); }
+            function ff(a, b, c, d, x, s, t) { return k(l(k(k(a, F(b, c, d)), k(x, t)), s), b); }
+            function gg(a, b, c, d, x, s, t) { return k(l(k(k(a, G(b, c, d)), k(x, t)), s), b); }
+            function hh(a, b, c, d, x, s, t) { return k(l(k(k(a, H(b, c, d)), k(x, t)), s), b); }
+            function ii(a, b, c, d, x, s, t) { return k(l(k(k(a, I(b, c, d)), k(x, t)), s), b); }
+            function toWords(s) { var w = [], n = s.length, i; for (i = 0; i < n - (n % 4); i += 4) w[i >> 2] = s.charCodeAt(i) | s.charCodeAt(i + 1) << 8 | s.charCodeAt(i + 2) << 16 | s.charCodeAt(i + 3) << 24; switch (n % 4) { case 0: w[i >> 2] = 128; break; case 1: w[i >> 2] = s.charCodeAt(i) | 32768; break; case 2: w[i >> 2] = s.charCodeAt(i) | s.charCodeAt(i + 1) << 8 | 8388608; break; case 3: w[i >> 2] = s.charCodeAt(i) | s.charCodeAt(i + 1) << 8 | s.charCodeAt(i + 2) << 16 | 2147483648; } while (w.length % 16 !== 14) w.push(0); w.push(n << 3); w.push(n >>> 29); return w; }
+            function hexN(x) { var r = '', v, j; for (j = 0; j < 4; j++) { v = (x >>> (j * 8)) & 255; r += (v < 16 ? '0' : '') + v.toString(16); } return r; }
+            var s = unescape(encodeURIComponent(String(input))), x = toWords(s), a = 1732584193, b = 4023233417, c = 3569144832, d = 271733878, i;
+            var S = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+            for (i = 0; i < x.length; i += 16) {
+              var oa = a, ob = b, oc = c, od = d;
+              a = ff(a, b, c, d, x[i + 0], S[0], 3614090360); d = ff(d, a, b, c, x[i + 1], S[1], 3905402710); c = ff(c, d, a, b, x[i + 2], S[2], 606105819); b = ff(b, c, d, a, x[i + 3], S[3], 3250441966);
+              a = ff(a, b, c, d, x[i + 4], S[0], 4118548399); d = ff(d, a, b, c, x[i + 5], S[1], 1200080426); c = ff(c, d, a, b, x[i + 6], S[2], 2821735955); b = ff(b, c, d, a, x[i + 7], S[3], 4249261313);
+              a = ff(a, b, c, d, x[i + 8], S[0], 1770035416); d = ff(d, a, b, c, x[i + 9], S[1], 2336552879); c = ff(c, d, a, b, x[i + 10], S[2], 4294925233); b = ff(b, c, d, a, x[i + 11], S[3], 2304563134);
+              a = ff(a, b, c, d, x[i + 12], S[0], 1804603682); d = ff(d, a, b, c, x[i + 13], S[1], 4254626195); c = ff(c, d, a, b, x[i + 14], S[2], 2792965006); b = ff(b, c, d, a, x[i + 15], S[3], 1236535329);
+              a = gg(a, b, c, d, x[i + 1], S[4], 4129170786); d = gg(d, a, b, c, x[i + 6], S[5], 3225465664); c = gg(c, d, a, b, x[i + 11], S[6], 643717713); b = gg(b, c, d, a, x[i + 0], S[7], 3921069994);
+              a = gg(a, b, c, d, x[i + 5], S[4], 3593408605); d = gg(d, a, b, c, x[i + 10], S[5], 38016083); c = gg(c, d, a, b, x[i + 15], S[6], 3634488961); b = gg(b, c, d, a, x[i + 4], S[7], 3889429448);
+              a = gg(a, b, c, d, x[i + 9], S[4], 568446438); d = gg(d, a, b, c, x[i + 14], S[5], 3275163606); c = gg(c, d, a, b, x[i + 3], S[6], 4107603335); b = gg(b, c, d, a, x[i + 8], S[7], 1163531501);
+              a = gg(a, b, c, d, x[i + 13], S[4], 2850285829); d = gg(d, a, b, c, x[i + 2], S[5], 4243563512); c = gg(c, d, a, b, x[i + 7], S[6], 1735328473); b = gg(b, c, d, a, x[i + 12], S[7], 2368359562);
+              a = hh(a, b, c, d, x[i + 5], S[8], 4294588738); d = hh(d, a, b, c, x[i + 8], S[9], 2272392833); c = hh(c, d, a, b, x[i + 11], S[10], 1839030562); b = hh(b, c, d, a, x[i + 14], S[11], 4259657740);
+              a = hh(a, b, c, d, x[i + 1], S[8], 2763975236); d = hh(d, a, b, c, x[i + 4], S[9], 1272893353); c = hh(c, d, a, b, x[i + 7], S[10], 4139469664); b = hh(b, c, d, a, x[i + 10], S[11], 3200236656);
+              a = hh(a, b, c, d, x[i + 13], S[8], 681279174); d = hh(d, a, b, c, x[i + 0], S[9], 3936430074); c = hh(c, d, a, b, x[i + 3], S[10], 3572445317); b = hh(b, c, d, a, x[i + 6], S[11], 76029189);
+              a = hh(a, b, c, d, x[i + 9], S[8], 3654602809); d = hh(d, a, b, c, x[i + 12], S[9], 3873151461); c = hh(c, d, a, b, x[i + 15], S[10], 530742520); b = hh(b, c, d, a, x[i + 2], S[11], 3299628645);
+              a = ii(a, b, c, d, x[i + 0], S[12], 4096336452); d = ii(d, a, b, c, x[i + 7], S[13], 1126891415); c = ii(c, d, a, b, x[i + 14], S[14], 2878612391); b = ii(b, c, d, a, x[i + 5], S[15], 4237533241);
+              a = ii(a, b, c, d, x[i + 12], S[12], 1700485571); d = ii(d, a, b, c, x[i + 3], S[13], 2399980690); c = ii(c, d, a, b, x[i + 10], S[14], 4293915773); b = ii(b, c, d, a, x[i + 1], S[15], 2240044497);
+              a = ii(a, b, c, d, x[i + 8], S[12], 1873313359); d = ii(d, a, b, c, x[i + 15], S[13], 4264355552); c = ii(c, d, a, b, x[i + 6], S[14], 2734768916); b = ii(b, c, d, a, x[i + 13], S[15], 1309151649);
+              a = ii(a, b, c, d, x[i + 4], S[12], 4149444226); d = ii(d, a, b, c, x[i + 11], S[13], 3174756917); c = ii(c, d, a, b, x[i + 2], S[14], 718787259); b = ii(b, c, d, a, x[i + 9], S[15], 3951481745);
+              a = k(a, oa); b = k(b, ob); c = k(c, oc); d = k(d, od);
+            }
+            return hexN(a) + hexN(b) + hexN(c) + hexN(d);
+          },
+          request: function (opts) {
+            try {
+              const xhr = new XMLHttpRequest();
+              xhr.open(String(opts.method || 'GET').toUpperCase(), String(opts.url), true);
+              xhr.timeout = opts.timeout || 10000;
+              if (typeof opts.beforeSend === 'function') { try { opts.beforeSend(xhr); } catch (_) {} }
+              xhr.onload = function () {
+                let r = xhr.responseText;
+                try { r = JSON.parse(r); } catch (_) {}
+                try { typeof opts.success === 'function' && opts.success(r); } catch (_) {}
+              };
+              xhr.onerror = function () { try { typeof opts.error === 'function' && opts.error(xhr, 'error', null, xhr.status); } catch (_) {} };
+              xhr.ontimeout = function () { try { typeof opts.error === 'function' && opts.error(xhr, 'timeout', null, 0); } catch (_) {} };
+              xhr.send(opts.body != null ? opts.body : null);
+            } catch (e) {
+              try { typeof opts.error === 'function' && opts.error(null, 'error', e, 0); } catch (_) {}
+            }
+          },
+        },
       };
       window.ftr__ = new Proxy(__ftrBase, {
         get(t, k) { if (typeof k === 'symbol') return undefined; if (k in t) return t[k]; return __ftrFn; },
@@ -1196,6 +1287,20 @@
         [Symbol.iterator]: function* () { yield* list(); },
       };
     };
+    // shape 自带的 DOMTokenList 也可能是只读/缺方法——在原型上补齐
+    try {
+      const TP = globalThis.DOMTokenList && globalThis.DOMTokenList.prototype;
+      if (TP) {
+        for (const [k, v] of Object.entries({
+          add() { const l = (this.value || '').split(/\s+/).filter(Boolean); for (const c of arguments) { c = String(c); if (c && !l.includes(c)) l.push(c); } try { this.value = l.join(' '); } catch (_) {} },
+          remove() { const l = (this.value || '').split(/\s+/).filter(Boolean).filter(x => ![...arguments].map(String).includes(x)); try { this.value = l.join(' '); } catch (_) {} },
+          contains(c) { return (this.value || '').split(/\s+/).includes(String(c)); },
+          toggle(c, f) { const l = (this.value || '').split(/\s+/).filter(Boolean); c = String(c); const has = l.includes(c); const want = f === undefined ? !has : !!f; try { this.value = want ? [...l, ...(has ? [] : [c])].join(' ') : l.filter(x => x !== c).join(' '); } catch (_) {} return want; },
+        })) {
+          try { Object.defineProperty(TP, k, { value: v, writable: true, configurable: true }); } catch (_) { try { TP[k] = v; } catch (__) {} }
+        }
+      }
+    } catch (e) {}
     for (const proto of [globalThis.HTMLElement && globalThis.HTMLElement.prototype, globalThis.Element && globalThis.Element.prototype]) {
       if (!proto) continue;
       try {

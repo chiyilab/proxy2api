@@ -9,6 +9,7 @@ package adobe
 // 不提交此文件。
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -23,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	fhttp "github.com/bogdanfinn/fhttp"
 	waa "github.com/cyi-cc/vivid2api/backend/internal/adobewaa"
 )
 
@@ -124,7 +126,7 @@ func TestLiveNoARP(t *testing.T) {
 	}
 	for _, arp := range []string{"", "cookie:" + ARPFromCookie(string(raw))} {
 		arpVal := strings.TrimPrefix(arp, "cookie:")
-		data, meta, gerr := c.GenerateImage(ctx, res.ExpressToken, arpVal, string(raw), model,
+		data, meta, gerr := c.GenerateImage(ctx, res.AccessToken, arpVal, string(raw), model,
 			"a red apple on a wooden table", "1:1", "2K", nil, true)
 		t.Logf("arp=%q → err=%v bytes=%d url=%v", arp[:min(len(arp), 10)], gerr, len(data), meta)
 		if gerr == nil {
@@ -189,7 +191,7 @@ func TestLiveGT2Ark(t *testing.T) {
 	}
 	token := res.AccessToken // clio —— _t_submit2k 配方
 	if token == "" {
-		token = res.ExpressToken
+		token = res.AccessToken
 	}
 	if tf := os.Getenv("ADOBE_TEST_TOKEN_FILE"); tf != "" {
 		if b, rerr := os.ReadFile(tf); rerr == nil {
@@ -452,7 +454,19 @@ func TestLiveManualARP(t *testing.T) {
 		t.Logf("unload flush eval err: %v", ferr)
 	}
 	time.Sleep(5 * time.Second)
-	e, _ := sess.Extract()
+	// ark 会被 arkose 异步重刷覆盖——等它真正落进 token 再提交
+	var e *waa.SherlockResult
+	for i := 0; i < 40; i++ {
+		e, _ = sess.Extract()
+		var obj map[string]any
+		if raw2, derr := base64.StdEncoding.DecodeString(e.Token); derr == nil && json.Unmarshal(raw2, &obj) == nil {
+			if ark, _ := obj["ark"].(string); ark != "" {
+				t.Logf("ark ready at poll %d: %.60s", i, ark)
+				break
+			}
+		}
+		time.Sleep(3 * time.Second)
+	}
 	emitWpt := func(dev string) {
 		now := time.Now()
 		wpt := map[string]any{
@@ -518,14 +532,92 @@ func TestLiveManualARP(t *testing.T) {
 		for _, ver := range []string{model, "gpt-image-2.5", "gpt-image-1", "gpt-image-1.5", "gpt-image-1.5-flare", "gpt-image-2.5-flare"} {
 			payload := BuildImagePayloadCandidates(ver, "a red apple", "1:1", "4K", nil)[0]
 			e2, _ := sess.Extract()
-			body, pollURL, serr := c.submitImage(ctx, httpSess, res.ExpressToken, e2.Token, string(raw), "p", submitURL, payload)
+			body, pollURL, serr := c.submitImage(ctx, httpSess, res.AccessToken, e2.Token, string(raw), "p", submitURL, payload)
 			t.Logf("[ver=%s] err=%v poll=%s body=%.400s", ver, serr, pollURL, string(body))
 		}
 		return
 	}
-	data2, meta2, err := c.GenerateImage(ctx, res.ExpressToken, e.Token, string(raw), model, "a red apple on a wooden table", "1:1", "4K", nil, true)
-	if err != nil {
-		t.Logf("vm-arp submit: %v", err)
+	if raw2, derr := base64.StdEncoding.DecodeString(e.Token); derr == nil {
+		var obj map[string]any
+		if json.Unmarshal(raw2, &obj) == nil {
+			ftr, _ := obj["ftr"].(string)
+			ark, _ := obj["ark"].(string)
+			t.Logf("arp fields: sid=%v ftr=%s ark=%.110s bfp=%v", obj["sid"], ftr, ark, obj["bfp"])
+		}
+	}
+	// 408 timeout_error 是仲裁端字面过载/会话冷启动——同会话重试几轮再放弃
+	var data2 []byte
+	var meta2 map[string]any
+	var genErr error
+	for att := 0; att < 4; att++ {
+		if att > 0 {
+			time.Sleep(15 * time.Second)
+			if e2, eerr := sess.Extract(); eerr == nil && e2.Token != "" {
+				e = e2
+			}
+		}
+		data2, meta2, genErr = c.GenerateImage(ctx, res.AccessToken, e.Token, string(raw), model, "a red apple on a wooden table", "1:1", "4K", nil, true)
+		if genErr == nil {
+			break
+		}
+		t.Logf("vm-arp submit attempt %d: %v", att, genErr)
+		if !errors.Is(genErr, ErrSession408) {
+			return
+		}
+	}
+	if genErr != nil {
+		// 对照组:手工裸发——只要 authorization/api-key/origin/ua,不带
+		// x-arp-session-id/cookie/x-nonce。如果同样 408,说明端点在更外层拦
+		// (限流或某头部信号),与 ARP 质量无关。
+		httpSess2, _ := c.newTLSClient()
+		payload := BuildImagePayloadCandidates(model, "a red apple", "1:1", "4K", nil)[0]
+		rawBody, _ := json.Marshal(payload)
+		req, _ := fhttp.NewRequest(http.MethodPost, submitURL, bytes.NewReader(rawBody))
+		req.Header = fhttp.Header{
+			"authorization":      {"Bearer " + strings.TrimSpace(res.AccessToken)},
+			"x-api-key":          {c.apiKey},
+			"content-type":       {"application/json"},
+			"accept":             {"*/*"},
+			"origin":             {"https://firefly.adobe.com"},
+			"referer":            {"https://firefly.adobe.com/"},
+			"user-agent":         {httpSess2.fp.userAgent},
+			"sec-fetch-dest":     {"empty"},
+			"sec-fetch-mode":     {"cors"},
+			"sec-fetch-site":     {"cross-site"},
+			fhttp.HeaderOrderKey: {"accept", "authorization", "content-type", "origin", "referer", "sec-fetch-dest", "sec-fetch-mode", "sec-fetch-site", "user-agent", "x-api-key"},
+		}
+		resp2, derr := httpSess2.client.Do(req)
+		if derr != nil {
+			t.Logf("bare probe err: %v", derr)
+		} else {
+			bd, _ := io.ReadAll(resp2.Body)
+			resp2.Body.Close()
+			t.Logf("bare probe: %d %.300s", resp2.StatusCode, bd)
+		}
+		// 直连对照:不走代理——隔离代理出口 IP 信誉变量
+		httpSess3, _ := c.newDirectTLSClient()
+		req3, _ := fhttp.NewRequest(http.MethodPost, submitURL, bytes.NewReader(rawBody))
+		req3.Header = fhttp.Header{
+			"authorization":      {"Bearer " + strings.TrimSpace(res.AccessToken)},
+			"x-api-key":          {c.apiKey},
+			"content-type":       {"application/json"},
+			"accept":             {"*/*"},
+			"origin":             {"https://firefly.adobe.com"},
+			"referer":            {"https://firefly.adobe.com/"},
+			"user-agent":         {httpSess3.fp.userAgent},
+			"sec-fetch-dest":     {"empty"},
+			"sec-fetch-mode":     {"cors"},
+			"sec-fetch-site":     {"cross-site"},
+			fhttp.HeaderOrderKey: {"accept", "authorization", "content-type", "origin", "referer", "sec-fetch-dest", "sec-fetch-mode", "sec-fetch-site", "user-agent", "x-api-key"},
+		}
+		resp3, derr2 := httpSess3.client.Do(req3)
+		if derr2 != nil {
+			t.Logf("bare-direct probe err: %v", derr2)
+		} else {
+			bd3, _ := io.ReadAll(resp3.Body)
+			resp3.Body.Close()
+			t.Logf("bare-direct probe: %d %.300s", resp3.StatusCode, bd3)
+		}
 		return
 	}
 	t.Logf("vm-arp submit OK: %d bytes url=%v", len(data2), meta2["image_url"])
@@ -533,6 +625,118 @@ func TestLiveManualARP(t *testing.T) {
 	_ = os.WriteFile(out, data2, 0o644)
 	t.Logf("saved %s", out)
 }
+
+// TestLiveBareSubmit 轻量探针:只换 token + 裸提 generate-async,
+// 判断 408 是 ARP 仲裁还是更外层(IP/账号/头)。
+func TestLiveBareSubmit(t *testing.T) {
+	if os.Getenv("ADOBE_TEST_LIVE") == "" {
+		t.Skip("live")
+	}
+	cookieFile := os.Getenv("ADOBE_TEST_COOKIE_FILE")
+	if cookieFile == "" {
+		t.Skip("set ADOBE_TEST_COOKIE_FILE")
+	}
+	raw, err := os.ReadFile(cookieFile)
+	if err != nil {
+		t.Fatalf("read cookie: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	proxy := os.Getenv("ADOBE_TEST_PROXY")
+	c := NewClient("", proxy)
+	res, err := c.ExchangeCookie(ctx, string(raw))
+	if err != nil {
+		t.Fatalf("exchange: %v", err)
+	}
+	t.Logf("exchange ok tok=%.60s", res.AccessToken)
+	payload := BuildImagePayloadCandidates("gpt-image-2.5-flare", "a red apple", "1:1", "4K", nil)[0]
+	rawBody, _ := json.Marshal(payload)
+	doProbe := func(name string, sess *tlsSession, hdrs map[string]string) {
+		req, _ := fhttp.NewRequest(http.MethodPost, submitURL, bytes.NewReader(rawBody))
+		h := fhttp.Header{
+			"authorization":  {"Bearer " + strings.TrimSpace(res.AccessToken)},
+			"x-api-key":      {c.apiKey},
+			"content-type":   {"application/json"},
+			"accept":         {"*/*"},
+			"origin":         {"https://firefly.adobe.com"},
+			"referer":        {"https://firefly.adobe.com/"},
+			"user-agent":     {sess.fp.userAgent},
+			"sec-fetch-dest": {"empty"},
+			"sec-fetch-mode": {"cors"},
+			"sec-fetch-site": {"cross-site"},
+		}
+		for k, v := range hdrs {
+			h[k] = []string{v}
+		}
+		order := []string{"accept", "authorization", "content-type", "cookie", "origin", "referer", "sec-fetch-dest", "sec-fetch-mode", "sec-fetch-site", "user-agent", "x-api-key", "x-arp-session-id", "x-nonce", "x-product", "x-request-id"}
+		h[fhttp.HeaderOrderKey] = order
+		req.Header = h
+		resp, derr := sess.client.Do(req)
+		if derr != nil {
+			t.Logf("%s: err=%v", name, derr)
+			return
+		}
+		bd, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		hdrNote := ""
+		for _, k := range []string{"retry-after", "x-request-id", "x-sherlock-*", "ratelimit-limit", "ratelimit-remaining", "x-cdn", "server", "cf-ray", "x-adobe-request-id"} {
+			for hk, vv := range resp.Header {
+				if strings.EqualFold(hk, k) || (strings.HasSuffix(k, "*") && strings.HasPrefix(strings.ToLower(hk), strings.TrimSuffix(k, "*"))) {
+					hdrNote += " " + hk + "=" + vv[0]
+				}
+			}
+		}
+		t.Logf("%s: %d %.250s hdrs:%s", name, resp.StatusCode, bd, hdrNote)
+	}
+	prox, _ := c.newTLSClient()
+	dir, _ := c.newDirectTLSClient()
+	doProbe("proxy-bare", prox, nil)
+	doProbe("direct-bare", dir, nil)
+	doProbe("proxy-full", prox, map[string]string{
+		"cookie":           string(raw),
+		"x-arp-session-id": arpFromCookies(string(raw)),
+		"x-product":        c.apiKey,
+		"x-request-id":     newUUID(),
+		"x-nonce":          buildSubmitNonce(res.AccessToken, "a red apple"),
+	})
+	doProbe("direct-full", dir, map[string]string{
+		"cookie":           string(raw),
+		"x-arp-session-id": arpFromCookies(string(raw)),
+		"x-product":        c.apiKey,
+		"x-request-id":     newUUID(),
+		"x-nonce":          buildSubmitNonce(res.AccessToken, "a red apple"),
+	})
+	// GET 对照:同 endpoint GET 应 405/404——若也 408,arp 闸架在整个 host 上
+	{
+		req, _ := fhttp.NewRequest(http.MethodGet, submitURL, nil)
+		req.Header = fhttp.Header{
+			"user-agent":         {dir.fp.userAgent},
+			"accept":             {"*/*"},
+			fhttp.HeaderOrderKey: {"accept", "user-agent"},
+		}
+		if resp, err := dir.client.Do(req); err == nil {
+			bd, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			t.Logf("GET same-endpoint: %d %.200s", resp.StatusCode, bd)
+		} else {
+			t.Logf("GET err: %v", err)
+		}
+	}
+	// 也打一个无关路径——host 级 408 还是路径级
+	{
+		req, _ := fhttp.NewRequest(http.MethodGet, "https://firefly-3p.ff.adobe.io/", nil)
+		req.Header = fhttp.Header{"user-agent": {dir.fp.userAgent}, "accept": {"*/*"}, fhttp.HeaderOrderKey: {"accept", "user-agent"}}
+		if resp, err := dir.client.Do(req); err == nil {
+			bd, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			t.Logf("GET host-root: %d %.200s", resp.StatusCode, bd)
+		} else {
+			t.Logf("GET root err: %v", err)
+		}
+	}
+}
+
+func arpFromCookies(cookie string) string { return ARPFromCookie(cookie) }
 
 func mimeExtForTest(mime string) string {
 	switch mime {

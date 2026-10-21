@@ -266,6 +266,9 @@ func (m *sherlockMint) netRequest(realm *goja.Runtime, call goja.FunctionCall) g
 		var req netRequestJSON
 		_ = json.Unmarshal([]byte(reqJSON), &req)
 		resp := m.doHTTP(req)
+		if resp != nil && strings.Contains(req.URL, "forter.com") {
+			m.vlog("ftr resp", resp.Status, req.Method, req.URL[:min(len(req.URL), 80)], "body=", resp.BodyText[:min(len(resp.BodyText), 160)])
+		}
 		// 抓 arkose gt2 响应里的完成 token —— api.js 的 onCompleted
 		// 在某些会话形态(blob/challenge)下不回调,token 是服务端已经给的
 		if strings.Contains(req.URL, "/fc/gt2/") && resp != nil && resp.Status == 200 {
@@ -341,6 +344,9 @@ func (m *sherlockMint) loadScript(realm *goja.Runtime, call goja.FunctionCall) g
 	m.vlog("script load:", src[:min(len(src), 100)])
 	go func() {
 		resp := m.doHTTP(netRequestJSON{Method: "GET", URL: src})
+		if resp != nil && strings.Contains(src, "forter.com/sn/") && len(resp.BodyText) > 10000 {
+			_ = os.WriteFile(`F:\_sn_fetched.js`, []byte(resp.BodyText), 0o644)
+		}
 		m.loop.post(func() {
 			defer atomic.AddInt64(&m.pendingN, -1)
 			if resp.Error != "" {
@@ -349,6 +355,25 @@ func (m *sherlockMint) loadScript(realm *goja.Runtime, call goja.FunctionCall) g
 			}
 			code, _ := base64.StdEncoding.DecodeString(resp.BodyB64)
 			m.vlog("script loaded", src[:min(len(src), 70)], len(code), "bytes")
+			// getFps const-assign 探针:把原始 stack 注进错误消息,定位是哪个 fp 探针炸
+			if strings.Contains(src, "api.js") || strings.Contains(src, "arkose") {
+				old := `"getFps error message: ".concat(t.message)`
+				if i := bytes.Index(code, []byte(old)); i >= 0 {
+					repl := `"getFps error message: ".concat(t.message,'|STK|',(t.stack||'').slice(0,500))`
+					code = append(code[:i], append([]byte(repl), code[i+len(old):]...)...)
+					m.vlog("getFps stack probe injected")
+				}
+				// 字体探针 nr() 里 setProperty/setAttribute 在 try 外面 —— 炸了整个 getFps
+				// 包一层容错让 fp 继续采
+				fp := `;Er[yr(Tn)+yr(jn)][yr(kn)](yr(ze)+yr(Rn));`
+				if i := bytes.Index(code, []byte(fp)); i >= 0 {
+					repl := `;try{Er[yr(Tn)+yr(jn)][yr(kn)](yr(ze)+yr(Rn));}catch(__fpe){try{globalThis.__fortLog('fontProbe '+__fpe+' prop='+(yr(Tn)+yr(jn))+' mth='+yr(kn)+' arg='+(yr(ze)+yr(Rn)))}catch(_){}}`
+					code = append(code[:i], append([]byte(repl), code[i+len(fp):]...)...)
+					m.vlog("fontProbe guard injected")
+				} else {
+					m.vlog("fontProbe guard MISS")
+				}
+			}
 			// forter 探针:在 noSend 判定处打点(n5J=k7e()||!(r3e()&&o6g()))
 			if strings.Contains(src, "forter.com/sn/") {
 				mark := `n5J=k7e() || !(r3e() && o6g());`
