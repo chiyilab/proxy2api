@@ -89,6 +89,16 @@ func ResolveUpstreamProxy(_ context.Context, q *store.Queries) (string, error) {
 	return sniffHTTPProxy(upstreamProxySpec(q)), nil
 }
 
+// ResolveProviderProxy provider 级代理决策:aistudio 全程直连——
+// Google 会话与出口 IP 弱绑定,异地探测会触发 cookie 轮转污染凭据;
+// 其他 provider 走全局 upstream_proxy。
+func ResolveProviderProxy(ctx context.Context, q *store.Queries, provider string) (string, error) {
+	if provider == "aistudio" {
+		return "", nil
+	}
+	return ResolveUpstreamProxy(ctx, q)
+}
+
 // ---- SystemSvc 代理配置 ----
 
 // GetProxy 当前生效的代理规格（settings 唯一来源）。

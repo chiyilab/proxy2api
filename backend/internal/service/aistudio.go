@@ -81,8 +81,8 @@ func RunAIStudioMaintenance(ctx context.Context, q *store.Queries, secret string
 		if err != nil {
 			continue
 		}
-		// 探测/续期必须走与生成相同的上游代理——直连 IP 与签发 cookie 的
-		// 出口不一致会触发 Google 会话重置,Set-Cookie 轮转污染凭据。
+		// aistudio 全程直连(会话绑出口 IP,异地探测触发 cookie 轮转);
+		// adobe 探测走全局 upstream_proxy。
 		proxy, _ := ResolveUpstreamProxy(ctx, q)
 		for _, a := range accounts {
 			if ctx.Err() != nil {
@@ -129,7 +129,7 @@ func RunAIStudioMaintenance(ctx context.Context, q *store.Queries, secret string
 				if err != nil {
 					continue
 				}
-				status, note, email, newCred := ProbeAIStudio(ctx, []byte(cred), proxy)
+				status, note, email, newCred := ProbeAIStudio(ctx, []byte(cred), "")
 				if email != "" && strings.HasPrefix(a.Name, "aistudio-") {
 					_, _ = q.SetAccountName(ctx, store.SetAccountNameParams{Name: email, ID: a.ID})
 				}
@@ -163,7 +163,7 @@ func RunAIStudioMaintenance(ctx context.Context, q *store.Queries, secret string
 			if err != nil {
 				continue
 			}
-			fresh, email, err := RefreshAIStudioCookies(ctx, []byte(cred), proxy)
+			fresh, email, err := RefreshAIStudioCookies(ctx, []byte(cred), "")
 			if err != nil {
 				if errors.Is(err, aistudio.ErrAuth) {
 					_ = q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: "failed", Note: "凭据失效(登录态过期)", ID: a.ID})
