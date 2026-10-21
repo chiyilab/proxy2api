@@ -1168,7 +1168,7 @@
     'URLSearchParams.values': (brand) => (brand.over._pairs || []).map(x => x[1])[Symbol.iterator](),
     'URLSearchParams.entries': (brand) => (brand.over._pairs || []).map(x => x.slice())[Symbol.iterator](),
     'URLSearchParams.toString': (brand) => (brand.over._pairs || []).map(([k, v]) => encodeURIComponent(k).replace(/%20/g, '+') + '=' + encodeURIComponent(v).replace(/%20/g, '+')).join('&'),
-    'Navigation.entries': () => { const e = plainObject('NavigationHistoryEntry'); Object.assign(e, { url: String(location.href), key: 'k' + Math.random().toString(36).slice(2), id: 'i' + Math.random().toString(36).slice(2), index: 0, sameDocument: true }); return [e]; },
+    'Navigation.entries': () => [],
     'Navigation.navigate': () => ({ committed: Promise.resolve(null), finished: Promise.resolve(null) }),
     'Navigation.reload': () => ({}),
     'Navigation.addEventListener': () => {},

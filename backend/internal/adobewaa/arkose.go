@@ -106,6 +106,15 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 		},
 	}
 
+	pkJ, _ := json.Marshal(opts.PublicKey)
+	siteJ, _ := json.Marshal(opts.Site)
+	dataJ := "undefined"
+	if opts.Blob != "" {
+		if b, _ := json.Marshal(map[string]string{"blob": opts.Blob}); true {
+			dataJ = string(b)
+		}
+	}
+
 	ready := make(chan error, 1)
 	var readyOnce sync.Once
 	complete := func(e error) { readyOnce.Do(func() { ready <- e }) }
@@ -144,10 +153,28 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 		m.state.topAPI = api
 		vm.SetEvalTransformer(m.state.registry.evalTransformer(vm, false))
 		m.installRealmBridges(vm)
-		_, _ = vm.RunString(`
+		_, _ = vm.RunString(fmt.Sprintf(`
 			globalThis.__arkToken = '';
-			// api.js 兼容:data-callback 路径 —— 我们也直接 publicSetConfig
-		`)
+			// api.js data-callback:gi() 每秒轮询 window['__ark_cb'],
+			// 出现后注册 frame message listener(hi)并回调 → 完整握手链
+			globalThis.__ark_cb = function(api){
+				try {
+					globalThis.__arkApi = api;
+					api.setConfig({
+						publicKey: %s,
+						site: %s,
+						mode: 'inline',
+						selector: '#arkose-detection-button',
+						data: %s,
+						onCompleted: function(t){ try{globalThis.__arkToken=(t&&(t.token||t))||'';globalThis.__fortLog('arkose onCompleted tok='+String(globalThis.__arkToken).slice(0,60));}catch(_){}},
+						onSuppress: function(){ try{globalThis.__fortLog('arkose onSuppress');}catch(_){}},
+						onError: function(e){ try{globalThis.__fortLog('arkose onError '+JSON.stringify(e).slice(0,1200));}catch(_){}},
+						onFailed: function(e){ try{globalThis.__fortLog('arkose onFailed '+JSON.stringify(e).slice(0,1200));}catch(_){}},
+					});
+					api.run();
+				} catch(e){ try{globalThis.__fortLog('ark cb err '+e.message);}catch(_){} }
+			};
+		`, pkJ, siteJ, dataJ))
 		// 拉 api.js 并跑 —— 等价于浏览器 <script src=/v2/<pk>/api.js>
 		pkJSON, _ := json.Marshal(opts.PublicKey)
 		if _, err := vm.RunString(fmt.Sprintf(`
@@ -182,16 +209,9 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 
 	// pump:等 arkoseLabsClientApi* 出现 → publicSetConfig + publicRunEnforcement;
 	// 之后喂 arkKick + gt2Bypass,直到 __arkToken
-	pkJ, _ := json.Marshal(opts.PublicKey)
-	siteJ, _ := json.Marshal(opts.Site)
-	dataJ := "undefined"
-	if opts.Blob != "" {
-		if b, _ := json.Marshal(map[string]string{"blob": opts.Blob}); true {
-			dataJ = string(b)
-		}
-	}
 	cfgScript := fmt.Sprintf(`
 		(function(){
+			if (globalThis.__arkApi) return 'configured';
 			const api = globalThis[Object.keys(globalThis).find(function(k){return /^arkoseLabsClientApi/.test(k)})];
 			if (!api || !api.publicSetConfig) return 'wait';
 			try {
@@ -203,8 +223,8 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 					data: %s,
 					onCompleted: function(t){ try{globalThis.__arkToken=(t&&(t.token||t))||'';globalThis.__fortLog('arkose onCompleted tok='+String(globalThis.__arkToken).slice(0,60));}catch(_){}},
 					onSuppress: function(){ try{globalThis.__fortLog('arkose onSuppress');}catch(_){}},
-					onError: function(e){ try{globalThis.__fortLog('arkose onError '+JSON.stringify(e).slice(0,200));}catch(_){}},
-					onFailed: function(e){ try{globalThis.__fortLog('arkose onFailed '+JSON.stringify(e).slice(0,200));}catch(_){}},
+					onError: function(e){ try{globalThis.__fortLog('arkose onError '+JSON.stringify(e).slice(0,1200));}catch(_){}},
+					onFailed: function(e){ try{globalThis.__fortLog('arkose onFailed '+JSON.stringify(e).slice(0,1200));}catch(_){}},
 				});
 				if (%v) globalThis.__arkNoReset = true;
 				api.publicRunEnforcement();

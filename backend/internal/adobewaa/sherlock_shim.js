@@ -322,6 +322,7 @@
           try { document.documentURI = String(url); } catch (_) {}
           try { document.baseURI = String(url); } catch (_) {}
           try { document.domain = u.hostname; } catch (_) {}
+          try { Object.defineProperty(document, 'readyState', { value: 'complete', configurable: true }); } catch (_) { try { document.readyState = 'complete'; } catch (_) {} }
         } catch (e) { globalThis.__fortLog('frameDoc loc err ' + e.message); }
         const scripts = [];
         const parseAttrs = (tag) => {
@@ -331,6 +332,38 @@
         };
         String(html).replace(/<script\b[^>]*src=["']([^"']+)["'][^>]*>/gi, (m, s) => { scripts.push({ src: s, attrs: parseAttrs(m) }); return m; });
         String(html).replace(/<script\b(?![^>]*src=)([^>]*)>([\s\S]*?)<\/script>/gi, (m, at, code) => { scripts.push({ code, attrs: parseAttrs(at) }); return m; });
+        // 把 html 里的普通元素真正挂到 document——enforcement 需要 #app 等节点
+        try {
+          const VOID = new Set(['meta', 'link', 'br', 'hr', 'img', 'input', 'source', 'wbr', 'col', 'base']);
+          const stack = [document.body || document.documentElement];
+          String(html)
+            .replace(/<!doctype[^>]*>/gi, '')
+            .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+            .replace(/<(\/?)([a-zA-Z][\w-]*)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/g, (m, close, tag, attrs) => {
+              tag = tag.toLowerCase();
+              if (tag === 'html' || tag === 'head' || tag === 'body') {
+                const el = tag === 'body' ? document.body : tag === 'head' ? document.head : document.documentElement;
+                if (el) stack.push(el);
+                return m;
+              }
+              if (close) {
+                for (let i = stack.length - 1; i > 0; i--) {
+                  if (stack[i].tagName === tag.toUpperCase()) { stack.length = i; break; }
+                }
+                return m;
+              }
+              let el;
+              try { el = document.createElement(tag); } catch (_) { return m; }
+              String(attrs || '').replace(/([\w-]+)\s*=\s*["']([^"']*)["']/g, (mm, n, v) => {
+                try { el.setAttribute(n, v); } catch (_) { try { el[n] = v; } catch (__) {} }
+                return mm;
+              });
+              try { (stack[stack.length - 1] || document.body).appendChild(el); } catch (_) {}
+              if (!VOID.has(tag)) stack.push(el);
+              return m;
+            });
+          try { globalThis.__fortLog('frameDom built: app=' + !!document.getElementById('app')); } catch (_) {}
+        } catch (_) {}
         const mountScriptEl = (s) => {
           // 真实节点:enforcement.js 通过 getElementById('enforcementScript')
           // / document.currentScript 读 data-* 配置
@@ -346,8 +379,25 @@
         };
         const run = (i) => {
           if (i >= scripts.length) {
-            try { const ev = document.createEvent ? document.createEvent('Event') : { type: 'load' }; ev.initEvent && ev.initEvent('DOMContentLoaded', false, false); document.dispatchEvent && document.dispatchEvent(ev); } catch (_) {}
+            try {
+              const ev = document.createEvent ? document.createEvent('Event') : { type: 'load' };
+              ev.initEvent && ev.initEvent('DOMContentLoaded', false, false);
+              document.dispatchEvent && document.dispatchEvent(ev);
+            } catch (_) {}
+            // enforcement 框架可能等 window.load 才 init
+            try {
+              const lv = document.createEvent ? document.createEvent('Event') : { type: 'load' };
+              lv.initEvent && lv.initEvent('load', false, false);
+              (window.dispatchEvent || globalThis.dispatchEvent).call(typeof window !== 'undefined' ? window : globalThis, lv);
+            } catch (_) {}
             // frame 就绪 → 通知父 realm 触发 iframe.onload(api.js 靠它握手)
+            try {
+              let dbg = '';
+              try { dbg += 'scripts=' + document.getElementsByTagName('script').length + ' '; } catch (e) { dbg += 'gbt ERR:' + e.message + ' '; }
+              try { const s2 = document.createElement('script'); s2.type = 'text/javascript'; s2.async = true; dbg += 'typeok '; } catch (e) { dbg += 'set ERR:' + e.message + ' '; }
+              try { const s3 = document.createElement('script'); s3.src = 'https://x.y/z.js'; dbg += 'src=' + String(s3.src).slice(0, 30); } catch (e) { dbg += 'src ERR:' + e.message; }
+              globalThis.__fortLog('frameDbg2 ' + dbg);
+            } catch (_) {}
             try { if (ref && globalThis.__fireFrameLoad) globalThis.__fireFrameLoad(ref); } catch (_) {}
             return;
           }
@@ -365,7 +415,17 @@
                 const txt = JSON.parse(r2).bodyText || '';
                 globalThis.__fortLog('frameDoc ext got ' + txt.length + 'B');
                 mountScriptEl(s);
-                try { eval(txt); } catch (e) { globalThis.__fortLog('frameDoc ext eval err ' + String(e.stack || e).slice(0, 300)); }
+                try {
+                  const patched = txt
+                    .replace("if(!kt.id||c.id!==kt.id)return;", "if(!kt.id||c.id!==kt.id){globalThis.__fortLog('Bt drop k.id='+kt.id+' c.id='+(c&&c.id));return;}globalThis.__fortLog('Bt ok msg='+c.message);")
+                    .replace('Et("iframe_loaded",{})', 'globalThis.__fortLog("frame boot Et");Et("iframe_loaded",{})')
+                    .replace('(o=document.createElement("script")).id="fc-script"', 'globalThis.__fortLog("fc-script inject");(o=document.createElement("script")).id="fc-script"')
+                    .replace('o.src=Z(e)', 'o.src=(globalThis.__dbg=Z(e),globalThis.__fortLog("fc-script src="+String(globalThis.__dbg).slice(0,150)),globalThis.__dbg)')
+                    .replace('o.onerror=function(){r(o.src)}', 'o.onerror=function(){globalThis.__fortLog("fc-script onerror src="+String(o.src).slice(0,100));r(o.src)}')
+                    .replace('(a=document.getElementsByTagName("script")[0]).parentNode.insertBefore(o,a)', '(a=document.getElementsByTagName("script")[0])?(a.parentNode.insertBefore(o,a),globalThis.__fortLog("fc-script inserted")):globalThis.__fortLog("fc-script no-script0")');
+                  if (patched === txt) globalThis.__fortLog('Bt patch no-match');
+                  eval(patched);
+                } catch (e) { globalThis.__fortLog('frameDoc ext eval err ' + String(e.stack || e).slice(0, 300)); }
               } catch (e) {}
               run(i + 1);
             });
@@ -909,28 +969,65 @@
           // 补发积压的握手消息
           while (__msgQueue.length) {
             const ev = __msgQueue.shift();
-            try { cb.call(this, ev); } catch (e) {}
+            try { globalThis.__fortLog('msg replay @' + String(location.href).slice(0, 80) + ' q=' + __msgQueue.length); } catch (_) {}
+            try { cb.call(this, ev); } catch (e) { try { globalThis.__fortLog('msg replay err ' + e.message); } catch (_) {} }
           }
           return r;
         }
         return _addEL.call(this, type, cb, opt);
       };
     }
+    // window/document 上的 listener 也要计数
+    try {
+      for (const host of [typeof window !== 'undefined' && window !== globalThis ? window : null, typeof document !== 'undefined' ? document : null]) {
+        if (!host || typeof host.addEventListener !== 'function') continue;
+        const _had = host.addEventListener.bind(host);
+        host.addEventListener = function (type, cb, opt) {
+          if (String(type) === 'message' && typeof cb === 'function') {
+            __msgListeners++;
+            const r = _had(type, cb, opt);
+            while (__msgQueue.length) { const ev = __msgQueue.shift(); try { cb.call(this === document ? window : this, ev); } catch (e) {} }
+            return r;
+          }
+          return _had(type, cb, opt);
+        };
+      }
+    } catch (e) {}
     const _de = globalThis.dispatchEvent || (typeof window !== 'undefined' && window.dispatchEvent);
     const wrap = function (ev) {
-      if (ev && String(ev.type) === 'message' && __msgListeners === 0) {
-        __msgQueue.push(ev);
-        return true;
+      if (ev && String(ev.type) === 'message') {
+        if (__msgListeners === 0) {
+          __msgQueue.push(ev);
+          try { globalThis.__fortLog('msg queued (no listener) q=' + __msgQueue.length + ' @' + String(location.href).slice(0, 80)); } catch (_) {}
+          return true;
+        }
+        try { globalThis.__fortLog('msg deliver @' + String(location.href).slice(0, 80) + ' data=' + String(typeof ev.data === 'string' ? ev.data : JSON.stringify(ev.data)).slice(0, 120)); } catch (_) {}
       }
       return _de ? _de.call(this === globalThis ? globalThis : this, ev) : true;
     };
     try { globalThis.dispatchEvent = wrap; } catch (e) {}
     try { if (typeof window !== 'undefined' && window !== globalThis) window.dispatchEvent = wrap; } catch (e) {}
+    // onmessage 赋值通道 —— enforcement 可能不走 addEventListener
+    try {
+      let _onm = null;
+      Object.defineProperty(globalThis, 'onmessage', {
+        get() { return _onm; },
+        set(cb) {
+          _onm = cb;
+          if (typeof cb === 'function') {
+            __msgListeners++;
+            while (__msgQueue.length) { const ev = __msgQueue.shift(); try { cb.call(this, ev); } catch (e) {} }
+          }
+        },
+        configurable: true,
+      });
+    } catch (e) {}
     }
   } catch (e) {}
 
   // ── 缺失 Web API polyfill(enforcement iframe 的硬依赖)───────
   try {
+    if (!globalThis.__noPoly) {
     // URLSearchParams — dom 方法表已补,仅在全局缺失时兜底
     if (typeof globalThis.URLSearchParams !== 'function')
     globalThis.URLSearchParams = class URLSearchParams {
@@ -971,7 +1068,8 @@
       [Symbol.iterator]() { return this.entries(); }
       toString() { return this._pairs.map(([k, v]) => this._e(k) + '=' + this._e(v)).join('&'); }
     };
-    // DOMTokenList — classList 走元素 class 属性
+    // DOMTokenList — classList 走元素 class 属性(仅在 proto 可写时补)
+    if (!globalThis.__noPoly2) {
     const _tok = (el) => {
       const list = () => String((el.getAttribute && el.getAttribute('class')) || '').split(/\s+/).filter(Boolean);
       const sync = (l) => { try { el.setAttribute('class', l.join(' ')); } catch (e) {} };
@@ -990,10 +1088,14 @@
     for (const proto of [globalThis.HTMLElement && globalThis.HTMLElement.prototype, globalThis.Element && globalThis.Element.prototype]) {
       if (!proto) continue;
       try {
-        Object.defineProperty(proto, 'classList', { get() { return _tok(this); }, configurable: true });
+        const d = Object.getOwnPropertyDescriptor(proto, 'classList');
+        if (d && d.get && !d.set && d.configurable === false) continue; // dom 原生只读版,别动
+        if (d && d.get) continue; // 已有实现
+        Object.defineProperty(proto, 'classList', { get() { return _tok(this); }, set(v) { try { this.setAttribute('class', String(v)); } catch (e) {} }, configurable: true, writable: true });
       } catch (e) {}
     }
     // insertAdjacentElement/insertAdjacentHTML — enforcement 往里塞子节点
+    if (!globalThis.__noPoly3) {
     try {
       const EP = globalThis.Element && globalThis.Element.prototype;
       if (EP) {
@@ -1024,15 +1126,15 @@
         };
       }
     } catch (e) {}
-    // navigation — Navigation API:entries()/currentEntry
+    }
+    // navigation — dom 方法表已覆盖(Navigation.entries/navigate);fp 探测
+    // 会试探赋值,只补缺失且保持可写
     try {
-      const nav = globalThis.navigation || (globalThis.navigation = {});
-      const _cur = { url: String(location.href), key: 'k' + Math.random().toString(36).slice(2), id: 'i' + Math.random().toString(36).slice(2), index: 0, sameDocument: true, getState: () => null, addEventListener() {}, removeEventListener() {} };
-      if (!nav.entries) nav.entries = () => [_cur];
-      if (!nav.currentEntry) { try { Object.defineProperty(nav, 'currentEntry', { get: () => _cur, configurable: true }); } catch (e) { nav.currentEntry = _cur; } }
-      if (!nav.addEventListener) { nav.addEventListener = () => {}; nav.removeEventListener = () => {}; }
-      if (!nav.navigate) nav.navigate = () => ({ committed: Promise.resolve(_cur), finished: Promise.resolve(_cur) });
+      const nav = globalThis.navigation;
+      if (nav && !nav.currentEntry) { try { nav.currentEntry = { url: String(location.href), key: 'k0', id: 'i0', index: 0, sameDocument: true }; } catch (e) {} }
     } catch (e) {}
+    }
+    }
   } catch (e) {}
 
   // arkose inline mode resolves its detection element — make it exist

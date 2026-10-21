@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -376,20 +377,24 @@ func (m *sherlockMint) deliverMessage(target *goja.Runtime, data goja.Value, sou
     const m = globalThis.__pendingMsg;
     globalThis.__pendingMsg = null;
     let ev = null;
-    try { ev = new MessageEvent('message', { data: m.data, origin: m.origin, source: m.source }); }
+    // source 用目标 realm 的 parent 全局 —— 帧内 n===window.parent 恒等校验才能过
+    const src = (typeof parent !== 'undefined' && parent) || m.source;
+    try { ev = new MessageEvent('message', { data: m.data, origin: m.origin, source: src }); }
     catch (_) {
       try {
         ev = new Event('message');
         Object.defineProperty(ev, 'data', { value: m.data, enumerable: true, configurable: true });
         Object.defineProperty(ev, 'origin', { value: m.origin, enumerable: true, configurable: true });
-        Object.defineProperty(ev, 'source', { value: m.source, enumerable: true, configurable: true });
+        Object.defineProperty(ev, 'source', { value: src, enumerable: true, configurable: true });
         Object.defineProperty(ev, 'ports', { value: [], enumerable: true, configurable: true });
       } catch (__) {
-        ev = { type: 'message', data: m.data, origin: m.origin, source: m.source };
+        ev = { type: 'message', data: m.data, origin: m.origin, source: src };
       }
     }
-    if (typeof window.dispatchEvent === 'function') window.dispatchEvent(ev);
-    else if (typeof globalThis.dispatchEvent === 'function') globalThis.dispatchEvent(ev);
+    try {
+      if (typeof window.dispatchEvent === 'function') window.dispatchEvent(ev);
+      else if (typeof globalThis.dispatchEvent === 'function') globalThis.dispatchEvent(ev);
+    } catch (e) { try { globalThis.__fortLog('msg dispatch err: ' + (e && e.stack || e)); } catch (_) {} }
   } catch (e) {}
 })()`))
 	})
@@ -405,6 +410,10 @@ func (m *sherlockMint) spawnWorker(call goja.FunctionCall) goja.Value {
 	child.SetMaxCallStackSize(maxCallStackDepth)
 	if rs, err := newFirefoxRandSource(); err == nil {
 		child.SetRandSource(rs)
+	}
+	if dir := os.Getenv("ADOBE_WAA_DUMP_DIR"); dir != "" {
+		_ = os.MkdirAll(dir, 0o755)
+		_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("worker_%d.js", time.Now().UnixNano())), []byte(source), 0o644)
 	}
 	_ = child.Set("self", child.GlobalObject())
 	timers := &realmTimers{vm: child, schedule: m.state.schedule, active: map[int64]bool{}}
@@ -434,6 +443,93 @@ if (!globalThis.navigator) {
     appVersion: '5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36 Edg/136.0.0.0',
   };
 }
+
+// DOM element 构造器桩——forter 指纹 worker 顶层就引用,缺了就整段崩
+(function () {
+  var names = ['HTMLElement','HTMLVideoElement','HTMLCanvasElement','HTMLMediaElement','HTMLImageElement','HTMLIFrameElement','HTMLAnchorElement','HTMLDivElement','HTMLSpanElement','HTMLScriptElement','HTMLInputElement','HTMLBodyElement','HTMLHeadElement','SVGElement','Element','Node','DocumentFragment','MediaSource','SourceBuffer','MediaStream','MediaRecorder','ImageData','FileReader','Blob','FormData','TextDecoder','TextEncoder','URL','URLSearchParams','WebAssembly','Atomics','SharedArrayBuffer','WebSocket','RTCPeerConnection','WebGLRenderingContext','WebGL2RenderingContext','GPU','AudioContext','OfflineAudioContext','BaseAudioContext'];
+  for (var i = 0; i < names.length; i++) {
+    var n = names[i];
+    if (globalThis[n] === undefined) globalThis[n] = function () {};
+  }
+})();
+
+// 指纹采集器把 window 当宿主面探测——worker realm 里用 globalThis 顶上:
+// 成员探测走 navigator/self 的真实桩,缺失 API 只是 'x' in window=false。
+if (globalThis.window === undefined) globalThis.window = globalThis;
+if (globalThis.CSS === undefined) {
+  globalThis.CSS = {
+    supports: function () { return true; },
+    escape: function (s) { return String(s).replace(/[^\w-]/g, function (c) { return '\\' + c; }); },
+    registerProperty: function () {},
+  };
+}
+if (globalThis.self === undefined) globalThis.self = globalThis;
+if (globalThis.performance === undefined || typeof globalThis.performance.now !== 'function') {
+  globalThis.performance = { now: function () { return Date.now() % 1e5; }, timeOrigin: 0, timing: {}, memory: { usedJSHeapSize: 1e7, totalJSHeapSize: 2e7, jsHeapSizeLimit: 2e9 }, measure: function () {}, mark: function () {}, getEntriesByType: function () { return []; }, getEntries: function () { return []; } };
+}
+if (globalThis.Intl === undefined) globalThis.Intl = {};
+if (globalThis.URL === undefined) {
+  globalThis.URL = function (u) { var m = String(u).match(/^(\w+):\/\/([^\/?#]+)/) || []; this.href = String(u); this.protocol = m[1] ? m[1] + ':' : 'https:'; this.host = m[2] || ''; this.hostname = (m[2] || '').split(':')[0]; this.origin = this.protocol + '//' + this.host; this.toString = function () { return this.href; }; };
+}
+if (globalThis.TextDecoder === undefined) {
+  globalThis.TextDecoder = function () { this.decode = function (b) { var s = ''; for (var i = 0; b && i < b.length; i++) s += String.fromCharCode(b[i]); return s; }; };
+  globalThis.TextEncoder = function () { this.encode = function (s) { var o = new Uint8Array(String(s).length); for (var i = 0; i < o.length; i++) o[i] = String(s).charCodeAt(i) & 255; return o; }; };
+}
+if (globalThis.WebAssembly === undefined) globalThis.WebAssembly = { validate: function () { return true; }, instantiate: function () { return Promise.reject(new Error('no wasm')); }, compile: function () { return Promise.reject(new Error('no wasm')); } };
+if (globalThis.Atomics === undefined) globalThis.Atomics = { load: function () { return 0; }, store: function () { return 0; }, add: function () { return 0; } };
+if (globalThis.SharedArrayBuffer === undefined) globalThis.SharedArrayBuffer = ArrayBuffer;
+
+// OffscreenCanvas + WebGL 桩——probe worker 拿 context 读 vendor/renderer
+if (!globalThis.OffscreenCanvas) {
+  globalThis.OffscreenCanvas = function (w, h) {
+    var glParams = {
+      7936: 'WebKit', 7937: 'WebKit WebGL', 7938: 'WebGL 1.0 (OpenGL ES 2.0 Chromium)',
+      35724: 'WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)',
+      37445: 'Google Inc. (NVIDIA)', 37446: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)',
+      3379: 16384, 34076: 16384, 34024: 16384, 3410: 8, 3411: 8, 3412: 8, 3413: 8,
+      3414: 24, 3415: 0, 36347: 4096, 36348: 4096, 36349: 4096,
+      35661: 32, 35660: 32, 34930: 16, 34921: 16, 35071: 32
+    };
+    var glProto = {
+      canvas: { width: w, height: h },
+      getParameter: function (p) {
+        if (p === 3386) return new Int32Array([32767, 32767]);
+        if (p === 33901 || p === 33902) return new Float32Array([1, 1024]);
+        return glParams[p] !== undefined ? glParams[p] : null;
+      },
+      getExtension: function (n) {
+        if (n === 'WEBGL_debug_renderer_info') return { UNMASKED_VENDOR_WEBGL: 37445, UNMASKED_RENDERER_WEBGL: 37446 };
+        if (n === 'WEBGL_lose_context') return { loseContext: function () {}, restoreContext: function () {} };
+        if (n === 'EXT_texture_filter_anisotropic' || n === 'WEBKIT_EXT_texture_filter_anisotropic') return { TEXTURE_MAX_ANISOTROPY_EXT: 34047, MAX_TEXTURE_MAX_ANISOTROPY_EXT: 34047 };
+        return {};
+      },
+      getSupportedExtensions: function () { return ['ANGLE_instanced_arrays','EXT_blend_minmax','EXT_texture_filter_anisotropic','EXT_texture_norm16','KHR_parallel_shader_compile','OES_element_index_uint','OES_fbo_render_mipmap','OES_standard_derivatives','OES_texture_float','OES_texture_float_linear','OES_texture_half_float','OES_texture_half_float_linear','OES_vertex_array_object','OVR_multiview2','WEBGL_color_buffer_float','WEBGL_compressed_texture_s3tc','WEBGL_debug_renderer_info','WEBGL_debug_shaders','WEBGL_depth_texture','WEBGL_draw_buffers','WEBGL_lose_context','WEBGL_multi_draw','WEBGL_provoking_vertex']; },
+      getShaderPrecisionFormat: function () { return { rangeMin: 127, rangeMax: 127, precision: 23 }; },
+      getContextAttributes: function () { return { alpha: true, antialias: true, depth: true, stencil: false, premultipliedAlpha: true, preserveDrawingBuffer: false, powerPreference: 'default', failIfMajorPerformanceCaveat: false }; },
+      isContextLost: function () { return false; },
+      createBuffer: function () { return {}; }, createTexture: function () { return {}; },
+      createShader: function () { return {}; }, shaderSource: function () {}, compileShader: function () {},
+      createProgram: function () { return {}; }, attachShader: function () {}, linkProgram: function () {},
+      getProgramParameter: function () { return true; }, getShaderParameter: function () { return true; },
+      getProgramInfoLog: function () { return ''; }, getShaderInfoLog: function () { return ''; },
+      getError: function () { return 0; }, getAttribLocation: function () { return 0; },
+      getUniformLocation: function () { return {}; }, bindBuffer: function () {}, bufferData: function () {},
+      drawArrays: function () {}, useProgram: function () {}, deleteShader: function () {}, deleteProgram: function () {},
+      readPixels: function () {}, viewport: function () {}, enable: function () {}, clearColor: function () {}, clear: function () {}
+    };
+    var ctx2d = { fillRect: function () {}, fillText: function () {}, getImageData: function () { return { data: new Uint8ClampedArray(4) }; }, measureText: function () { return { width: 42 }; } };
+    return {
+      width: w, height: h,
+      getContext: function (type) {
+        if (type === 'webgl' || type === 'experimental-webgl' || type === 'webgl2') return glProto;
+        if (type === '2d') return ctx2d;
+        return null;
+      },
+      toDataURL: function () { return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg=='; },
+      convertToBlob: function () { return Promise.resolve({}); }
+    };
+  };
+}
 `)
 	if pm, ok := goja.AssertFunction(bridge.Get("postMessage")); ok {
 		_ = child.Set("postMessage", func(c goja.FunctionCall) goja.Value {
@@ -455,6 +551,15 @@ if (!globalThis.navigator) {
 func (m *sherlockMint) installRealmBridges(realm *goja.Runtime) {
 	if os.Getenv("ARK_NO_MSGWRAP") != "" {
 		_ = realm.Set("__noMsgWrap", true)
+	}
+	if os.Getenv("ARK_NO_POLY") != "" {
+		_ = realm.Set("__noPoly", true)
+	}
+	if os.Getenv("ARK_NO_POLY2") != "" {
+		_ = realm.Set("__noPoly2", true)
+	}
+	if os.Getenv("ARK_NO_POLY3") != "" {
+		_ = realm.Set("__noPoly3", true)
 	}
 	_ = realm.Set("__netRequest", func(call goja.FunctionCall) goja.Value { return m.netRequest(realm, call) })
 	// dynamic import() shim — goja has no import(), sherlock uses it once to
