@@ -921,7 +921,7 @@
   const GL_PARAMS = {
     7936: 'WebKit', 7937: 'WebKit WebGL', 7938: 'WebGL 1.0 (OpenGL ES 2.0 Chromium)',
     35724: 'WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)',
-    37445: 'Google Inc. (Intel)',
+    37445: 'Mozilla',
     37446: 'ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)',
     3379: 16384, 3386: [32767, 32767], 33901: [1, 1024], 33902: [1, 1],
     34024: 16384, 34076: 16384, 3410: 4, 3411: 8, 3412: 8, 3413: 8, 3414: 8,

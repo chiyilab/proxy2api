@@ -85,7 +85,7 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 			Navigator: map[string]any{
 				"userAgent":           opts.UserAgent,
 				"appName":             "Netscape",
-				"appVersion":          "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36 Edg/136.0.0.0",
+				"appVersion":          "5.0 (Windows)",
 				"platform":            "Win32",
 				"language":            "zh-CN",
 				"languages":           []any{"zh-CN", "zh", "en-US", "en"},
@@ -94,9 +94,9 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 				"maxTouchPoints":      0,
 				"onLine":              true,
 				"cookieEnabled":       true,
-				"vendor":              "Google Inc.",
+				"vendor":              "",
 				"product":             "Gecko",
-				"productSub":          "20030107",
+				"productSub":          "20100101",
 				"oscpu":               "Windows NT 10.0; Win64; x64",
 				"webdriver":           false,
 			},
@@ -247,6 +247,7 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 		suppressGrace = 100 * time.Second // frame 要跑 pows+图像,别抢跑发未答 token
 	}
 	firstTokAt := time.Time{}
+	powRes := make(chan bool, 1)
 	var poll func()
 	pollN := 0
 	poll = func() {
@@ -308,21 +309,29 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 			}
 		}
 		if configured {
-			// blob 会话 = 挑战态:session 拿到后在协议层跑 /fc/gfct + /fc/ca
-			// 图像求解;answered 后同一 token 生效,api.js 才收 onCompleted
-			if opts.Blob != "" && opts.YCKey != "" && !gameSolved && gameAttempts < 8 && time.Since(lastGameAt) > 12*time.Second {
+			// blob 会话 = 挑战态:session 拿后在协议层跑 /pows/*(Go 并行 grind)
+			// → action=challenge 再跑 /fc/gfct + /fc/ca 图像;answered/done 后
+			// 同一 token 生效
+			if opts.Blob != "" && !gameSolved && gameAttempts < 8 && time.Since(lastGameAt) > 12*time.Second {
 				if tok, _ := m.arkTok.Load().(string); tok != "" {
 					gameAttempts++
 					lastGameAt = time.Now()
 					sess := strings.SplitN(tok, "|", 2)[0]
-					m.vlog("game take-over session=" + sess[:min(len(sess), 30)])
+					m.vlog("pow take-over session=" + sess[:min(len(sess), 30)])
 					go func() {
-						ok, gerr := m.SolveArkGame(sess, opts.YCKey)
-						m.vlog(fmt.Sprintf("solveGame done ok=%v err=%v", ok, gerr))
-						if ok {
-							gameSolved = true
+						act, perr := m.solveArkPows(ctx, sess)
+						m.vlog(fmt.Sprintf("solvePows act=%s err=%v", act, perr))
+						solved := act == "done"
+						if act == "challenge" && opts.YCKey != "" {
+							ok, gerr := m.SolveArkGame(sess, opts.YCKey)
+							m.vlog(fmt.Sprintf("solveGame done ok=%v err=%v", ok, gerr))
+							solved = ok
 						}
+						powRes <- solved
 					}()
+					// frame 的 fc-script 注入死循环会吃光 CPU —— 拿到 session 后
+					// 整个 VM 已不再需要,直接关掉给 Go grind 让路
+					m.loop.close()
 				}
 			}
 			// 兜底:io.state 里已有的完整 token
@@ -362,16 +371,26 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 		m.state.schedule(700*time.Millisecond, func() { m.loop.post(poll) })
 	}
 	m.loop.post(poll)
-	select {
-	case tok := <-arkCh:
-		m.loop.close()
-		if tok == "" {
-			return "", errors.New("arkose timeout")
+	for {
+		select {
+		case tok := <-arkCh:
+			m.loop.close()
+			if tok == "" {
+				return "", errors.New("arkose timeout")
+			}
+			return tok, nil
+		case solved := <-powRes:
+			// pows/图像链结果 —— loop 已关,直接按结果发 token
+			if !solved {
+				continue
+			}
+			if tok, _ := m.arkTok.Load().(string); tok != "" {
+				return tok, nil
+			}
+		case <-ctx.Done():
+			m.loop.close()
+			return "", ctx.Err()
 		}
-		return tok, nil
-	case <-ctx.Done():
-		m.loop.close()
-		return "", ctx.Err()
 	}
 }
 

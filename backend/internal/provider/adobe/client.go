@@ -446,24 +446,21 @@ func (c *Client) submitImage(ctx context.Context, sess *tlsSession, token, arp, 
 		submitKey, submitOrigin = clientID, "https://new.express.adobe.com"
 	}
 	req.Header = http.Header{
-		"authorization":      {"Bearer " + strings.TrimSpace(token)},
-		"x-api-key":          {submitKey},
-		"x-arp-session-id":   {c.arpSessionID(token, arp)},
-		"x-product":          {submitKey},
-		"x-request-id":       {newUUID()},
-		"content-type":       {"application/json"},
-		"accept":             {"*/*"},
-		"accept-language":    {"zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6"},
-		"origin":             {submitOrigin},
-		"priority":           {"u=1, i"},
-		"referer":            {submitOrigin + "/"},
-		"sec-ch-ua":          {sess.fp.secCHUA},
-		"sec-ch-ua-mobile":   {"?0"},
-		"sec-ch-ua-platform": {sess.fp.platform},
-		"sec-fetch-dest":     {"empty"},
-		"sec-fetch-mode":     {"cors"},
-		"sec-fetch-site":     {"cross-site"},
-		"user-agent":         {sess.fp.userAgent},
+		"authorization":    {"Bearer " + strings.TrimSpace(token)},
+		"x-api-key":        {submitKey},
+		"x-arp-session-id": {c.arpSessionID(token, arp)},
+		"x-product":        {submitKey},
+		"x-request-id":     {newUUID()},
+		"content-type":     {"application/json"},
+		"accept":           {"*/*"},
+		"accept-language":  {"zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6"},
+		"origin":           {submitOrigin},
+		"priority":         {"u=1"},
+		"referer":          {submitOrigin + "/"},
+		"sec-fetch-dest":   {"empty"},
+		"sec-fetch-mode":   {"cors"},
+		"sec-fetch-site":   {"cross-site"},
+		"user-agent":       {sess.fp.userAgent},
 		http.HeaderOrderKey: {
 			// 与真实浏览器线上字母序一致
 			"accept",
@@ -474,9 +471,6 @@ func (c *Client) submitImage(ctx context.Context, sess *tlsSession, token, arp, 
 			"origin",
 			"priority",
 			"referer",
-			"sec-ch-ua",
-			"sec-ch-ua-mobile",
-			"sec-ch-ua-platform",
 			"sec-fetch-dest",
 			"sec-fetch-mode",
 			"sec-fetch-site",
@@ -707,30 +701,20 @@ const (
 	osMac
 )
 
-func newChromeFingerprint(profile profiles.ClientProfile, major, osKind int, secCHUA string) fingerprint {
-	ua := fmt.Sprintf("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%d.0.0.0 Safari/537.36", major)
-	platform := `"Windows"`
+func newFirefoxFingerprint(profile profiles.ClientProfile, rv, osKind int) fingerprint {
+	ua := fmt.Sprintf("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:%d.0) Gecko/20100101 Firefox/%d.0", rv, rv)
 	if osKind == osMac {
-		ua = fmt.Sprintf("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%d.0.0.0 Safari/537.36", major)
-		platform = `"macOS"`
+		ua = fmt.Sprintf("Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:%d.0) Gecko/20100101 Firefox/%d.0", rv, rv)
 	}
-	return fingerprint{
-		profile:   profile,
-		userAgent: ua,
-		secCHUA:   secCHUA,
-		platform:  platform,
-	}
+	return fingerprint{profile: profile, userAgent: ua}
 }
 
-// adobeFingerprints 近期桌面 Chrome 指纹池（Windows/macOS）。UA 不高于池内
-// 最大 TLS profile：UA 比握手还新是比落后几个版本更尖锐的信号。
+// adobeFingerprints:Firefox 指纹池。sherlock realm 的 DOM 形状表本就是
+// FF152 抓的——TLS hello/UA/页面指纹三者统一成 Firefox,不给 forter
+// 留 UA↔环境 互相矛盾的破绽。
 var adobeFingerprints = []fingerprint{
-	newChromeFingerprint(profiles.Chrome_146, 146, osWindows, `"Chromium";v="146", "Google Chrome";v="146", "Not?A_Brand";v="24"`),
-	newChromeFingerprint(profiles.Chrome_146, 146, osMac, `"Chromium";v="146", "Google Chrome";v="146", "Not?A_Brand";v="24"`),
-	newChromeFingerprint(profiles.Chrome_144, 144, osWindows, `"Chromium";v="144", "Google Chrome";v="144", "Not?A_Brand";v="24"`),
-	newChromeFingerprint(profiles.Chrome_144, 144, osMac, `"Chromium";v="144", "Google Chrome";v="144", "Not?A_Brand";v="24"`),
-	newChromeFingerprint(profiles.Chrome_133, 133, osWindows, `"Not(A:Brand";v="99", "Google Chrome";v="133", "Chromium";v="133"`),
-	newChromeFingerprint(profiles.Chrome_131, 131, osMac, `"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"`),
+	newFirefoxFingerprint(profiles.Firefox_148, 148, osWindows),
+	newFirefoxFingerprint(profiles.Firefox_148, 148, osMac),
 }
 
 func randomFingerprint() fingerprint {

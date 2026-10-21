@@ -349,6 +349,60 @@ func (m *sherlockMint) loadScript(realm *goja.Runtime, call goja.FunctionCall) g
 			}
 			code, _ := base64.StdEncoding.DecodeString(resp.BodyB64)
 			m.vlog("script loaded", src[:min(len(src), 70)], len(code), "bytes")
+			// forter 探针:在 noSend 判定处打点(n5J=k7e()||!(r3e()&&o6g()))
+			if strings.Contains(src, "forter.com/sn/") {
+				mark := `n5J=k7e() || !(r3e() && o6g());`
+				if i := bytes.Index(code, []byte(mark)); i >= 0 {
+					probe := []byte(`try{globalThis.__fortLog('n5Jprobe k7e='+k7e()+' r3e='+r3e()+' o6g='+o6g()+' wt='+JSON.stringify(w$t).slice(0,900)+' q1u='+JSON.stringify(q1u).slice(0,400));}catch(__e){globalThis.__fortLog('n5Jprobe err '+__e)};`)
+					code = append(code[:i], append(probe, code[i:]...)...)
+					m.vlog("forter n5J probe injected")
+				}
+				// 强置 evtb 采样(诊断:/events 是否只是没摇中)
+				for _, m2 := range []string{`shouldSendEvtb:Math[M9Img.K1b]() <= r$s[K6_]`, `shouldSendEvtb:Math[M9Img.K1b]() <= c1F`} {
+					if j := bytes.Index(code, []byte(m2)); j >= 0 {
+						code = append(code[:j], append([]byte(`shouldSendEvtb:true`), code[j+len(m2):]...)...)
+						m.vlog("forter evtb forced:", m2)
+					}
+				}
+				if false {
+					m.vlog("forter n5J probe mark not found")
+				}
+				// 事件管线打点:入队(W7d)/结束(n1h)/发送(P__ beacon)
+				for _, pr := range [][2]string{
+					{`W7d=function(A7E){`, `W7d=function(A7E){try{globalThis.__fortLog('ftrPush a='+(A7E&&(A7E.action||A7E.a))+'');}catch(_){}`},
+					{`m79=function(e$F){`, `m79=function(e$F){try{globalThis.__fortLog('ftrEmit '+(e$F&&(e$F.action||'?')));}catch(_){}`},
+					{`A67=navigator[y2rKva.L_D](f3i,r5Y)`, `try{globalThis.__fortLog('ftrSend '+f3i.slice(0,80)+' len='+String(r5Y&&r5Y.size||r5Y&&r5Y.length));}catch(_){};A67=navigator[y2rKva.L_D](f3i,r5Y)`},
+					{`if(navigator[w5yMt.U0V] === undefined)`, `try{globalThis.__fortLog('ftrNav sw check');}catch(_){};if(navigator[w5yMt.U0V] === undefined)`},
+					{`T7d=function(z4F){`, `T7d=function(z4F){try{globalThis.__fortLog('ftrReq '+String(z4F&&z4F.url).slice(0,90)+' m='+String(z4F&&z4F.method)+' bcn='+String(z4F&&z4F.beacon));}catch(_){}`},
+					{`X_$=z4F[B$r] === Q88aV.p1E`, `try{globalThis.__fortLog('ftrReqDecide ifr='+(z4F[B$r]))}catch(_){};X_$=z4F[B$r] === Q88aV.p1E`},
+					{`w59=o7D[g7R]()`, `try{globalThis.__fortLog('ftrDrain sz='+String(o7D[g7R]())+' can='+String(o7D[x_N]))}catch(_){};w59=o7D[g7R]()`},
+					{`m0R=function(u8K,a_R,u42){`, `m0R=function(u8K,a_R,u42){try{globalThis.__fortLog('ftrBlockChk u8k='+String(u8K).slice(0,80)+' api='+String(a_R));}catch(_){}`},
+					{`return {api:a_R,blocked:`, `try{globalThis.__fortLog('ftrBLOCKED api='+String(a_R)+' u8k='+String(u8K).slice(0,80));}catch(_){};return {api:a_R,blocked:`},
+					{`H0H=function(B_x,j21){var j0e,l$i;try{`, `H0H=function(B_x,j21){var j0e,l$i;try{globalThis.__fortLog('ftrErr name='+String(B_x).slice(0,60)+' msg='+String(j21&&(j21.message||j21.error||j21)).slice(0,150)+' stk='+String(j21&&(j21.stack||'')).slice(0,150));}catch(_){};try{`},
+					{`c1Y[S8GsO.H1v][A3J]=function(){`, `c1Y[S8GsO.H1v][A3J]=function(){try{globalThis.__fortLog('ftrMR enter')}catch(_){}`},
+					{`return [S8GsO[298084],w5T(H$x)]`, `try{globalThis.__fortLog('ftrMR compress')}catch(_){};return [S8GsO[298084],w5T(H$x)]`},
+					{`return [S8GsO[298084],P__(s0w,o2B)]`, `try{globalThis.__fortLog('ftrMR beacon sz='+String(s0w&&s0w.size))}catch(_){};return [S8GsO[298084],P__(s0w,o2B)]`},
+					{`return [S8GsO[298084],j$v(s0w,o2B,F8C)]`, `try{globalThis.__fortLog('ftrMR ajax sz='+String(s0w&&s0w.size))}catch(_){};return [S8GsO[298084],j$v(s0w,o2B,F8C)]`},
+					{`new Y2q(y2m)[S8GsO.m5u]()`, `try{globalThis.__fortLog('ftrFlush rows='+(y2m&&y2m.length))}catch(_){};new Y2q(y2m)[S8GsO.m5u]()`},
+					{`case S8GsO[170528]:if(!C7p())return`, `case S8GsO[170528]:try{globalThis.__fortLog('ftrCmp c7p='+String(C7p())+' CS='+String(typeof window[S57]));}catch(_){};if(!C7p())return`},
+					{`f7N=new window[S57](H0d)`, `try{globalThis.__fortLog('ftrK s1')}catch(_){};try{f7N=new window[S57](H0d);globalThis.__fortLog('ftrK s1ok')}catch(e9z){globalThis.__fortLog('ftrK s1err '+e9z.message);f7N=new window[S57](H0d)}`},
+					{`A4j=new Blob([q7G])[e2u]()[C$0](f7N)`, `try{globalThis.__fortLog('ftrK s2')}catch(_){};A4j=new Blob([q7G])[e2u]()[C$0](f7N);try{globalThis.__fortLog('ftrK s3')}catch(_){}`},
+					{`q$x=A4j[E4A]()`, `try{globalThis.__fortLog('ftrK s4')}catch(_){};q$x=A4j[E4A]()`},
+					{`return [S8GsO[298084],q$x[b9T]()]`, `try{globalThis.__fortLog('ftrK s5 read')}catch(_){};return [S8GsO[298084],q$x[b9T]()]`},
+					{`O5U=function(i92){`, `O5U=function(i92){try{globalThis.__fortLog('ftrCmp worker-path')}catch(_){}`},
+					{`A7q=function(e7g){`, `A7q=function(e7g){try{globalThis.__fortLog('ftrCmp stream-path')}catch(_){}`},
+					{`Q3$=function`, `Q3$=function`},
+					{`k75=function(g0z){`, `k75=function(g0z){try{globalThis.__fortLog('ftrCmp k75')}catch(_){}`},
+					{`g9N[Q88aV.i9R]({type:x1l[V1I],value:s9s})`, `try{globalThis.__fortLog('ftrCmp post to worker x5b='+String(X5b))}catch(_){};g9N[Q88aV.i9R]({type:x1l[V1I],value:s9s})`},
+				} {
+					if j := bytes.Index(code, []byte(pr[0])); j >= 0 {
+						code = append(code[:j], append([]byte(pr[1]), code[j+len(pr[0]):]...)...)
+						m.vlog("probe ok:", pr[0][:min(40, len(pr[0]))])
+					} else {
+						m.vlog("probe MISS:", pr[0][:min(60, len(pr[0]))])
+					}
+				}
+			}
 			watch := time.AfterFunc(30*time.Second, func() {
 				realm.Interrupt("watchdog 30s")
 			})
@@ -434,13 +488,14 @@ globalThis.__fireWorkerMsg = function (data) {
 if (!globalThis.navigator) {
   globalThis.navigator = {
     platform: 'Win32',
-    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36 Edg/136.0.0.0',
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:152.0) Gecko/20100101 Firefox/152.0',
     language: 'zh-CN', languages: ['zh-CN', 'zh', 'en-US', 'en'],
     hardwareConcurrency: 16, deviceMemory: 8, maxTouchPoints: 0,
     cookieEnabled: true, onLine: true, webdriver: false,
-    vendor: 'Google Inc.', product: 'Gecko', productSub: '20030107',
+    vendor: '', product: 'Gecko', productSub: '20100101',
     oscpu: 'Windows NT 10.0; Win64; x64', appName: 'Netscape',
-    appVersion: '5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36 Edg/136.0.0.0',
+    buildID: '20100101000000', doNotTrack: 'unspecified',
+    appVersion: '5.0 (Windows)',
   };
 }
 
@@ -485,7 +540,7 @@ if (!globalThis.OffscreenCanvas) {
     var glParams = {
       7936: 'WebKit', 7937: 'WebKit WebGL', 7938: 'WebGL 1.0 (OpenGL ES 2.0 Chromium)',
       35724: 'WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)',
-      37445: 'Google Inc. (NVIDIA)', 37446: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)',
+      37445: 'Mozilla', 37446: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)',
       3379: 16384, 34076: 16384, 34024: 16384, 3410: 8, 3411: 8, 3412: 8, 3413: 8,
       3414: 24, 3415: 0, 36347: 4096, 36348: 4096, 36349: 4096,
       35661: 32, 35660: 32, 34930: 16, 34921: 16, 35071: 32
@@ -706,7 +761,8 @@ func SherlockStart(ctx context.Context, opts SherlockOptions) (*SherlockResult, 
 			Navigator: map[string]any{
 				"userAgent":           opts.UserAgent,
 				"appName":             "Netscape",
-				"appVersion":          "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36 Edg/136.0.0.0",
+				"appVersion":          "5.0 (Windows)",
+				"buildID":             "20100101000000",
 				"platform":            "Win32",
 				"language":            "zh-CN",
 				"languages":           []any{"zh-CN", "zh", "en-US", "en"},
@@ -715,9 +771,9 @@ func SherlockStart(ctx context.Context, opts SherlockOptions) (*SherlockResult, 
 				"maxTouchPoints":      0,
 				"onLine":              true,
 				"cookieEnabled":       true,
-				"vendor":              "Google Inc.",
+				"vendor":              "",
 				"product":             "Gecko",
-				"productSub":          "20030107",
+				"productSub":          "20100101",
 				"oscpu":               "Windows NT 10.0; Win64; x64",
 				"webdriver":           false,
 			},
@@ -1070,14 +1126,11 @@ try {
 } catch (e) {}
 try {
   const def = (k, v) => { try { Object.defineProperty(navigator, k, { get: () => v, configurable: true, enumerable: true }); } catch (e) {} };
-  const brands = [{ brand: 'Microsoft Edge', version: '136' }, { brand: 'Chromium', version: '136' }, { brand: 'Not.A/Brand', version: '99' }];
-  const high = { architecture: 'x86', bitness: '64', brands, fullVersionList: [{ brand: 'Microsoft Edge', version: '136.0.3240.64' }, { brand: 'Chromium', version: '136.0.7103.93' }, { brand: 'Not.A/Brand', version: '99.0.0.0' }], mobile: false, model: '', platform: 'Windows', platformVersion: '10.0.0', uaFullVersion: '136.0.3240.64', wow64: false };
-  const uad = { brands, mobile: false, platform: 'Windows', getHighEntropyValues: (hints) => { const o = { brands, mobile: false, platform: 'Windows' }; for (const h of hints || []) if (h in high) o[h] = high[h]; return Promise.resolve(o); }, toJSON: () => ({ brands, mobile: false, platform: 'Windows' }) };
-  def('userAgentData', uad);
+  // FF152:无 userAgentData / connection;doNotTrack='unspecified',buildID 冻结值
   def('deviceMemory', 8);
-  def('connection', { effectiveType: '4g', rtt: 50, downlink: 10, saveData: false, type: undefined, addEventListener() {}, removeEventListener() {} });
   def('pdfViewerEnabled', true);
-  def('doNotTrack', null);
+  def('doNotTrack', 'unspecified');
+  def('buildID', '20100101000000');
   try { document.title = 'Adobe Firefly'; } catch (e) {}
 } catch (e) {}
 globalThis.__dynamicImport = function (b) {

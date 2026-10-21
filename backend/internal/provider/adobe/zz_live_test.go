@@ -401,6 +401,41 @@ func TestLiveManualARP(t *testing.T) {
 	`); derr == nil {
 		t.Logf("ftr globals: %v", dump)
 	}
+	// forter /events 不发——运行时探针:beacon/Blob/iframe 纯净 XHR/localStorage 可用性
+	if dump, derr := sess.Eval(`
+		(function(){
+			const out = {};
+			out.sendBeacon = typeof navigator.sendBeacon;
+			out.blob = (function(){ try { new Blob(['x']); return 'ok'; } catch (e) { return 'err:' + String(e).slice(0, 80); } })();
+			out.ls = (function(){ try { localStorage.setItem('__t', '1'); return 'v=' + localStorage.getItem('__t'); } catch (e) { return 'err:' + String(e).slice(0, 80); } })();
+			try {
+				const f = document.createElement('iframe');
+				f.hidden = true;
+				(document.body || document.documentElement).appendChild(f);
+				out.cw = !!f.contentWindow;
+				out.cwXHR = f.contentWindow ? typeof f.contentWindow.XMLHttpRequest : 'nocw';
+				out.cwNew = (function(){ try { const x = new f.contentWindow.XMLHttpRequest(); return 'ok ' + typeof x; } catch (e) { return 'err:' + String(e).slice(0, 100); } })();
+				out.cwBlob = f.contentWindow ? typeof f.contentWindow.Blob : 'nocw';
+			} catch (e) { out.frameErr = String(e).slice(0, 120); }
+			out.ftrConfig = JSON.stringify(window.ftr__config || null);
+			out.visState = document.visibilityState;
+			out.hidden = document.hidden;
+			out.InstallTrigger = typeof window.InstallTrigger;
+			out.chrome = typeof window.chrome;
+			out.chromeKeys = (function(){ try { return Object.keys(window.chrome||{}).length; } catch(e){ return -1; } })();
+			out.webkitPoint = typeof window.WebkitPoint;
+			out.webkitURL = typeof window.webkitURL;
+			out.opera = typeof window.opera;
+			out.sidebar = typeof window.sidebar;
+			out.navVendor = navigator.vendor;
+			out.navUA = navigator.userAgent;
+			out.styleMoz = (function(){ try { const d=document.createElement('div'); return Object.keys(d.style).filter(k=>/moz/i.test(k)).slice(0,5).join(',')||'none'; } catch(e){ return 'err'; } })();
+			out.styleWebkit = (function(){ try { const d=document.createElement('div'); return Object.keys(d.style).filter(k=>/webkit/i.test(k)).length; } catch(e){ return 'err'; } })();
+			return JSON.stringify(out);
+		})()
+	`); derr == nil {
+		t.Logf("ftr env probe: %v", dump)
+	}
 	// forter /events 可能挂卸载冲刷:补 visibilitychange/pagehide/unload 让队列排空
 	if _, ferr := sess.Eval(`
 		(function(){

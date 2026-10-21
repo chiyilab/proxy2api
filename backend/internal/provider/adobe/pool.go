@@ -19,8 +19,8 @@ import (
 //go:embed sherlock.min.js
 var sherlockEmbedded string
 
-// sherlockUA 与铸造页一致（mint 工具实测过的 Edge UA）。
-const sherlockUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36 Edg/136.0.0.0"
+// sherlockUA 与 FF152 DOM 形状表一致——realm 内部是按 Firefox 建的，UA 必须说 Firefox。
+const sherlockUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:152.0) Gecko/20100101 Firefox/152.0"
 
 // maxARPStrikes 连续几个新铸 ARP 会话都被 408 后判死号。
 const maxARPStrikes = 3

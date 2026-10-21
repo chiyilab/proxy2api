@@ -34,6 +34,45 @@
     } catch (e) { try { return btoa(String(x)); } catch (_) { return null; } }
   }
   const netRequest = globalThis.__netRequest;
+
+  // resource timing — forter 的 WPTBlocked 检查(m0R)要求发出过的 URL 出现在
+  // performance.getEntriesByType('resource') 里,空表 = 每次发送都被判 blocked。
+  const __resBuf = [];
+  globalThis.__pushRes = function (url, it) {
+    try {
+      if (__resBuf.length < 500) __resBuf.push({
+        name: String(url), entryType: 'resource', initiatorType: it || 'xmlhttprequest',
+        startTime: performance.now(), duration: 40 + Math.random() * 180,
+        transferSize: 0, encodedBodySize: 0, decodedBodySize: 0,
+        redirectStart: 0, redirectEnd: 0, fetchStart: 0, domainLookupStart: 0,
+        domainLookupEnd: 0, connectStart: 0, connectEnd: 0, secureConnectionStart: 0,
+        requestStart: 0, responseStart: 0, responseEnd: 0, workerStart: 0,
+        serverTiming: [], toJSON: function () { return this; },
+      });
+    } catch (_) {}
+  };
+  try {
+    const _get = performance.getEntriesByType && performance.getEntriesByType.bind(performance);
+    const _getName = performance.getEntriesByName && performance.getEntriesByName.bind(performance);
+    performance.getEntriesByType = function (t) {
+      const base = _get ? (_get(t) || []) : [];
+      if (t === 'resource') return base.concat(__resBuf);
+      return base;
+    };
+    performance.getEntriesByName = function (n, t) {
+      const base = _getName ? (_getName(n, t) || []) : [];
+      return base.concat(__resBuf.filter(e => e.name === n));
+    };
+    performance.getEntries = function () {
+      const base = _get ? ((_get('resource') || [])) : [];
+      return base.concat(__resBuf);
+    };
+  } catch (e) {}
+  const __netRaw = netRequest;
+  const netRequestW = function (msg, cb) {
+    try { const m = JSON.parse(msg); if (m && m.url) __pushRes(m.url, (m.method || 'GET') === 'GET' ? 'fetch' : 'xmlhttprequest'); } catch (_) {}
+    return __netRaw(msg, cb);
+  };
   const log = globalThis.__fortLog;
 
   // sessionStorage
@@ -47,11 +86,40 @@
     get length() { return ss.size; },
   };
 
+  // __setG:shape 表里很多全局是 defineProperty 装的不可写/不可构造 WebIDL
+  // 接口(如 CompressionStream),直接赋值会静默失败——必须强制覆盖。
+  const __setG = (k, v) => {
+    try { Object.defineProperty(globalThis, k, { value: v, writable: true, configurable: true }); } catch (_) { try { globalThis[k] = v; } catch (__) {} }
+    try { Object.defineProperty(window, k, { value: v, writable: true, configurable: true }); } catch (_) {}
+  };
+
   // document state
   try { Object.defineProperty(document, 'readyState', { get: () => 'complete', configurable: true }); } catch(e) {}
   try { Object.defineProperty(document, 'visibilityState', { get: () => 'visible', configurable: true }); } catch(e) {}
   try { Object.defineProperty(document, 'hidden', { get: () => false, configurable: true }); } catch(e) {}
   try { document.hasFocus = () => true; } catch(e) {}
+
+  // ftr__ — forter 外层引导脚本(我们直接跑 sn/script.js 没跑它)挂在
+  // window 上的配置/回调对象:getSiteConfigEntry 在事件发送路径被裸调用,
+  // 缺了会让 EventFlusher 静默炸、/events 永远发不出去。未知成员给
+  // 万能函数桩,写属性照常落地。
+  try {
+    if (!window.ftr__) {
+      const __ftrFn = function () { return undefined; };
+      const __ftrBase = {
+        getSiteConfigEntry: function () { return undefined; },
+        iea: __ftrFn, ica: __ftrFn, insertErrorAction: __ftrFn,
+        writeLog: __ftrFn, logError: __ftrFn,
+        BI: { options: { user: {} }, errors: [] },
+        nopx: false,
+      };
+      window.ftr__ = new Proxy(__ftrBase, {
+        get(t, k) { if (typeof k === 'symbol') return undefined; if (k in t) return t[k]; return __ftrFn; },
+        set(t, k, v) { t[k] = v; return true; },
+        has() { return true; },
+      });
+    }
+  } catch (e) { try { window.ftr__ = {}; } catch (_) {} }
 
   // performance.timing — forter wpt reads this
   const t0 = Date.now();
@@ -102,7 +170,7 @@
   try { if (typeof self === 'object' && self) { self.btoa = globalThis.btoa; self.atob = globalThis.atob; } } catch (_) {}
 
   // bfp_capture: fill components that the VM cannot compute (undefined -> dropped -> server 400)
-  const __BFP_TPL = {"fonts":["Arial","Arial Narrow","Calibri","Calibri Light","Cambria","Cambria Math","Candara","Comic Sans MS","Consolas","Constantia","Corbel","Courier","Courier New","Franklin Gothic Medium","Gabriola","Georgia","Helvetica","Impact","Lucida Console","Lucida Sans Unicode","Marlett","Microsoft Himalaya","Microsoft Sans Serif","Microsoft Tai Le","Microsoft Yi Baiti","MingLiU-ExtB","Mongolian Baiti","MS Gothic","MS PGothic","MT Extra","Palatino Linotype","PMingLiU-ExtB","SimHei","SimSun","SimSun-ExtB","Symbol","Tahoma","Times New Roman","Trebuchet MS","Verdana","Webdings","Wingdings","Franklin Gothic","MS UI Gothic","Segoe UI Light","Gadugi","Myanmar Text","Nirmala UI","Leelawadee UI","Javanese Text","Segoe UI Emoji","Segoe MDL2 Assets","Bahnschrift","Ink Free","Segoe Fluent Icons"],"audio":124.04347527516074,"deviceMemory":8,"vendorFlavors":["chrome"],"monochrome":0,"reducedTransparency":false,"userAgentData":{"architecture":"x86","bitness":"64","brands":["Microsoft Edge"],"brandsVersion":["Microsoft Edge 136"],"mobile":false,"model":"","platform":"Windows","platformVersion":"10.0.0","uaFullVersion":"136.0.3240.64"},"mathml":{"x":8.0001220703125,"y":8.000015258789062,"width":2084.3125,"height":329.8125,"top":8.000015258789062,"right":2092.3126220703125,"bottom":337.81251525878906,"left":8.0001220703125,"font":"math"},"clientRect":{"selection":{"x":22.546859741210938,"y":-342.5471496582031,"width":168,"height":23,"top":-342.5471496582031,"right":190.54685974121094,"bottom":-319.5471496582031,"left":22.546859741210938},"progress":{"x":262.5472106933594,"y":441.3905029296875,"width":164,"height":20,"top":441.3905029296875,"right":426.5472106933594,"bottom":461.3905029296875,"left":262.5472106933594},"summary":{"x":262.5467834472656,"y":63.45306396484375,"width":71.609375,"height":82,"top":63.45306396484375,"right":334.1561584472656,"bottom":145.45306396484375,"left":262.5467834472656},"button":{"x":262.54705810546875,"y":-101.54696655273438,"width":20,"height":10,"top":-101.54696655273438,"right":282.54705810546875,"bottom":-91.54696655273438,"left":262.54705810546875},"table":{"x":64.51565551757812,"y":8.000068664550781,"width":96.375,"height":206,"top":8.000068664550781,"right":160.89065551757812,"bottom":214.00006866455078,"left":64.51565551757812},"simpletext":{"x":20.10943603515625,"y":513.999755859375,"width":264.890625,"height":37.9375,"top":513.999755859375,"right":285.00006103515625,"bottom":551.937255859375,"left":20.10943603515625},"transformedText":{"x":7.999969482421875,"y":354.7091369628906,"width":277,"height":218.58114624023438,"top":354.7091369628906,"right":284.9999694824219,"bottom":573.290283203125,"left":7.999969482421875}},"browserDetails":{"private":false,"name":"Edge","version":"136.0.0.0","platform":"win","detailedName":"edge"},"speech":{"numVoices":23,"voices":["Microsoft Ayumi - Japanese (Japan) ja-JP","Microsoft Haruka - Japanese (Japan) ja-JP","Microsoft Ichiro - Japanese (Japan) ja-JP","Microsoft Sayaka - Japanese (Japan) ja-JP","Google Deutsch de-DE","Google US English en-US","Google UK English Female en-GB","Google UK English Male en-GB","Google español es-ES","Google español de Estados Unidos es-US","Google français fr-FR","Google हिन्दी hi-IN","Google Bahasa Indonesia id-ID","Google italiano it-IT","Google 日本語 ja-JP","Google 한국의 ko-KR","Google Nederlands nl-NL","Google polski pl-PL","Google português do Brasil pt-BR","Google русский ru-RU","Google 普通话（中国大陆） zh-CN","Google 粤語（香港） zh-HK","Google 國語（臺灣） zh-TW"]},"fontPreferences":{"default":152.609375,"apple":152.609375,"serif":152.609375,"sans":152.609375,"mono":119,"min":9.546875,"system":161.296875},"screenFrame":[0,0,50,0],"openDatabase":false,"architecture":255};
+  const __BFP_TPL = {"fonts":["Arial","Arial Narrow","Calibri","Calibri Light","Cambria","Cambria Math","Candara","Comic Sans MS","Consolas","Constantia","Corbel","Courier","Courier New","Franklin Gothic Medium","Gabriola","Georgia","Helvetica","Impact","Lucida Console","Lucida Sans Unicode","Marlett","Microsoft Himalaya","Microsoft Sans Serif","Microsoft Tai Le","Microsoft Yi Baiti","MingLiU-ExtB","Mongolian Baiti","MS Gothic","MS PGothic","MT Extra","Palatino Linotype","PMingLiU-ExtB","SimHei","SimSun","SimSun-ExtB","Symbol","Tahoma","Times New Roman","Trebuchet MS","Verdana","Webdings","Wingdings","Franklin Gothic","MS UI Gothic","Segoe UI Light","Gadugi","Myanmar Text","Nirmala UI","Leelawadee UI","Javanese Text","Segoe UI Emoji","Segoe MDL2 Assets","Bahnschrift","Ink Free","Segoe Fluent Icons"],"audio":124.04347527516074,"deviceMemory":8,"vendorFlavors":["mozilla"],"monochrome":0,"reducedTransparency":false,"mathml":{"x":8.0001220703125,"y":8.000015258789062,"width":2084.3125,"height":329.8125,"top":8.000015258789062,"right":2092.3126220703125,"bottom":337.81251525878906,"left":8.0001220703125,"font":"math"},"clientRect":{"selection":{"x":22.546859741210938,"y":-342.5471496582031,"width":168,"height":23,"top":-342.5471496582031,"right":190.54685974121094,"bottom":-319.5471496582031,"left":22.546859741210938},"progress":{"x":262.5472106933594,"y":441.3905029296875,"width":164,"height":20,"top":441.3905029296875,"right":426.5472106933594,"bottom":461.3905029296875,"left":262.5472106933594},"summary":{"x":262.5467834472656,"y":63.45306396484375,"width":71.609375,"height":82,"top":63.45306396484375,"right":334.1561584472656,"bottom":145.45306396484375,"left":262.5467834472656},"button":{"x":262.54705810546875,"y":-101.54696655273438,"width":20,"height":10,"top":-101.54696655273438,"right":282.54705810546875,"bottom":-91.54696655273438,"left":262.54705810546875},"table":{"x":64.51565551757812,"y":8.000068664550781,"width":96.375,"height":206,"top":8.000068664550781,"right":160.89065551757812,"bottom":214.00006866455078,"left":64.51565551757812},"simpletext":{"x":20.10943603515625,"y":513.999755859375,"width":264.890625,"height":37.9375,"top":513.999755859375,"right":285.00006103515625,"bottom":551.937255859375,"left":20.10943603515625},"transformedText":{"x":7.999969482421875,"y":354.7091369628906,"width":277,"height":218.58114624023438,"top":354.7091369628906,"right":284.9999694824219,"bottom":573.290283203125,"left":7.999969482421875}},"browserDetails":{"private":false,"name":"Firefox","version":"152.0","platform":"win","detailedName":"firefox"},"speech":{"numVoices":23,"voices":["Microsoft Ayumi - Japanese (Japan) ja-JP","Microsoft Haruka - Japanese (Japan) ja-JP","Microsoft Ichiro - Japanese (Japan) ja-JP","Microsoft Sayaka - Japanese (Japan) ja-JP","Google Deutsch de-DE","Google US English en-US","Google UK English Female en-GB","Google UK English Male en-GB","Google español es-ES","Google español de Estados Unidos es-US","Google français fr-FR","Google हिन्दी hi-IN","Google Bahasa Indonesia id-ID","Google italiano it-IT","Google 日本語 ja-JP","Google 한국의 ko-KR","Google Nederlands nl-NL","Google polski pl-PL","Google português do Brasil pt-BR","Google русский ru-RU","Google 普通话（中国大陆） zh-CN","Google 粤語（香港） zh-HK","Google 國語（臺灣） zh-TW"]},"fontPreferences":{"default":152.609375,"apple":152.609375,"serif":152.609375,"sans":152.609375,"mono":119,"min":9.546875,"system":161.296875},"screenFrame":[0,0,50,0],"openDatabase":false,"architecture":255};
   const __bfpFix = (body) => {
     try {
       const o = JSON.parse(body);
@@ -164,7 +232,7 @@
       }
       const headers = {};
       for (const [k, v] of Object.entries(opts.headers || {})) headers[k] = v;
-      netRequest(JSON.stringify({ method: opts.method || 'GET', url: String(url), headers, bodyB64 }), (respJSON) => {
+      netRequestW(JSON.stringify({ method: opts.method || 'GET', url: String(url), headers, bodyB64 }), (respJSON) => {
         try {
         const r = JSON.parse(respJSON);
         if (r.error) return reject(new TypeError('NetworkError: ' + r.error));
@@ -186,6 +254,19 @@
     });
   };
 
+  const __bodyB64 = (body) => {
+    if (body == null) return null;
+    if (typeof body === 'string') return safeB64(body);
+    if (body && typeof body.__bytes === 'function') {
+      const u = body.__bytes(); let t = '';
+      for (let i = 0; i < u.length; i++) t += String.fromCharCode(u[i]);
+      return btoa(t);
+    }
+    if (body instanceof ArrayBuffer) { const u = new Uint8Array(body); let t = ''; for (let i = 0; i < u.length; i++) t += String.fromCharCode(u[i]); return btoa(t); }
+    if (typeof ArrayBuffer.isView === 'function' && ArrayBuffer.isView(body)) { const u = new Uint8Array(body.buffer, body.byteOffset, body.byteLength); let t = ''; for (let i = 0; i < u.length; i++) t += String.fromCharCode(u[i]); return btoa(t); }
+    return btoa(String(body));
+  };
+
   // XMLHttpRequest — forter uses it for challenge + prop.json
   class XHR {
     constructor() {
@@ -205,14 +286,8 @@
     send(body) {
       const self = this;
       try { globalThis.__fortLog && globalThis.__fortLog('XHR-REQ ' + self._method + ' ' + String(self._url).slice(0, 140)); } catch (_) {}
-      let bodyB64 = null;
-      if (body != null) {
-        if (typeof body === 'string') bodyB64 = safeB64(body);
-        else if (body instanceof ArrayBuffer) { let s=''; new Uint8Array(body).forEach(b=>s+=String.fromCharCode(b)); bodyB64 = btoa(s); }
-        else if (ArrayBuffer.isView(body)) { let s=''; new Uint8Array(body.buffer, body.byteOffset, body.byteLength).forEach(b=>s+=String.fromCharCode(b)); bodyB64 = btoa(s); }
-        else bodyB64 = btoa(String(body));
-      }
-      netRequest(JSON.stringify({ method: self._method, url: self._url, headers: self._headers, bodyB64 }), (respJSON) => {
+      const bodyB64 = __bodyB64(body);
+      netRequestW(JSON.stringify({ method: self._method, url: self._url, headers: self._headers, bodyB64 }), (respJSON) => {
         try {
         const r = JSON.parse(respJSON);
         if (r.error) { self._fire('error'); self._fire('loadend'); return; }
@@ -250,10 +325,18 @@
     navigator.sendBeacon = function (u, d) {
       try { globalThis.__fortLog && globalThis.__fortLog('BEACON ' + String(u).slice(0, 120)); } catch (_) {}
       let b = null;
-      try { b = safeB64(d); } catch (e) {}
-      netRequest(JSON.stringify({ method: 'POST', url: String(u), headers: { 'Content-Type': 'text/plain' }, bodyB64: b }), () => {});
+      try { b = __bodyB64(d); } catch (e) {}
+      netRequestW(JSON.stringify({ method: 'POST', url: String(u), headers: { 'Content-Type': 'text/plain' }, bodyB64: b }), () => {});
       return true;
     };
+  } catch (e) {}
+
+  // PointerEvent coalescing — forter coal 扩展对 pointermove 调 getCoalescedEvents
+  try {
+    if (globalThis.Event && Event.prototype && typeof Event.prototype.getCoalescedEvents !== 'function') {
+      Object.defineProperty(Event.prototype, 'getCoalescedEvents', { value: function () { return [this]; }, configurable: true, writable: true });
+      Object.defineProperty(Event.prototype, 'getPredictedEvents', { value: function () { return []; }, configurable: true, writable: true });
+    }
   } catch (e) {}
 
   // dynamic <script src> loading
@@ -309,7 +392,7 @@
   // cdn123 iframe page (events/wpt/token upgrades) depends on this.
   globalThis.__loadFrameDoc = function (url, ref) {
     try { globalThis.__fortLog('frameDoc load ' + String(url).slice(0, 120)); } catch (_) {}
-    netRequest(JSON.stringify({ method: 'GET', url: String(url) }), (r) => {
+    netRequestW(JSON.stringify({ method: 'GET', url: String(url) }), (r) => {
       try {
         const resp = JSON.parse(r);
         const html = resp.bodyText || '';
@@ -394,7 +477,7 @@
             try {
               let dbg = '';
               try { dbg += 'scripts=' + document.getElementsByTagName('script').length + ' '; } catch (e) { dbg += 'gbt ERR:' + e.message + ' '; }
-              try { const s2 = document.createElement('script'); s2.type = 'text/javascript'; s2.async = true; dbg += 'typeok '; } catch (e) { dbg += 'set ERR:' + e.message + ' '; }
+              try { const s2 = document.createElement('script'); s2.id = 'x'; s2.type = 'text/javascript'; s2.async = true; s2.onerror = function () {}; dbg += 'allok '; } catch (e) { dbg += 'set ERR:' + e.message + ' '; }
               try { const s3 = document.createElement('script'); s3.src = 'https://x.y/z.js'; dbg += 'src=' + String(s3.src).slice(0, 30); } catch (e) { dbg += 'src ERR:' + e.message; }
               globalThis.__fortLog('frameDbg2 ' + dbg);
             } catch (_) {}
@@ -410,7 +493,7 @@
           } else if (s.src) {
             const abs = /^https?:/i.test(s.src) ? s.src : new URL(s.src, String(url)).href;
             globalThis.__fortLog('frameDoc ext ' + abs.slice(0, 120));
-            netRequest(JSON.stringify({ method: 'GET', url: abs }), (r2) => {
+            netRequestW(JSON.stringify({ method: 'GET', url: abs }), (r2) => {
               try {
                 const txt = JSON.parse(r2).bodyText || '';
                 globalThis.__fortLog('frameDoc ext got ' + txt.length + 'B');
@@ -419,8 +502,11 @@
                   const patched = txt
                     .replace("if(!kt.id||c.id!==kt.id)return;", "if(!kt.id||c.id!==kt.id){globalThis.__fortLog('Bt drop k.id='+kt.id+' c.id='+(c&&c.id));return;}globalThis.__fortLog('Bt ok msg='+c.message);")
                     .replace('Et("iframe_loaded",{})', 'globalThis.__fortLog("frame boot Et");Et("iframe_loaded",{})')
-                    .replace('(o=document.createElement("script")).id="fc-script"', 'globalThis.__fortLog("fc-script inject");(o=document.createElement("script")).id="fc-script"')
-                    .replace('o.src=Z(e)', 'o.src=(globalThis.__dbg=Z(e),globalThis.__fortLog("fc-script src="+String(globalThis.__dbg).slice(0,150)),globalThis.__dbg)')
+                    .replace('(o=document.createElement("script")).id="fc-script"', 'globalThis.__fortLog("fc-script inject");(o=function(){try{var __s=document.createElement("script");globalThis.__fortLog("ce ok "+typeof __s);return __s}catch(__x){globalThis.__fortLog("ce ERR:"+String(__x&&__x.stack||__x).slice(0,200));throw __x}}()).id="fc-script"')
+                    .replace('o.type="text/javascript"', 'o.type="text/javascript",globalThis.__fortLog("t.type ok")')
+                    .replace('o.async=!0', 'o.async=(globalThis.__fortLog("t.async ok"),!0)')
+                    .replace('o.src=Z(e)', 'o.src=function(){try{var __v=Z(e);globalThis.__fortLog("fc-script src="+String(__v).slice(0,150));return __v}catch(ex){globalThis.__fortLog("Z err:"+String(ex&&ex.stack||ex).slice(0,200));throw ex}}()')
+                    .replace('t.n=1,J(e);case 1:', 't.n=1,function(){try{var __p=J(e);globalThis.__fortLog("J called p="+typeof __p);return __p}catch(x){globalThis.__fortLog("J err:"+String(x&&x.stack||x).slice(0,250));throw x}}();case 1:')
                     .replace('o.onerror=function(){r(o.src)}', 'o.onerror=function(){globalThis.__fortLog("fc-script onerror src="+String(o.src).slice(0,100));r(o.src)}')
                     .replace('(a=document.getElementsByTagName("script")[0]).parentNode.insertBefore(o,a)', '(a=document.getElementsByTagName("script")[0])?(a.parentNode.insertBefore(o,a),globalThis.__fortLog("fc-script inserted")):globalThis.__fortLog("fc-script no-script0")');
                   if (patched === txt) globalThis.__fortLog('Bt patch no-match');
@@ -457,7 +543,7 @@
             try { fw.eval(s.code); } catch (e) { globalThis.__fortLog('frame eval err: ' + String(e.stack || e).slice(0, 300)); }
           } else if (s.src) {
             globalThis.__fortLog('frame srcdoc ext script ' + s.src);
-            netRequest(JSON.stringify({ method: 'GET', url: String(s.src) }), (r) => {
+            netRequestW(JSON.stringify({ method: 'GET', url: String(s.src) }), (r) => {
               try {
                 const txt = JSON.parse(r).bodyText || '';
                 globalThis.__fortLog('frame ext loaded ' + txt.length + 'B');
@@ -632,12 +718,33 @@
   // Blob + createObjectURL + Worker — forter PoW runs in a Worker
   globalThis.__blobStore = new Map();
   try {
-    globalThis.Blob = class {
+    __setG('Blob', class {
       constructor(parts, opts) {
-        this.__parts = (parts || []).map(p => typeof p === 'string' ? p : (p && p.__text ? p.__text : String(p)));
-        this.type = opts && opts.type || '';
+        const toU8 = (x) => {
+          if (x == null) return new Uint8Array(0);
+          if (typeof x === 'string') return new TextEncoder().encode(x);
+          if (x instanceof Uint8Array) return x;
+          if (x instanceof ArrayBuffer) return new Uint8Array(x);
+          if (typeof ArrayBuffer.isView === 'function' && ArrayBuffer.isView(x)) return new Uint8Array(x.buffer, x.byteOffset || 0, x.byteLength);
+          if (typeof x.__bytes === 'function') return x.__bytes();
+          return new TextEncoder().encode(String(x));
+        };
+        this.__chunks = (parts || []).map(toU8);
+        this.size = this.__chunks.reduce((a, c) => a + c.length, 0);
+        this.type = (opts && opts.type) || '';
       }
-    };
+      __bytes() {
+        const u = new Uint8Array(this.size); let o = 0;
+        for (const c of this.__chunks) { u.set(c, o); o += c.length; }
+        return u;
+      }
+      __text() { return new TextDecoder().decode(this.__bytes()); }
+      get __parts() { return [this.__text()]; }
+      arrayBuffer() { const u = this.__bytes(); return Promise.resolve(u.buffer); }
+      text() { return Promise.resolve(this.__text()); }
+      slice(a, b, t) { return new Blob([this.__bytes().slice(a == null ? 0 : a, b)], { type: t }); }
+      stream() { return new (globalThis.ReadableStream || function () {})([this.__bytes()]); }
+    });
     URL.createObjectURL = (b) => {
       const u = 'blob:' + location.origin + '/' + Math.random().toString(16).slice(2);
       globalThis.__blobStore.set(u, (b && b.__parts || []).join(''));
@@ -648,7 +755,7 @@
     // CompressionStream('gzip') + Blob.stream().pipeThrough().getReader()
     class _Reader {
       constructor(chunks) { this._q = chunks.slice(); }
-      read() { return Promise.resolve(this._q.length ? { value: this._q.shift(), done: false } : { value: undefined, done: true }); }
+      read() { const it = this._q.length ? { value: this._q.shift(), done: false } : { value: undefined, done: true }; try { globalThis.__fortLog && globalThis.__fortLog('ftrRead done=' + it.done); } catch (_) {} return Promise.resolve(it); }
       releaseLock() {}
     }
     class _RS {
@@ -656,8 +763,8 @@
       getReader() { return new _Reader(this._chunks); }
       pipeThrough(cs) { return new _RS(cs._xform(this._chunks)); }
     }
-    globalThis.ReadableStream = globalThis.ReadableStream || _RS;
-    globalThis.CompressionStream = class {
+    __setG('ReadableStream', _RS);
+    __setG('CompressionStream', class {
       constructor(fmt) { this._fmt = fmt || 'gzip'; this._t = new TransformStream(); }
       _xform(chunks) {
         const bytes = [];
@@ -667,7 +774,10 @@
         }
         let b64 = '';
         for (let i = 0; i < bytes.length; i++) b64 += String.fromCharCode(bytes[i]);
-        const r = JSON.parse(globalThis.__gzip(btoa(b64)) || '{}');
+        try { globalThis.__fortLog && globalThis.__fortLog('ftrGzip in=' + bytes.length + ' gzfn=' + typeof globalThis.__gzip); } catch (_) {}
+        let r = null;
+        try { r = globalThis.__gzip(btoa(b64)) || {}; } catch (e9x) { try { globalThis.__fortLog && globalThis.__fortLog('ftrGzip THROW ' + String(e9x && e9x.message || e9x).slice(0, 120)); } catch (_) {} }
+        try { globalThis.__fortLog && globalThis.__fortLog('ftrGzip out=' + (r && r.b64 ? r.b64.length : -1) + (r && r.error ? ' err=' + r.error : '')); } catch (_) {}
         if (r && r.b64) {
           const bin = atob(r.b64), out = new Uint8Array(bin.length);
           for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
@@ -675,14 +785,14 @@
         }
         return [];
       }
-    };
-    globalThis.TransformStream = globalThis.TransformStream || class { constructor() { this.readable = {}; this.writable = {}; } };
+    });
+    __setG('TransformStream', class { constructor() { this.readable = {}; this.writable = {}; } });
+    try { __setG('DecompressionStream', globalThis.CompressionStream); } catch (_) {}
     // Blob.stream — forter pipes the event JSON through CompressionStream
     try {
       const _B = globalThis.Blob;
       _B.prototype.stream = function () {
-        const enc = new TextEncoder().encode(this.__parts.join(''));
-        return new _RS([enc]);
+        return new _RS([this.__bytes()]);
       };
     } catch (e) {}
   } catch (e) {}
@@ -690,7 +800,7 @@
     try { Notification.permission = 'default'; } catch (_) {}
   }
   try {
-    globalThis.Worker = class VMWorker {
+    __setG('Worker', class VMWorker {
       constructor(src) {
         const listeners = { message: [], error: [] };
         const self = this;
@@ -718,7 +828,7 @@
                   setTimeout(() => {
                     try {
                       const dev = String(globalThis.__powDev || '');
-                      netRequest(JSON.stringify({ method: 'GET', url: 'https://cdn123.forter.com?u=' + dev + '&v=2' }), (r) => {
+                      netRequestW(JSON.stringify({ method: 'GET', url: 'https://cdn123.forter.com?u=' + dev + '&v=2' }), (r) => {
                         try {
                           const j = JSON.parse(JSON.parse(r).bodyText || '{}');
                           globalThis.__fortLog('pow next c=' + String(j.c || '').slice(0, 20) + ' d=' + j.d);
@@ -742,7 +852,7 @@
         const cached = globalThis.__blobStore.get(String(src)) || '';
         if (!cached && /^https?:/i.test(String(src))) {
           globalThis.__fortLog('worker fetch ' + String(src).slice(0, 80));
-          netRequest(JSON.stringify({ method: 'GET', url: String(src) }), (r) => {
+          netRequestW(JSON.stringify({ method: 'GET', url: String(src) }), (r) => {
             try { start(JSON.parse(r).bodyText || ''); } catch (e) { globalThis.__fortLog('worker fetch err ' + e.message); }
           });
         } else start(cached);
@@ -769,7 +879,7 @@
       addEventListener(t, f) { (this._l[t] = this._l[t] || []).push(f); }
       removeEventListener() {}
       dispatchEvent() { return true; }
-    };
+    });
   } catch (e) {}
 
   // trace timer callbacks — last logged entry before a CPU-spin identifies the culprit
@@ -825,7 +935,7 @@
 
   // ── arkose collector needs: webrtc / audio / fonts / mediaDevices / idb ──
   try {
-    if (!globalThis.RTCPeerConnection) {
+    {
       class VMRTCPC {
         constructor(cfg) { this.iceServers = (cfg && cfg.iceServers) || []; this.localDescription = null; this.remoteDescription = null; this.iceConnectionState = 'new'; this.connectionState = 'new'; this.iceGatheringState = 'new'; this.signalingState = 'stable'; this.onicecandidate = null; this.ondatachannel = null; this.onicegatheringstatechange = null; this.oniceconnectionstatechange = null; this.onnegotiationneeded = null; this._chs = []; }
         createDataChannel(label, opts) { const ch = { label: String(label || ''), readyState: 'open', send() {}, close() {}, addEventListener() {}, removeEventListener() {} }; this._chs.push(ch); return ch; }
@@ -845,6 +955,7 @@
       }
       globalThis.RTCPeerConnection = VMRTCPC;
       globalThis.webkitRTCPeerConnection = VMRTCPC;
+      globalThis.mozRTCPeerConnection = VMRTCPC;
     }
   } catch (e) {}
   try {
