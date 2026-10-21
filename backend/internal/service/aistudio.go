@@ -147,7 +147,7 @@ func RunAIStudioMaintenance(ctx context.Context, q *store.Queries, secret string
 				default:
 					// 探测仍异常但非凭据问题:推一小时后再试
 					next := time.Now().Add(time.Hour).Unix()
-					_, _ = q.SyncAccountQuota(ctx, store.SyncAccountQuotaParams{QuotaResetAt: &next, ID: a.ID, Provider: "aistudio"})
+					_, _ = q.SyncAccountQuota(ctx, store.SyncAccountQuotaParams{QuotaRemaining: a.QuotaRemaining, QuotaResetAt: &next, ID: a.ID, Provider: "aistudio"})
 				}
 				continue
 			}
@@ -211,4 +211,10 @@ func AIStudioClassify(err error) (kind string, resetAt int64) {
 func aistudioRetryable(err error) bool {
 	kind, _ := AIStudioClassify(err)
 	return kind == "retry"
+}
+
+// aistudioQuota 命中上游限额冷却语义(429/RESOURCE_EXHAUSTED/限额文案)
+func aistudioQuota(err error) bool {
+	_, ok := aistudio.QuotaCooldownForError(err, time.Now())
+	return ok
 }

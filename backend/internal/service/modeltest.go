@@ -123,6 +123,14 @@ func (s *ModelSvc) Test(d dto.ModelTestDto) (dto.ModelTestView, error) {
 				QuotaResetAt: &resetAt, Note: "Adobe 日额度已用完，次日8点恢复", ID: a.ID, Provider: "adobe"})
 		case errors.Is(rerr, chatgpt.ErrLimited):
 			_, _ = s.DB.Q.MarkAccountLimited(ctx, store.MarkAccountLimitedParams{Note: "上游额度耗尽", ID: a.ID, Provider: "openai"})
+		case errors.Is(rerr, aistudio.ErrAuth):
+			_ = s.DB.Q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: "failed", Note: "凭据失效（401）", ID: a.ID})
+		case aistudioQuota(rerr):
+			// aistudio 限额:每日→美西零点,分钟/短期→上游窗口;标 limited 等巡检恢复
+			cd, _ := aistudio.QuotaCooldownForError(rerr, time.Now())
+			resetAt := cd.Until.Unix()
+			_, _ = s.DB.Q.MarkAccountLimited(ctx, store.MarkAccountLimitedParams{
+				QuotaResetAt: &resetAt, Note: cd.Reason, ID: a.ID, Provider: "aistudio"})
 		case retryable:
 		default:
 			return dto.ModelTestView{}, fun.Error(5001, testErrMsg(rerr))

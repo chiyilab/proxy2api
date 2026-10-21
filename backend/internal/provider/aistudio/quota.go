@@ -42,7 +42,15 @@ type QuotaCooldown struct {
 // QuotaCooldownForError 解析上游分钟或每日额度限制
 func QuotaCooldownForError(err error, now time.Time) (QuotaCooldown, bool) {
 	var rpcError *RPCError
-	if !errors.As(err, &rpcError) || rpcError.StatusCode != http.StatusTooManyRequests {
+	if !errors.As(err, &rpcError) {
+		return QuotaCooldown{}, false
+	}
+	// 限额不只是 429:有些响应用其他状态码但消息仍是限额文案
+	// ("You've reached your quota for the day" / rate limit),一并捕捉。
+	quotaMsg := strings.ToLower(rpcError.Message)
+	if rpcError.StatusCode != http.StatusTooManyRequests && rpcError.Code != 8 &&
+		!strings.Contains(quotaMsg, "rate limit") && !strings.Contains(quotaMsg, "quota") &&
+		!strings.Contains(quotaMsg, "usage limit") {
 		return QuotaCooldown{}, false
 	}
 	metadata := strings.ToLower(strings.Join([]string{
@@ -117,7 +125,8 @@ func minuteQuotaEvidence(value string) bool {
 func dailyQuotaEvidence(value string) bool {
 	return strings.Contains(value, "/day/") || strings.Contains(value, "perday") ||
 		strings.Contains(value, "per_day") || strings.Contains(value, "per day") ||
-		strings.Contains(value, "daily limit") || strings.Contains(value, "try again tomorrow")
+		strings.Contains(value, "daily limit") || strings.Contains(value, "try again tomorrow") ||
+		strings.Contains(value, "for the day") || strings.Contains(value, "reached your quota")
 }
 
 func minuteQuotaReset(windowStart string, now time.Time) time.Time {

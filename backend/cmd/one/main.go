@@ -47,6 +47,8 @@ func main() {
 	}
 	cfg := mustWired(fun.Wired[config.Config]())
 	f := fun.GetFun()
+	// /v1/upload 参考图中转可能几十 MB,fasthttp 默认 4MB 会砍断
+	f.SetBodyLimit(64 << 20)
 
 	for _, binding := range []error{
 		f.BindGuard(&service.AuthGuard{}),

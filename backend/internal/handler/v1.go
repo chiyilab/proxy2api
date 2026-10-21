@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -603,6 +604,10 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 						}
 						_ = v1.Q.AccountOutcome(bg, store.AccountOutcomeParams{FailedCount: 1, ID: a.ID})
 						lastErr = rerr
+						// 换号重试的中途失败不落 request_logs(只记终态),
+						// 至少打进进程日志,否则池里失败计数无源可查。
+						log.Printf("generate attempt failed account=%d(%s) provider=%s model=%s err=%v",
+							a.ID, a.Name, a.Provider, mapping.UpstreamModel, rerr)
 						timedOut := attCtx.Err() == context.DeadlineExceeded
 						switch {
 						case errors.Is(rerr, adobe.ErrARPDead):
@@ -638,16 +643,19 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 								}
 							}
 							if a.Provider == "aistudio" {
-								if kind_, resetAt := service.AIStudioClassify(rerr); kind_ == "daily" {
-									// 日配额耗尽:黄色 limited,太平洋零点恢复调度,不占次数
+								// 限额冷却全覆盖:每日→美西零点;分钟/短期→按上游窗口。
+								// 标 limited 挂恢复时间,巡检到点自动复测,不占换号次数。
+								if cd, ok := aistudio.QuotaCooldownForError(rerr, time.Now()); ok {
 									skipped[a.ID] = struct{}{}
 									attempts--
+									resetAt := cd.Until.Unix()
 									_, _ = v1.Q.MarkAccountLimited(bg, store.MarkAccountLimitedParams{
-										QuotaResetAt: &resetAt, Note: "AI Studio 每日额度已用完，美西零点恢复",
+										QuotaResetAt: &resetAt, Note: cd.Reason,
 										ID: a.ID, Provider: "aistudio",
 									})
 									continue
-								} else if kind_ == "fatal" {
+								}
+								if kind_, _ := service.AIStudioClassify(rerr); kind_ == "fatal" {
 									done <- outcome{account: a, err: rerr}
 									return
 								}
