@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cyi-cc/vivid2api/backend/internal/waa"
+	waa "github.com/cyi-cc/vivid2api/backend/internal/adobewaa"
 )
 
 // sherlockEmbedded 编译期打进二进制的 sherlock SDK（Amsterdam
@@ -67,13 +67,15 @@ type Pool struct {
 }
 
 type arpEntry struct {
-	mu   sync.Mutex
-	sess *waa.SherlockSession
+	mu            sync.Mutex
+	sess          *waa.SherlockSession
+	cookieStrikes int // cookie 自带 sherlockToken 被 408 的次数
 }
 
 type cachedToken struct {
-	token string
-	exp   time.Time
+	token   string // clio/firefly 通道:账号资料、积分探测
+	express string // projectx_webapp:3p 通道(上传/提交/轮询)
+	exp     time.Time
 }
 
 func NewPool(apiKey string) *Pool {
@@ -109,24 +111,28 @@ func (p *Pool) EvictAccount(id int64) {
 
 // accessToken 取/铸 access token。JWT 距过期 <5min 视为失效重铸；
 // force=true 跳过缓存直接换。
-func (p *Pool) accessToken(ctx context.Context, rt AccountRuntime, force bool) (string, error) {
+func (p *Pool) accessToken(ctx context.Context, rt AccountRuntime, force bool) (cachedToken, error) {
 	if !force {
 		p.mu.Lock()
 		c := p.tokens[rt.ID]
 		p.mu.Unlock()
 		if c.token != "" && time.Until(c.exp) > 5*time.Minute {
-			return c.token, nil
+			return c, nil
 		}
 	}
 	res, err := p.clientFor(rt.Proxy).ExchangeCookie(ctx, rt.Cookie)
 	if err != nil {
-		return "", err
+		return cachedToken{}, err
 	}
-	exp := tokenExpiry(res.AccessToken, res.ExpiresIn)
+	ct := cachedToken{token: res.AccessToken, express: res.ExpressToken}
+	if ct.express == "" {
+		ct.express = res.AccessToken
+	}
+	ct.exp = tokenExpiry(res.AccessToken, res.ExpiresIn)
 	p.mu.Lock()
-	p.tokens[rt.ID] = cachedToken{token: res.AccessToken, exp: exp}
+	p.tokens[rt.ID] = ct
 	p.mu.Unlock()
-	return res.AccessToken, nil
+	return ct, nil
 }
 
 func tokenExpiry(token string, expiresIn int) time.Time {
@@ -148,12 +154,13 @@ func (p *Pool) sherlockSource() (string, error) {
 }
 
 // arpWarmWait 新会话暖机上限:Arkose 挑战在 VM 里异步跑,过早 Extract 的
-// token 缺 ark 段,提交必被 408。轮询到有 ark 或超时(到时还是拿去试)。
-const arpWarmWait = 100 * time.Second
+// token 缺 ark 段,提交必被 408。ark+bfp 齐了就放行,不等满。
+const arpWarmWait = 45 * time.Second
 
 // arpValue 取该账号当前 warm 会话的最新 ARP（sherlockToken）；没有会话时
-// 新起一条 VM。每个号一条会话，互不共享。
-func (p *Pool) arpValue(ctx context.Context, rt AccountRuntime) (string, error) {
+// 新起一条 VM。每个号一条会话，互不共享。返回整条结果——Cookie 要跟
+// ARP 一起提交，服务端按 cookie 里的 forter 设备校验会话归属。
+func (p *Pool) arpValue(ctx context.Context, rt AccountRuntime) (*waa.SherlockResult, error) {
 	p.mu.Lock()
 	entry := p.arps[rt.ID]
 	if entry == nil {
@@ -164,11 +171,19 @@ func (p *Pool) arpValue(ctx context.Context, rt AccountRuntime) (string, error) 
 
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
+
+	// 纯协议优先:cookie 自带 sherlockToken(真实浏览器会话)直接用,零暖机;
+	// 被 408 两次以上才退化到 VM 铸造。
+	if entry.sess == nil && entry.cookieStrikes < 2 {
+		if arp := ARPFromCookie(rt.Cookie); arp != "" {
+			return &waa.SherlockResult{Token: arp, Cookies: rt.Cookie}, nil
+		}
+	}
 	fresh := false
 	if entry.sess == nil {
 		src, err := p.sherlockSource()
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		res, sess, err := waa.SherlockStart(ctx, waa.SherlockOptions{
 			SherlockJS:  src,
@@ -179,17 +194,17 @@ func (p *Pool) arpValue(ctx context.Context, rt AccountRuntime) (string, error) 
 			Proxy:       rt.Proxy,
 		})
 		if err != nil {
-			return "", fmt.Errorf("ARP 会话铸造失败: %w", err)
+			return nil, fmt.Errorf("ARP 会话铸造失败: %w", err)
 		}
 		if res == nil || strings.TrimSpace(res.Token) == "" {
 			sess.Close()
-			return "", errors.New("ARP 会话铸造未产出 token")
+			return nil, errors.New("ARP 会话铸造未产出 token")
 		}
 		entry.sess = sess
 		fresh = true
 	}
 
-	// 新会话先暖机:轮询 Extract 等 Arkose 段就位;老会话直接取最新
+	// 新会话等 ark+bfp 齐了立即放行;老会话直接取最新
 	deadline := time.Now().Add(arpWarmWait)
 	var last *waa.SherlockResult
 	for {
@@ -197,26 +212,74 @@ func (p *Pool) arpValue(ctx context.Context, rt AccountRuntime) (string, error) 
 		if err != nil {
 			entry.sess.Close()
 			entry.sess = nil
-			return "", fmt.Errorf("ARP extract 失败: %w", err)
+			return nil, fmt.Errorf("ARP extract 失败: %w", err)
 		}
 		if strings.TrimSpace(res.Token) != "" {
 			last = res
-			if !fresh || res.Arkose != "" || time.Now().After(deadline) {
-				return res.Token, nil
+			if !fresh || (res.Arkose != "" && res.BFP != "") {
+				return res, nil
 			}
 		}
 		if time.Now().After(deadline) {
 			if last != nil {
-				return last.Token, nil
+				return last, nil
 			}
-			return "", errors.New("ARP 会话暖机超时且无 token")
+			return nil, errors.New("ARP 会话暖机超时且无 token")
 		}
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-time.After(3 * time.Second):
+			return nil, ctx.Err()
+		case <-time.After(500 * time.Millisecond):
 		}
 	}
+}
+
+// submitKeepCookies 提交时要带的账号 cookie 白名单——与浏览器真实提交一致;
+// VM 会话罐里的 forter/arkose 等全量并入(同名以 VM 新值为准)。
+var submitKeepCookies = map[string]bool{
+	"ims_sid": true, "s_ims": true, "RDC": true, "demdex": true,
+	"relay": true, "ftrset": true, "locale": true,
+	"forterToken": true, "forter": true,
+	"arkose": true, "bfp": true, "sherlockToken": true, "ff_session_guid": true,
+}
+
+// submitCookie 组装提交的 Cookie 头:账号白名单 cookie + ARP 会话自身产出的
+// vendor cookie——没有它们上游把 ARP 判成无归属会话直接 408。
+func submitCookie(accountCookie, sessionCookies string) string {
+	type kv struct{ k, v string }
+	seen := map[string]int{}
+	var merged []kv
+	push := func(raw string, whitelist bool) {
+		for _, part := range strings.Split(raw, ";") {
+			part = strings.TrimSpace(part)
+			eq := strings.IndexByte(part, '=')
+			if eq <= 0 {
+				continue
+			}
+			name, val := part[:eq], part[eq+1:]
+			if whitelist && !submitKeepCookies[name] {
+				continue
+			}
+			if idx, ok := seen[name]; ok {
+				merged[idx].v = val // 同名 VM 值覆盖
+				continue
+			}
+			seen[name] = len(merged)
+			merged = append(merged, kv{name, val})
+		}
+	}
+	push(accountCookie, true)
+	push(sessionCookies, true)
+	var b strings.Builder
+	for i, c := range merged {
+		if i > 0 {
+			b.WriteString("; ")
+		}
+		b.WriteString(c.k)
+		b.WriteByte('=')
+		b.WriteString(c.v)
+	}
+	return b.String()
 }
 
 // dropSession 408 时调用：销毁该号当前 ARP 会话并累计打击数，返回是否判死。
@@ -231,6 +294,8 @@ func (p *Pool) dropSession(id int64) (dead bool) {
 		if entry.sess != nil {
 			entry.sess.Close()
 			entry.sess = nil
+		} else {
+			entry.cookieStrikes++ // cookie 自带 ARP 被拒——升 VM 铸造
 		}
 		entry.mu.Unlock()
 	}
@@ -275,20 +340,30 @@ func (p *Pool) Generate(ctx context.Context, rt AccountRuntime, modelID, prompt,
 		return nil, "", fmt.Errorf("参考图最多 %d 张（当前 %d 张）", MaxReferenceImages, len(refs))
 	}
 	client := p.clientFor(rt.Proxy)
-	token, err := p.accessToken(ctx, rt, false)
+	tok, err := p.accessToken(ctx, rt, false)
 	if err != nil {
 		return nil, "", fmt.Errorf("cookie 换 token 失败: %w", err)
 	}
+	// 3p 通道(上传/提交/轮询)用 clio token——_t_submit2k 真实 200 配方:
+	// x-api-key/x-product=clio-playground-web + firefly origin + 会话 cookie。
+	token := tok.token
+
+	// 先铸/取 ARP 会话——上传与提交都要带它的 forter cookie。
+	sres, err := p.arpValue(ctx, rt)
+	if err != nil {
+		return nil, "", err
+	}
+	ck := submitCookie(rt.Cookie, sres.Cookies)
 
 	var blobIDs []string
 	tokenRefreshed := false
 	for _, ref := range refs {
-		id, upErr := client.UploadImage(ctx, token, ref.Data, ref.MIME)
+		id, upErr := client.UploadImageWithCookie(ctx, token, ck, ref.Data, ref.MIME)
 		if upErr != nil && errors.Is(upErr, ErrAuth) && !tokenRefreshed {
 			tokenRefreshed = true
 			if t, terr := p.accessToken(ctx, rt, true); terr == nil {
-				token = t
-				id, upErr = client.UploadImage(ctx, token, ref.Data, ref.MIME)
+				token = t.token
+				id, upErr = client.UploadImageWithCookie(ctx, token, ck, ref.Data, ref.MIME)
 			}
 		}
 		if upErr != nil {
@@ -298,11 +373,12 @@ func (p *Pool) Generate(ctx context.Context, rt AccountRuntime, modelID, prompt,
 	}
 
 	for attempt := 0; attempt < maxARPStrikes; attempt++ {
-		arp, err := p.arpValue(ctx, rt)
+		sres, err = p.arpValue(ctx, rt)
 		if err != nil {
 			return nil, "", err
 		}
-		data, meta, err := client.GenerateImage(ctx, token, arp, modelID, prompt, ratio, resolution, blobIDs, true)
+		ck = submitCookie(rt.Cookie, sres.Cookies)
+		data, meta, err := client.GenerateImage(ctx, token, sres.Token, ck, modelID, prompt, ratio, resolution, blobIDs, true)
 		if err == nil {
 			p.clearStrikes(rt.ID)
 			return data, imageMIME(data, meta), nil
@@ -319,7 +395,7 @@ func (p *Pool) Generate(ctx context.Context, rt AccountRuntime, modelID, prompt,
 			if terr != nil {
 				return nil, "", fmt.Errorf("cookie 换 token 失败: %w", terr)
 			}
-			token = t
+			token = t.token
 			continue // 新 token 配当前 warm 会话再提交一次
 		}
 		return nil, "", err

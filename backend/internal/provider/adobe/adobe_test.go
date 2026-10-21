@@ -154,15 +154,12 @@ func TestBuildImagePayloadCandidates(t *testing.T) {
 		t.Errorf("model fields: %v / %v", first["modelId"], first["modelVersion"])
 	}
 	msp, _ := first["modelSpecificPayload"].(map[string]any)
-	if msp["size"] != "3840x2160" {
-		t.Errorf("size: %v (want 3840x2160)", msp["size"])
+	if len(msp) != 0 {
+		t.Errorf("modelSpecificPayload should be empty, got %v", msp)
 	}
-	auto, _ := got[1]["modelSpecificPayload"].(map[string]any)
-	if auto["size"] != "auto" {
-		t.Errorf("fallback size: %v", auto["size"])
-	}
-	if _, ok := first["size"]; ok {
-		t.Error("top-level size must be absent (upstream 403s on it)")
+	sz, _ := first["size"].(map[string]int)
+	if sz["width"] != 3840 || sz["height"] != 2160 {
+		t.Errorf("size: %v (want 3840x2160)", sz)
 	}
 
 	withRefs := BuildImagePayloadCandidates("gpt-image-2", "p", "1:1", "1K", []string{"b1", "b2"})

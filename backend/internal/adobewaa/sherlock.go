@@ -1,0 +1,1073 @@
+package adobewaa
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	_ "embed"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/cyi-cc/vivid2api/backend/internal/waa/goja"
+)
+
+//go:embed sherlock_shim.js
+var sherlockShimJS string
+
+// SherlockOptions configures an in-process Adobe sherlock mint — the vendored
+// Firefox host runs sherlock.min.js plus its Forter/Arkose/BFP vendors and the
+// driver extracts the resulting sherlockToken.
+type SherlockOptions struct {
+	SherlockJS  string // sherlock.min.js source
+	SeedCookies string // "name=value; name=value" — primes the jar
+	PageURL     string // e.g. https://firefly.adobe.com/
+	ClientID    string // clio-playground-web
+	UserAgent   string
+	Proxy       string // optional http proxy URL
+	Log         func(string)
+}
+
+// SherlockResult carries the minted token and the vendor cookies the session
+// produced — the caller serializes it as the x-arp-session-id arp.
+type SherlockResult struct {
+	Token   string
+	Forter  string
+	Arkose  string
+	BFP     string
+	Cookies string
+}
+
+// SherlockSession is a live sherlock runtime — keep it warm between submits so
+// the vendor traffic (forter pings, arkose metrics) keeps flowing the way a
+// real browser tab would, then extract the arp when needed.
+type SherlockSession struct {
+	mint   *sherlockMint
+	result *SherlockResult
+	closed bool
+}
+
+// Extract re-reads the realm state and merges __arkToken into the token's ark
+// slot — call right before each submit so the arp is as fresh as possible.
+func (s *SherlockSession) Extract() (*SherlockResult, error) {
+	if s.closed {
+		return nil, errors.New("sherlock session closed")
+	}
+	out := *s.result
+	arkCh := make(chan string, 1)
+	tokCh := make(chan string, 1)
+	s.mint.loop.post(func() {
+		if v := s.mint.vm.Get("__arkToken"); v != nil && !goja.IsUndefined(v) {
+			arkCh <- v.String()
+		} else {
+			arkCh <- ""
+		}
+		if v := s.mint.vm.Get("__sherlockToken"); v != nil && !goja.IsUndefined(v) {
+			tokCh <- v.String()
+		} else {
+			tokCh <- ""
+		}
+	})
+	var ark, tok string
+	select {
+	case ark = <-arkCh:
+	case <-time.After(5 * time.Second):
+	}
+	select {
+	case tok = <-tokCh:
+	case <-time.After(5 * time.Second):
+	}
+	if tok != "" {
+		out.Token = tok
+	}
+	if ark != "" {
+		out.Arkose = ark
+	}
+	// 统一 token 的 ark/ftr 段:ark 塞最新会话;ftr 降级评级在 pow 在时
+	// 归一成 mnf-a4(sherlock 组装 token 可能不经过 cookie jar)。
+	if inner, err := base64.StdEncoding.DecodeString(out.Token); err == nil {
+		var fields map[string]string
+		if json.Unmarshal(inner, &fields) == nil {
+			changed := false
+			if ark != "" && fields["ark"] != ark {
+				fields["ark"] = ark
+				changed = true
+			}
+			if ftr := fields["ftr"]; ftr != "" {
+				if nf := normalizeForterGrade(ftr); nf != ftr {
+					fields["ftr"] = nf
+					changed = true
+				}
+			}
+			if changed {
+				if re, err := json.Marshal(fields); err == nil {
+					out.Token = base64.StdEncoding.EncodeToString(re)
+				}
+			}
+		}
+	}
+	out.Forter = s.mint.jarGet("forterToken")
+	out.Arkose = firstNonEmpty(out.Arkose, s.mint.jarGet("arkose"))
+	out.BFP = s.mint.jarGet("bfp")
+	out.Cookies = s.mint.cookieGet()
+	return &out, nil
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// normalizeForterGrade:ftr 布局 <dev>_<ms>_<pid>_<grade>_<ver>_<pow>_tt——
+// pow 带 -v2 尾缀时把降级评级归一成 UDF43-mnf-a4(VM 探测缺口的假降级)。
+func normalizeForterGrade(ftr string) string {
+	parts := strings.Split(ftr, "_")
+	if len(parts) < 6 || !strings.HasSuffix(parts[5], "-v2") {
+		return ftr
+	}
+	parts[3] = "UDF43-mnf-a4"
+	return strings.Join(parts, "_")
+}
+
+// Eval runs a JS snippet in the realm (debug/probing) and returns its result.
+func (s *SherlockSession) Eval(src string) (string, error) {
+	if s.closed {
+		return "", errors.New("sherlock session closed")
+	}
+	ch := make(chan string, 1)
+	errCh := make(chan error, 1)
+	s.mint.loop.post(func() {
+		v, err := s.mint.vm.RunString(src)
+		if err != nil {
+			errCh <- err
+			return
+		}
+		ch <- v.String()
+	})
+	select {
+	case r := <-ch:
+		return r, nil
+	case err := <-errCh:
+		return "", err
+	case <-time.After(10 * time.Second):
+		return "", errors.New("eval timeout")
+	}
+}
+
+// Close shuts the event loop and realm down.
+func (s *SherlockSession) Close() {
+	if !s.closed {
+		s.closed = true
+		s.mint.loop.close()
+	}
+}
+
+// netRequestJSON mirrors the shim's wire shape for __netRequest.
+type netRequestJSON struct {
+	Method  string            `json:"method"`
+	URL     string            `json:"url"`
+	Headers map[string]string `json:"headers"`
+	BodyB64 string            `json:"bodyB64"`
+}
+
+type netResponseJSON struct {
+	Status   int               `json:"status"`
+	Headers  map[string]string `json:"headers"`
+	BodyB64  string            `json:"bodyB64"`
+	BodyText string            `json:"bodyText"`
+	Error    string            `json:"error"`
+}
+
+// sherlockMint owns a goja-backed sherlock session.
+type sherlockMint struct {
+	loop     *eventLoop
+	vm       *goja.Runtime
+	state    *hostState
+	pending  sync.WaitGroup
+	pendingN int64        // atomic — drain counter for SherlockStart (hostState.pending still uses WaitGroup)
+	arkTok   atomic.Value // string — last gt2 response token (arkose completes without onCompleted for blob sessions)
+	jar      map[string]string
+	jarMu    sync.Mutex
+	client   *http.Client
+	opts     SherlockOptions
+	log      func(string)
+}
+
+func (m *sherlockMint) vlog(args ...any) {
+	if m.log != nil {
+		m.log(fmt.Sprint(args...))
+	}
+}
+
+func (m *sherlockMint) cookieGet() string {
+	m.jarMu.Lock()
+	defer m.jarMu.Unlock()
+	parts := make([]string, 0, len(m.jar))
+	for k, v := range m.jar {
+		parts = append(parts, k+"="+v)
+	}
+	return strings.Join(parts, "; ")
+}
+
+func (m *sherlockMint) cookieSet(str string) {
+	first := strings.SplitN(str, ";", 2)[0]
+	eq := strings.IndexByte(first, '=')
+	if eq < 0 {
+		return
+	}
+	name, value := strings.TrimSpace(first[:eq]), strings.TrimSpace(first[eq+1:])
+	// forter keeps re-issuing a degraded grade (m3-a3-d3-n3…) even after the
+	// pow slot carries a real -v2 solution — VM 会话的降级项是探测缺口不是真
+	// 风险,pow 在就发布完整 mnf-a4 评级;__powVal 在时顺带用 worker 的原值。
+	if name == "forterToken" || name == "forter" {
+		parts := strings.Split(value, "_")
+		if len(parts) >= 6 && strings.HasSuffix(parts[5], "-v2") {
+			parts[3] = "UDF43-mnf-a4"
+			if pv := m.vm.Get("__powVal"); pv != nil && !goja.IsUndefined(pv) && pv.String() != "" {
+				parts[5] = pv.String()
+			}
+			value = strings.Join(parts, "_")
+		}
+	}
+	m.jarMu.Lock()
+	m.jar[name] = value
+	m.jarMu.Unlock()
+	m.vlog("cookie set", name, "=", value[:min(len(value), 60)])
+}
+
+func (m *sherlockMint) jarGet(name string) string {
+	m.jarMu.Lock()
+	defer m.jarMu.Unlock()
+	return m.jar[name]
+}
+
+// doNetRequest executes an outbound request on a background goroutine and
+// posts the JS callback back onto the event loop — the only safe way to touch
+// the VM from async work.
+func (m *sherlockMint) netRequest(realm *goja.Runtime, call goja.FunctionCall) goja.Value {
+	reqJSON := call.Argument(0).String()
+	cb, _ := goja.AssertFunction(call.Argument(1))
+	atomic.AddInt64(&m.pendingN, 1)
+	go func() {
+		var req netRequestJSON
+		_ = json.Unmarshal([]byte(reqJSON), &req)
+		resp := m.doHTTP(req)
+		// 抓 arkose gt2 响应里的完成 token —— api.js 的 onCompleted
+		// 在某些会话形态(blob/challenge)下不回调,token 是服务端已经给的
+		if strings.Contains(req.URL, "/fc/gt2/") && resp != nil && resp.Status == 200 {
+			var tok map[string]any
+			if json.Unmarshal([]byte(resp.BodyText), &tok) == nil {
+				if t, ok := tok["token"].(string); ok && strings.Count(t, "|") >= 3 {
+					m.arkTok.Store(t)
+				}
+			}
+		}
+		m.loop.post(func() {
+			defer atomic.AddInt64(&m.pendingN, -1)
+			out, _ := json.Marshal(resp)
+			_, _ = cb(realm.GlobalObject(), realm.ToValue(string(out)))
+		})
+	}()
+	return goja.Undefined()
+}
+
+func (m *sherlockMint) doHTTP(req netRequestJSON) *netResponseJSON {
+	method := req.Method
+	if method == "" {
+		method = http.MethodGet
+	}
+	var body io.Reader
+	if req.BodyB64 != "" {
+		raw, err := base64.StdEncoding.DecodeString(req.BodyB64)
+		if err == nil {
+			body = strings.NewReader(string(raw))
+		}
+	}
+	httpReq, err := http.NewRequest(method, req.URL, body)
+	if err != nil {
+		return &netResponseJSON{Error: err.Error()}
+	}
+	for k, v := range req.Headers {
+		httpReq.Header.Set(k, v)
+	}
+	if httpReq.Header.Get("User-Agent") == "" && m.opts.UserAgent != "" {
+		httpReq.Header.Set("User-Agent", m.opts.UserAgent)
+	}
+	origin := strings.TrimSuffix(m.opts.PageURL, "/")
+	if httpReq.Header.Get("Origin") == "" {
+		httpReq.Header.Set("Origin", origin)
+	}
+	if httpReq.Header.Get("Referer") == "" {
+		httpReq.Header.Set("Referer", m.opts.PageURL)
+	}
+	resp, err := m.client.Do(httpReq)
+	if err != nil {
+		return &netResponseJSON{Error: err.Error()}
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	headers := map[string]string{}
+	for k := range resp.Header {
+		headers[strings.ToLower(k)] = strings.Join(resp.Header.Values(k), ", ")
+	}
+	return &netResponseJSON{
+		Status:   resp.StatusCode,
+		Headers:  headers,
+		BodyB64:  base64.StdEncoding.EncodeToString(raw),
+		BodyText: string(raw),
+	}
+}
+
+// loadScript fetches a <script src> target and runs it inside the requesting
+// realm, then fires the shim's element-load hook.
+func (m *sherlockMint) loadScript(realm *goja.Runtime, call goja.FunctionCall) goja.Value {
+	src := call.Argument(0).String()
+	elRef, _ := json.Marshal(call.Argument(1))
+	atomic.AddInt64(&m.pendingN, 1)
+	m.vlog("script load:", src[:min(len(src), 100)])
+	go func() {
+		resp := m.doHTTP(netRequestJSON{Method: "GET", URL: src})
+		m.loop.post(func() {
+			defer atomic.AddInt64(&m.pendingN, -1)
+			if resp.Error != "" {
+				m.vlog("script load FAIL", src, resp.Error)
+				return
+			}
+			code, _ := base64.StdEncoding.DecodeString(resp.BodyB64)
+			m.vlog("script loaded", src[:min(len(src), 70)], len(code), "bytes")
+			watch := time.AfterFunc(30*time.Second, func() {
+				realm.Interrupt("watchdog 30s")
+			})
+			_, err := realm.RunScript(src[:min(len(src), 80)], string(code))
+			if err != nil {
+				m.vlog("script run err:", err)
+			}
+			_, err = realm.RunString(fmt.Sprintf("__fireScriptLoad(%s)", elRef))
+			watch.Stop()
+			if err != nil {
+				m.vlog("fireload err:", err)
+			}
+		})
+	}()
+	return goja.Undefined()
+}
+
+// deliverMessage posts a message event into a realm — deferred so frame↔parent
+// handlers can't ping-pong synchronously forever.
+func (m *sherlockMint) deliverMessage(target *goja.Runtime, data goja.Value, source *goja.Runtime, origin string) {
+	m.loop.post(func() {
+		target.Set("__pendingMsg", map[string]any{"data": data, "source": source.GlobalObject(), "origin": origin})
+		_, _ = target.RunString(fmt.Sprintf(`
+(function () {
+  try {
+    const m = globalThis.__pendingMsg;
+    globalThis.__pendingMsg = null;
+    let ev = null;
+    try { ev = new MessageEvent('message', { data: m.data, origin: m.origin, source: m.source }); }
+    catch (_) {
+      try {
+        ev = new Event('message');
+        Object.defineProperty(ev, 'data', { value: m.data, enumerable: true, configurable: true });
+        Object.defineProperty(ev, 'origin', { value: m.origin, enumerable: true, configurable: true });
+        Object.defineProperty(ev, 'source', { value: m.source, enumerable: true, configurable: true });
+        Object.defineProperty(ev, 'ports', { value: [], enumerable: true, configurable: true });
+      } catch (__) {
+        ev = { type: 'message', data: m.data, origin: m.origin, source: m.source };
+      }
+    }
+    if (typeof window.dispatchEvent === 'function') window.dispatchEvent(ev);
+    else if (typeof globalThis.dispatchEvent === 'function') globalThis.dispatchEvent(ev);
+  } catch (e) {}
+})()`))
+	})
+}
+
+// spawnWorker replicates mint.mjs's bare-context Forter worker: a fresh realm
+// with only self/setTimeout/postMessage.
+func (m *sherlockMint) spawnWorker(call goja.FunctionCall) goja.Value {
+	source := call.Argument(0).String()
+	bridge := call.Argument(1).ToObject(m.vm)
+	onError, _ := goja.AssertFunction(call.Argument(2))
+	child := m.vm.NewRealm()
+	child.SetMaxCallStackSize(maxCallStackDepth)
+	if rs, err := newFirefoxRandSource(); err == nil {
+		child.SetRandSource(rs)
+	}
+	_ = child.Set("self", child.GlobalObject())
+	timers := &realmTimers{vm: child, schedule: m.state.schedule, active: map[int64]bool{}}
+	_ = child.Set("setTimeout", func(c goja.FunctionCall) goja.Value { return timers.start(c, false) })
+	// worker event plumbing — forter's decompress/pow workers register via
+	// self.addEventListener('message'|'error'), bare realms lack EventTarget
+	_, _ = child.RunString(`
+globalThis.__wl = {};
+globalThis.addEventListener = function (t, f) { (globalThis.__wl[t] = globalThis.__wl[t] || []).push(f); };
+globalThis.removeEventListener = function () {};
+globalThis.dispatchEvent = function (ev) { var l = globalThis.__wl[ev && ev.type] || []; for (var i = 0; i < l.length; i++) { try { l[i](ev); } catch (e) {} } return true; };
+globalThis.__fireWorkerMsg = function (data) {
+  var ev = { type: 'message', data: data };
+  if (typeof globalThis.onmessage === 'function') { try { globalThis.onmessage(ev); } catch (e) {} }
+  var l = globalThis.__wl.message || []; for (var i = 0; i < l.length; i++) { try { l[i](ev); } catch (e) {} }
+};
+// worker-side browser surface — forter probes navigator/platform/etc in workers
+if (!globalThis.navigator) {
+  globalThis.navigator = {
+    platform: 'Win32',
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36 Edg/136.0.0.0',
+    language: 'zh-CN', languages: ['zh-CN', 'zh', 'en-US', 'en'],
+    hardwareConcurrency: 16, deviceMemory: 8, maxTouchPoints: 0,
+    cookieEnabled: true, onLine: true, webdriver: false,
+    vendor: 'Google Inc.', product: 'Gecko', productSub: '20030107',
+    oscpu: 'Windows NT 10.0; Win64; x64', appName: 'Netscape',
+    appVersion: '5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36 Edg/136.0.0.0',
+  };
+}
+`)
+	if pm, ok := goja.AssertFunction(bridge.Get("postMessage")); ok {
+		_ = child.Set("postMessage", func(c goja.FunctionCall) goja.Value {
+			_, _ = pm(bridge, c.Arguments...)
+			return goja.Undefined()
+		})
+	}
+	if _, err := child.RunString(source); err != nil {
+		m.vlog("worker src err:", err)
+		if onError != nil {
+			_, _ = onError(child.GlobalObject(), child.ToValue(err.Error()))
+		}
+	}
+	return child.GlobalObject()
+}
+
+// installRealmBridges registers the sherlock host bridges and runs shim.js in
+// a realm — called for the top realm and every iframe realm.
+func (m *sherlockMint) installRealmBridges(realm *goja.Runtime) {
+	if os.Getenv("ARK_NO_MSGWRAP") != "" {
+		_ = realm.Set("__noMsgWrap", true)
+	}
+	_ = realm.Set("__netRequest", func(call goja.FunctionCall) goja.Value { return m.netRequest(realm, call) })
+	// dynamic import() shim — goja has no import(), sherlock uses it once to
+	// lazy-load FPJS; fetch the UMD build and let it set window.FingerprintJS
+	_ = realm.Set("__dynamicFetch", func(call goja.FunctionCall) goja.Value {
+		src := call.Argument(0).String()
+		cb, _ := goja.AssertFunction(call.Argument(1))
+		atomic.AddInt64(&m.pendingN, 1)
+		go func() {
+			resp := m.doHTTP(netRequestJSON{Method: "GET", URL: src})
+			m.loop.post(func() {
+				defer atomic.AddInt64(&m.pendingN, -1)
+				if resp.Error != "" {
+					_, _ = cb(realm.GlobalObject(), realm.ToValue(resp.Error))
+					return
+				}
+				code, _ := base64.StdEncoding.DecodeString(resp.BodyB64)
+				m.vlog("dynimport loaded", src[:min(len(src), 70)], len(code), "bytes")
+				if _, err := realm.RunScript(src[:min(len(src), 80)], string(code)); err != nil {
+					_, _ = cb(realm.GlobalObject(), realm.ToValue(err.Error()))
+					return
+				}
+				_, _ = cb(realm.GlobalObject(), goja.Null())
+			})
+		}()
+		return goja.Undefined()
+	})
+	_ = realm.Set("__subtle", func(call goja.FunctionCall) goja.Value {
+		out, err := subtleOp(call.Argument(0).String())
+		if err != nil {
+			return realm.ToValue(map[string]any{"error": err.Error()})
+		}
+		return realm.ToValue(map[string]any{"b64": out})
+	})
+	_ = realm.Set("__fortLog", func(call goja.FunctionCall) goja.Value {
+		m.vlog("vm:", call.Argument(0).String())
+		return goja.Undefined()
+	})
+	// __gzip — forter's events body is gzip(+enc); bridge Web CompressionStream
+	// to Go's compress/gzip. {in: b64} → {b64} | {error}
+	_ = realm.Set("__gzip", func(call goja.FunctionCall) goja.Value {
+		raw, err := base64.StdEncoding.DecodeString(call.Argument(0).String())
+		if err != nil {
+			return realm.ToValue(map[string]any{"error": err.Error()})
+		}
+		var buf bytes.Buffer
+		w := gzip.NewWriter(&buf)
+		if _, err := w.Write(raw); err != nil {
+			return realm.ToValue(map[string]any{"error": err.Error()})
+		}
+		if err := w.Close(); err != nil {
+			return realm.ToValue(map[string]any{"error": err.Error()})
+		}
+		return realm.ToValue(map[string]any{"b64": base64.StdEncoding.EncodeToString(buf.Bytes())})
+	})
+	_ = realm.Set("__loadScript", func(call goja.FunctionCall) goja.Value { return m.loadScript(realm, call) })
+	_ = realm.Set("__spawnWorker", func(call goja.FunctionCall) goja.Value { return m.spawnWorker(call) })
+	_ = realm.Set("__postSelf", func(call goja.FunctionCall) goja.Value {
+		m.deliverMessage(realm, call.Argument(0), realm, call.Argument(1).String())
+		return goja.Undefined()
+	})
+	_ = realm.Set("__postUp", func(call goja.FunctionCall) goja.Value {
+		m.deliverMessage(m.vm, call.Argument(0), realm, call.Argument(1).String())
+		return goja.Undefined()
+	})
+	_ = realm.Set("__postIn", func(call goja.FunctionCall) goja.Value {
+		m.deliverMessage(realm, call.Argument(0), m.vm, call.Argument(1).String())
+		return goja.Undefined()
+	})
+	// __fireFrameLoad — frame realm 跑完文档后回调:父 realm 里触发 iframe.onload
+	// (api.js 在 onload 后才向 frame postMessage 配置)
+	_ = realm.Set("__fireFrameLoad", func(call goja.FunctionCall) goja.Value {
+		refJSON := call.Argument(0).String()
+		m.loop.post(func() {
+			_, _ = m.vm.RunString(fmt.Sprintf("__fireScriptLoad(%s)", refJSON))
+		})
+		return goja.Undefined()
+	})
+	if _, err := realm.RunScript(hostScriptName, sherlockShimJS); err != nil {
+		m.vlog("shim err:", err)
+	}
+	_, _ = realm.RunString(`globalThis.postMessage = function (d, o) { globalThis.__postSelf(d, String(o == null ? '*' : o)); };`)
+}
+
+// SherlockMint runs sherlock.min.js in a Firefox-shaped goja realm and returns
+// the emitted sherlockToken plus the vendor cookies it produced.
+func SherlockMint(ctx context.Context, opts SherlockOptions) (*SherlockResult, error) {
+	res, session, err := SherlockStart(ctx, opts)
+	if session != nil {
+		session.Close()
+	}
+	return res, err
+}
+
+// SherlockStart is SherlockMint but returns the live session — keep it open to
+// keep the sherlock session warm (vendor traffic keeps flowing), Extract() the
+// freshest arp per submit, then Close() when done.
+func SherlockStart(ctx context.Context, opts SherlockOptions) (*SherlockResult, *SherlockSession, error) {
+	if opts.SherlockJS == "" {
+		return nil, nil, errors.New("sherlock source empty")
+	}
+	if opts.PageURL == "" {
+		opts.PageURL = "https://firefly.adobe.com/"
+	}
+	if opts.ClientID == "" {
+		opts.ClientID = "clio-playground-web"
+	}
+	m := &sherlockMint{jar: map[string]string{}, opts: opts, log: opts.Log}
+	for _, part := range strings.Split(opts.SeedCookies, ";") {
+		if eq := strings.IndexByte(part, '='); eq > 0 {
+			m.jar[strings.TrimSpace(part[:eq])] = strings.TrimSpace(part[eq+1:])
+		}
+	}
+	transport := &http.Transport{}
+	if opts.Proxy != "" {
+		if u, err := url.Parse(opts.Proxy); err == nil {
+			transport.Proxy = http.ProxyURL(u)
+		}
+	}
+	m.client = &http.Client{Transport: transport, Timeout: 45 * time.Second}
+
+	location, zoneName, err := timeZoneOf(Profile{TimeZone: "Asia/Shanghai", Locale: "zh-CN"})
+	if err != nil {
+		return nil, nil, err
+	}
+	m.loop = newEventLoop()
+	m.state = &hostState{
+		registry:  newHostRegistry(),
+		schedule:  m.loop.schedule,
+		location:  location,
+		zoneName:  zoneName,
+		pending:   &m.pending,
+		cookieGet: m.cookieGet,
+		cookieSet: m.cookieSet,
+		debugMissing: func(name string) {
+			m.vlog("missing:", name)
+		},
+		domScript: domExtendedJavaScript,
+		profile: Profile{
+			PageURL:           opts.PageURL,
+			Locale:            "zh-CN",
+			HasFocus:          true,
+			LocationAllRealms: true,
+			Navigator: map[string]any{
+				"userAgent":           opts.UserAgent,
+				"appName":             "Netscape",
+				"appVersion":          "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36 Edg/136.0.0.0",
+				"platform":            "Win32",
+				"language":            "zh-CN",
+				"languages":           []any{"zh-CN", "zh", "en-US", "en"},
+				"hardwareConcurrency": 16,
+				"deviceMemory":        8,
+				"maxTouchPoints":      0,
+				"onLine":              true,
+				"cookieEnabled":       true,
+				"vendor":              "Google Inc.",
+				"product":             "Gecko",
+				"productSub":          "20030107",
+				"oscpu":               "Windows NT 10.0; Win64; x64",
+				"webdriver":           false,
+			},
+			Screen:   map[string]any{"width": 2560, "height": 1440, "availWidth": 2560, "availHeight": 1400, "colorDepth": 24, "pixelDepth": 24},
+			Window:   map[string]any{"innerWidth": 2560, "innerHeight": 1307, "outerWidth": 2560, "outerHeight": 1440, "devicePixelRatio": 1},
+			Document: map[string]any{},
+		},
+	}
+
+	ready := make(chan error, 1)
+	var readyOnce sync.Once
+	complete := func(e error) { readyOnce.Do(func() { ready <- e }) }
+	if !m.loop.post(func() {
+		vm := goja.New()
+		m.vm = vm
+		if rs, err := newFirefoxRandSource(); err == nil {
+			vm.SetRandSource(rs)
+		}
+		vm.SetMaxCallStackSize(maxCallStackDepth)
+		createIframe := func() *goja.Object {
+			child := vm.NewRealm()
+			child.SetMaxCallStackSize(maxCallStackDepth)
+			if rs, err := newFirefoxRandSource(); err == nil {
+				child.SetRandSource(rs)
+			}
+			if _, err := m.state.installRealmHost(child, "frame", nil); err != nil {
+				panic(child.NewGoError(err))
+			}
+			child.SetEvalTransformer(m.state.registry.evalTransformer(child, false))
+			m.installRealmBridges(child)
+			// frame postMessage → parent / parent → frame wiring
+			_, _ = child.RunString(`
+				globalThis.postMessage = function (d, o) { globalThis.__postIn(d, String(o == null ? '*' : o)); };
+				try { if (typeof parent !== 'undefined' && parent && parent !== window) {
+					const _pp = parent.postMessage;
+					parent.postMessage = function (d, o) { globalThis.__postUp(d, String(o == null ? '*' : o)); };
+				} } catch (e) {}
+			`)
+			return child.GlobalObject()
+		}
+		api, err := m.state.installRealmHost(vm, "top", createIframe)
+		if err != nil {
+			complete(err)
+			return
+		}
+		m.state.topAPI = api
+		vm.SetEvalTransformer(m.state.registry.evalTransformer(vm, false))
+		m.installRealmBridges(vm)
+		// amsFeatures + instantiate sherlock + drive arkose ourselves
+		if _, err := vm.RunString(sherlockBootScript(opts)); err != nil {
+			m.vlog("boot err:", err)
+		}
+		sherlockSrc := strings.Replace(opts.SherlockJS, "import(b)", "__dynamicImport(b)", 1)
+		if _, err := vm.RunScript("sherlock.min.js", sherlockSrc); err != nil {
+			m.vlog("sherlock threw:", err)
+		}
+		if _, err := vm.RunString(sherlockInstantiateScript(opts)); err != nil {
+			m.vlog("instantiate err:", err)
+		}
+		if v, err := vm.RunString("typeof window.__sherlock"); err != nil || v.String() == "undefined" {
+			complete(errors.New("sherlock did not instantiate"))
+			return
+		}
+		complete(nil)
+	}) {
+		m.loop.close()
+		return nil, nil, errors.New("sherlock event loop not started")
+	}
+	select {
+	case err := <-ready:
+		if err != nil {
+			m.loop.close()
+			return nil, nil, err
+		}
+	case <-ctx.Done():
+		m.loop.close()
+		return nil, nil, ctx.Err()
+	}
+
+	// pump: keep the LAST emitted token — sherlock emits incrementally as
+	// vendor tokens land (sid+ftr → +ark → +bfp). Runs the same drives the
+	// node pump used: heartbeat events, periodic arkose kicks, and the GT2
+	// bypass that posts the session itself when api.js stalls before it.
+	result := &SherlockResult{}
+	pumpStart := time.Now()
+	deadline := pumpStart.Add(3 * time.Minute)
+	tokenCh := make(chan string, 1)
+	var mu sync.Mutex
+	lastTok, lastTokAt := "", time.Now()
+	fullAt := pumpStart.Add(60 * time.Second)
+	lastBeat, lastKick := time.Time{}, time.Time{}
+	gt2Tried := false
+	var poll func()
+	poll = func() {
+		elapsed := time.Since(pumpStart)
+		if elapsed > 3*time.Second && time.Since(lastBeat) > 3*time.Second {
+			lastBeat = time.Now()
+			_, _ = m.vm.RunString(`
+				try { window.dispatchEvent(new Event('focus')); } catch(e){}
+				try { document.dispatchEvent(new Event('mousemove')); } catch(e){}
+			`)
+		}
+		if elapsed > 8*time.Second && time.Since(lastKick) > 15*time.Second {
+			lastKick = time.Now()
+			if out, err := m.vm.RunString(arkKickScript); err == nil {
+				m.vlog("ark kick:", out.String())
+			}
+		}
+		if !gt2Tried && elapsed > 15*time.Second {
+			if st, err := m.vm.RunString(arkStateScript); err == nil && st != nil && st.String() != "" && st.String() != "null" {
+				m.vlog("ark state:", st.String()[:min(len(st.String()), 6500)])
+				var state map[string]any
+				if json.Unmarshal([]byte(st.String()), &state) == nil {
+					init, _ := state["init"].(bool)
+					enc, _ := state["enc"].(string)
+					pk, _ := state["pk"].(string)
+					sess, _ := state["session"].(string)
+					if init && enc != "" && pk != "" && sess == "" {
+						gt2Tried = true
+						go m.gt2Bypass(state)
+					}
+				}
+			}
+		}
+		v := m.vm.Get("__sherlockToken")
+		if v != nil && !goja.IsUndefined(v) && v.String() != "" && v.String() != "null" {
+			tok := v.String()
+			if ark := m.vm.Get("__arkToken"); ark != nil && !goja.IsUndefined(ark) && ark.String() != "" {
+				if inner, err := base64.StdEncoding.DecodeString(tok); err == nil {
+					var fields map[string]string
+					if json.Unmarshal(inner, &fields) == nil && fields["ark"] != ark.String() {
+						fields["ark"] = ark.String()
+						if re, err := json.Marshal(fields); err == nil {
+							tok = base64.StdEncoding.EncodeToString(re)
+						}
+					}
+				}
+			}
+			mu.Lock()
+			if tok != lastTok {
+				lastTok, lastTokAt = tok, time.Now()
+			}
+			mu.Unlock()
+			if inner, err := base64.StdEncoding.DecodeString(tok); err == nil {
+				var fields map[string]string
+				if json.Unmarshal(inner, &fields) == nil && fields["sid"] != "" && fields["ftr"] != "" && fields["ark"] != "" && fields["bfp"] != "" {
+					select {
+					case tokenCh <- tok:
+					default:
+					}
+					return
+				}
+			}
+		}
+		mu.Lock()
+		quiet := time.Since(lastTokAt) > 12*time.Second && lastTok != ""
+		mu.Unlock()
+		if quiet && time.Now().After(fullAt) {
+			mu.Lock()
+			select {
+			case tokenCh <- lastTok:
+			default:
+			}
+			mu.Unlock()
+			return
+		}
+		m.state.schedule(400*time.Millisecond, func() {
+			if time.Now().After(deadline) {
+				return
+			}
+			m.loop.post(poll)
+		})
+	}
+	m.loop.post(func() { poll() })
+	select {
+	case tok := <-tokenCh:
+		result.Token = tok
+	case <-time.After(time.Until(deadline)):
+	case <-ctx.Done():
+		m.loop.close()
+		return nil, nil, ctx.Err()
+	}
+	// settle so vendor cookies land, then collect — keep the session warm: the
+	// caller Extract()s per submit and Close()es when the account rotates
+	for w := 0; w < 200 && atomic.LoadInt64(&m.pendingN) > 0; w++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	time.Sleep(2 * time.Second)
+	result.Forter = m.jarGet("forterToken")
+	result.Arkose = m.jarGet("arkose")
+	result.BFP = m.jarGet("bfp")
+	result.Cookies = m.cookieGet()
+	session := &SherlockSession{mint: m, result: result}
+	if extracted, err := session.Extract(); err == nil {
+		session.result = extracted
+	}
+	return session.result, session, nil
+}
+
+// arkStateScript dumps the io state needed to drive the GT2 POST ourselves.
+const arkStateScript = `
+(function () {
+  const api = globalThis[Object.keys(globalThis).find(function(k){return /^arkoseLabsClientApi/.test(k)})];
+  const io = api && api.state;
+  if (!io) return null;
+  let fp = null;
+  try { fp = io.fp && io.fp.f ? JSON.stringify(io.fp.f).slice(0, 6000) : (io.fp ? JSON.stringify(io.fp).slice(0, 3000) : null); } catch (_) {}
+  return JSON.stringify({
+    init: io.isSessionInitializing, token: io.token, session: io.session,
+    fpSet: !!(io.fp && io.fp.f), enc: io.encryptedFPData, fp,
+    pk: io.publicKey, mode: io.config && io.config.mode,
+    lang: io.config && io.config.language, data: io.config && io.config.data,
+    theme: io.config && io.config.styleTheme, nosup: io.config && io.config.noSuppress,
+    edge: io.config && io.config.edgeSessionId,
+    ua: navigator.userAgent, origin: (window.location && window.location.origin) || '',
+  });
+})()`
+
+// arkKickScript periodically nudges the arkose session — inline mode waits on
+// user interaction that never comes in the VM.
+const arkKickScript = `
+(function () {
+  const out = [];
+  const api = globalThis[Object.keys(globalThis).find(function(k){return /^arkoseLabsClientApi/.test(k)})];
+  if (globalThis.__arkResets === undefined) globalThis.__arkResets = 0;
+  if (api && !globalThis.__arkNoReset && globalThis.__arkResets < 2 && globalThis.__arkKickCount >= 2) {
+    globalThis.__arkResets++;
+    for (const fn of ['forceReset', 'resetOnReady', 'initSession', 'publicRunEnforcement', 'processPendingOperation', 'main']) {
+      try { api[fn] && api[fn](); out.push(fn); } catch (e) { out.push(fn + ' err ' + e.message); }
+    }
+  }
+  globalThis.__arkKickCount = (globalThis.__arkKickCount || 0) + 1;
+  if (!globalThis.__si) return 'no-si ' + out.join(',');
+  if (!globalThis.__fedSdk && typeof globalThis.__si.dataResponse === 'function') {
+    globalThis.__fedSdk = true;
+    try { globalThis.__si.dataResponse(btoa(JSON.stringify({ timestamp: Date.now(), fp: {} }))); out.push('dataResponse'); } catch (e) { out.push('dataResp err ' + e.message); }
+  }
+  try { globalThis.__si.run && globalThis.__si.run(); out.push('si.run()'); }
+  catch (e) { out.push('run err ' + e.message); }
+  return out.join(' | ') || 'noop';
+})()`
+
+// gt2Bypass posts the arkose session to /fc/gt2 directly and injects the
+// token back into the io state — runs off the loop, posts results back.
+func (m *sherlockMint) gt2Bypass(state map[string]any) {
+	enc, _ := state["enc"].(string)
+	pk, _ := state["pk"].(string)
+	ua, _ := state["ua"].(string)
+	origin, _ := state["origin"].(string)
+	if origin == "" {
+		origin = "https://firefly.adobe.com"
+	}
+	mode, _ := state["mode"].(string)
+	if mode == "" {
+		mode = "inline"
+	}
+	theme, _ := state["theme"].(string)
+	if theme == "" {
+		theme = "light"
+	}
+	params := url.Values{
+		"c":            {enc},
+		"public_key":   {pk},
+		"site":         {origin},
+		"userbrowser":  {ua},
+		"capi_version": {"4.6.0"},
+		"capi_mode":    {mode},
+		"style_theme":  {theme},
+		"rnd":          {fmt.Sprint(0.5 + float64(time.Now().UnixNano()%50000)/100000)},
+	}
+	if lang, _ := state["lang"].(string); lang != "" {
+		params.Set("language", lang)
+	}
+	if nosup, _ := state["nosup"].(string); nosup != "" {
+		params.Set("nosuppress", nosup)
+	}
+	if edge, _ := state["edge"].(string); edge != "" {
+		params.Set("edge_session_id", edge)
+	}
+	if data, ok := state["data"].(map[string]any); ok {
+		for k, v := range data {
+			params.Set(fmt.Sprintf("data[%s]", k), fmt.Sprint(v))
+		}
+	}
+	gt2URL := fmt.Sprintf("https://arks-client.adobe.com/fc/gt2/public_key/%s", pk)
+	m.vlog("gt2 bypass POST", gt2URL)
+	resp := m.doHTTP(netRequestJSON{
+		Method: "POST",
+		URL:    gt2URL,
+		Headers: map[string]string{
+			"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+			"ark-build-id": "9fdbbdc3-859f-44ba-8334-229c279a79f1",
+		},
+		BodyB64: base64.StdEncoding.EncodeToString([]byte(params.Encode())),
+	})
+	m.vlog("gt2 resp:", resp.Status, resp.BodyText[:min(len(resp.BodyText), 200)])
+	var j map[string]any
+	if json.Unmarshal([]byte(resp.BodyText), &j) != nil {
+		return
+	}
+	token, _ := j["token"].(string)
+	if token == "" {
+		return
+	}
+	tokenJSON, _ := json.Marshal(token)
+	respJSON, _ := json.Marshal(map[string]any(j))
+	m.loop.post(func() {
+		_, _ = m.vm.RunString(fmt.Sprintf(`(function(){
+  globalThis.__arkToken = %s;
+  try {
+    const api = globalThis[Object.keys(globalThis).find(function(k){return /^arkoseLabsClientApi/.test(k)})];
+    if (api && api.state) { api.state.token = %s; api.state.session = %s; }
+    if (api && api.eventFunctions && api.eventFunctions.onCompleted) { try { api.eventFunctions.onCompleted(%s); } catch(_){} }
+    if (api && api.onComplete) { try { api.onComplete(%s); } catch(_){} }
+  } catch (_) {}
+  __fortLog('gt2 bypass token len=' + %s.length);
+})()`, tokenJSON, tokenJSON, respJSON, respJSON, respJSON, tokenJSON))
+	})
+}
+
+func sherlockBootScript(opts SherlockOptions) string {
+	return `window.amsFeatures = [
+  'enable-forter-fingerprinter','enable-arkose-fingerprinter','enable-bfp-fingerprinter',
+  'enable-new-arkose-urls','ams_migrate_sherlock_js','bfp-cache-enabled','fpjs-proxy-v2',
+  'use-internal-bfp-script','emit-vendors-loaded','enable-vendor-registry','forter-preconnect',
+];
+globalThis.__sherlockToken = null;
+globalThis.__vendorTokens = {};
+try {
+  const pdfMime = { type: 'application/pdf', suffixes: 'pdf', description: 'Portable Document Format', enabledPlugin: null };
+  const mkPlugin = (name, filename, desc) => {
+    const p = { name, filename, description: desc, length: 1, 0: Object.assign({}, pdfMime) };
+    p[0].enabledPlugin = p;
+    p.item = i => p[i] || null;
+    p.namedItem = n => (p[0] && p[0].type === n ? p[0] : null);
+    return p;
+  };
+  const plugins = [
+    mkPlugin('PDF Viewer', 'internal-pdf-viewer', 'Portable Document Format'),
+    mkPlugin('Chrome PDF Viewer', 'internal-pdf-viewer', 'Portable Document Format'),
+    mkPlugin('Chromium PDF Viewer', 'internal-pdf-viewer', 'Portable Document Format'),
+    mkPlugin('Microsoft Edge PDF Viewer', 'internal-pdf-viewer', 'Portable Document Format'),
+    mkPlugin('WebKit built-in PDF', 'internal-pdf-viewer', 'Portable Document Format'),
+  ];
+  plugins.item = i => plugins[i] || null;
+  plugins.namedItem = n => plugins.find(p => p.name === n) || null;
+  plugins.refresh = () => {};
+  plugins[Symbol.iterator] = plugins.values = function* () { yield* plugins.slice(0, 5); };
+  Object.defineProperty(navigator, 'plugins', { get: () => plugins, configurable: true });
+} catch (e) {}
+try {
+  const def = (k, v) => { try { Object.defineProperty(navigator, k, { get: () => v, configurable: true, enumerable: true }); } catch (e) {} };
+  const brands = [{ brand: 'Microsoft Edge', version: '136' }, { brand: 'Chromium', version: '136' }, { brand: 'Not.A/Brand', version: '99' }];
+  const high = { architecture: 'x86', bitness: '64', brands, fullVersionList: [{ brand: 'Microsoft Edge', version: '136.0.3240.64' }, { brand: 'Chromium', version: '136.0.7103.93' }, { brand: 'Not.A/Brand', version: '99.0.0.0' }], mobile: false, model: '', platform: 'Windows', platformVersion: '10.0.0', uaFullVersion: '136.0.3240.64', wow64: false };
+  const uad = { brands, mobile: false, platform: 'Windows', getHighEntropyValues: (hints) => { const o = { brands, mobile: false, platform: 'Windows' }; for (const h of hints || []) if (h in high) o[h] = high[h]; return Promise.resolve(o); }, toJSON: () => ({ brands, mobile: false, platform: 'Windows' }) };
+  def('userAgentData', uad);
+  def('deviceMemory', 8);
+  def('connection', { effectiveType: '4g', rtt: 50, downlink: 10, saveData: false, type: undefined, addEventListener() {}, removeEventListener() {} });
+  def('pdfViewerEnabled', true);
+  def('doNotTrack', null);
+  try { document.title = 'Adobe Firefly'; } catch (e) {}
+} catch (e) {}
+globalThis.__dynamicImport = function (b) {
+  return new Promise(function (resolve, reject) {
+    if (window.FingerprintJS && window.FingerprintJS.load) { resolve(window.FingerprintJS); return; }
+    __dynamicFetch(b, function (err) {
+      if (err) { reject(err); return; }
+      resolve(window.FingerprintJS || {});
+    });
+  });
+};
+(function () {
+  let _sd = null;
+  function wrapSi(si) {
+    if (!si || typeof si !== 'object' || si.__wrapped) return si;
+    try {
+      si.__wrapped = true;
+      for (const k of Object.keys(si)) {
+        if (typeof si[k] === 'function') {
+          const orig = si[k];
+          si[k] = function () { const a = Array.prototype.slice.call(arguments); try { globalThis.__fortLog('si.' + k + '() args=' + JSON.stringify(a).slice(0, 200)); } catch (_) {} return orig.apply(si, a); };
+        }
+      }
+    } catch (e) {}
+    return si;
+  }
+  Object.defineProperty(globalThis, 'setupDetection', {
+    get: function () { return _sd; },
+    set: function (f) {
+      _sd = typeof f === 'function' ? function () {
+        const args = Array.prototype.slice.call(arguments);
+        try { globalThis.__fortLog('setupDetection CALLED'); } catch (_) {}
+        try {
+          if (args[0]) {
+            wrapSi(args[0]);
+            globalThis.__si = args[0];
+            try {
+              args[0].setConfig({
+                selector: '#arkose-detection-button',
+                mode: 'inline',
+                data: {},
+                onReady: function () {
+                  try { globalThis.__fortLog('arkose onReady'); } catch (_) {}
+                  if (!globalThis.__noRun) {
+                    try { args[0].run(); globalThis.__fortLog('onReady->run() done'); }
+                    catch (e) { globalThis.__fortLog('onReady->run err ' + (e && e.message || e)); }
+                  }
+                },
+                onCompleted: function (t) {
+                  try { globalThis.__arkToken = (t && (t.token || t)) || ''; globalThis.__fortLog('arkose onCompleted tok=' + String(globalThis.__arkToken).slice(0, 80)); } catch (_) {}
+                },
+                onSuppress: function () { try { globalThis.__fortLog('arkose onSuppress'); } catch (_) {} },
+                onError: function (e) { try { globalThis.__fortLog('arkose onError ' + JSON.stringify(e).slice(0, 200)); } catch (_) {} },
+                onDataRequest: function () { try { globalThis.__fortLog('arkose onDataRequest'); } catch (_) {} },
+              });
+              globalThis.__fortLog('self setConfig done');
+            } catch (e) { globalThis.__fortLog('self drive err ' + (e && e.stack || e).slice(0, 300)); }
+          }
+        } catch (e) {}
+        return undefined;
+      } : f;
+    },
+    configurable: true,
+  });
+})();`
+}
+
+func sherlockInstantiateScript(opts SherlockOptions) string {
+	clientID, _ := json.Marshal(opts.ClientID)
+	return fmt.Sprintf(`
+try {
+  const cfg = {
+    clientId: %s,
+    prodEnv: true,
+    pageName: 'generate/image',
+    features: window.amsFeatures,
+    vendors: ['forter', 'arkose', 'bfp', 'fpjs'],
+    vendorOverrides: {
+      arkose: [{ key: 'api_key', value: 'BBCC314C-4937-4CCD-B0A3-FDF0F0F7603C' }],
+    },
+    tokenCallback: function (tok) {
+      globalThis.__sherlockToken = tok;
+      __fortLog('sherlockToken emitted len=' + String(tok).length);
+    },
+    successCallback: function () { __fortLog('sherlock success'); },
+    errorCallback: function (e) { __fortLog('sherlock error: ' + JSON.stringify(e).slice(0, 300)); },
+    logging: true,
+  };
+  window.__sherlock = new window.SherlockSdk.Sherlock(cfg);
+  __fortLog('sherlock instantiated');
+} catch (e) {
+  __fortLog('sherlock ctor err: ' + (e && e.stack || e));
+}
+for (const t of ['DOMContentLoaded', 'load', 'pageshow']) {
+  try { document.dispatchEvent(new Event(t)); } catch (e) {}
+  try { window.dispatchEvent(new Event(t)); } catch (e) {}
+}`, clientID)
+}

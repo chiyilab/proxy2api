@@ -19,6 +19,10 @@ func ResolveModelSpec(modelID string) modelSpec {
 	if v == "gpt-image-2" {
 		v = "2"
 	}
+	// 探测用:id@ver 直传,如 flux@fluxPro / gpt-image@flux
+	if i := strings.IndexByte(v, '@'); i > 0 {
+		return modelSpec{UpstreamModelID: v[:i], UpstreamModelVersion: v[i+1:]}
+	}
 	return modelSpec{UpstreamModelID: "gpt-image", UpstreamModelVersion: v}
 }
 
@@ -39,9 +43,8 @@ func BuildImagePayloadCandidates(modelID, prompt, aspectRatio, outputResolution 
 	resolution := strings.ToUpper(defaultString(outputResolution, "2K"))
 	size := getSize(gptImageSize, resolution, ratio, "1:1")
 
-	// 抓包形态(adobe2api-plus):顶层 size 是 {width,height} 对象 +
-	// outputResolution 档位 + modelSpecificPayload.size 是 "WxH" 字符串;
-	// detailLevel 官网映射 low:1/medium:3/high:5,默认 3。
+	// 真实浏览器 200 报文:modelSpecificPayload 空对象 + 顶层 size:{width,height}
+	// 像素尺寸由档位表给(1K/2K/4K × 比例)
 	base := map[string]any{
 		"modelId":              spec.UpstreamModelID,
 		"modelVersion":         spec.UpstreamModelVersion,
@@ -51,14 +54,12 @@ func BuildImagePayloadCandidates(modelID, prompt, aspectRatio, outputResolution 
 		"output":               map[string]any{"storeInputs": true},
 		"referenceBlobs":       []any{},
 		"generationMetadata":   map[string]any{"module": "text2image", "submodule": "ff-image-generate"},
-		"modelSpecificPayload": map[string]any{"size": sizeString(size)},
-		"outputResolution":     resolution,
+		"modelSpecificPayload": map[string]any{},
 		"generationSettings":   map[string]any{"detailLevel": 3},
 		"size":                 map[string]int{"width": size[0], "height": size[1]},
 		"caiClaimVersion":      2,
 	}
 	auto := cloneMap(base)
-	auto["modelSpecificPayload"] = map[string]any{"size": "auto"}
 	auto["seeds"] = []int{rand.Intn(999999)}
 	if len(blobIDs) == 0 {
 		return []map[string]any{base, auto}

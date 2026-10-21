@@ -21,9 +21,10 @@ const (
 var ErrAdobeCookieEmpty = errors.New("cookie is empty")
 
 type CookieExchangeResult struct {
-	AccessToken string
-	ExpiresIn   int
-	Raw         map[string]any
+	AccessToken  string
+	ExpiresIn    int
+	Raw          map[string]any
+	ExpressToken string // projectx_webapp token —— 3p 提交通道用
 }
 
 func ExchangeCookieToAccessToken(ctx context.Context, client *http.Client, cookie string) (*CookieExchangeResult, error) {

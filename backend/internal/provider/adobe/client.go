@@ -3,6 +3,7 @@ package adobe
 import (
 	"bytes"
 	"context"
+	cryptorand "crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -74,7 +75,7 @@ type Client struct {
 
 func NewClient(apiKey, proxy string) *Client {
 	return &Client{
-		apiKey: defaultString(apiKey, clientID),
+		apiKey: defaultString(apiKey, clioClientID),
 		proxy:  strings.TrimSpace(proxy),
 	}
 }
@@ -95,6 +96,18 @@ func (c *Client) SetProxy(proxy string) {
 	c.proxy = strings.TrimSpace(proxy)
 }
 
+// newUUID:x-request-id 的 uuid v4(浏览器侧由 crypto.randomUUID 产出)。
+func newUUID() string {
+	var b [16]byte
+	if _, err := cryptorand.Read(b[:]); err != nil {
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
 func (c *Client) ExchangeCookie(ctx context.Context, cookie string) (*CookieExchangeResult, error) {
 	sess, err := c.newDirectTLSClient()
 	if err != nil {
@@ -109,9 +122,15 @@ const uploadMaxRetries = 5
 // UploadImage 上传参考图拿 blob id。瞬时失败原地重试 uploadMaxRetries 次；
 // 参考图上传走本机 IP（同 image2api 行为）。
 func (c *Client) UploadImage(ctx context.Context, token string, content []byte, contentType string) (string, error) {
-	body, err, retryable := c.uploadImageOnce(ctx, token, content, contentType)
+	return c.UploadImageWithCookie(ctx, token, "", content, contentType)
+}
+
+// UploadImageWithCookie 同 UploadImage,携带提交 Cookie(账号会话 + ARP 会话
+// 的 forter 设备 cookie)——服务端按 cookie 校验 ARP 会话归属。
+func (c *Client) UploadImageWithCookie(ctx context.Context, token, cookie string, content []byte, contentType string) (string, error) {
+	body, err, retryable := c.uploadImageOnce(ctx, token, cookie, content, contentType)
 	for attempt := 0; err != nil && retryable && attempt < uploadMaxRetries && ctx.Err() == nil; attempt++ {
-		body, err, retryable = c.uploadImageOnce(ctx, token, content, contentType)
+		body, err, retryable = c.uploadImageOnce(ctx, token, cookie, content, contentType)
 	}
 	if err != nil {
 		return "", err
@@ -148,7 +167,7 @@ func blobIDFromUploadPayload(payload map[string]any) string {
 	return ""
 }
 
-func (c *Client) uploadImageOnce(ctx context.Context, token string, content []byte, contentType string) ([]byte, error, bool) {
+func (c *Client) uploadImageOnce(ctx context.Context, token, cookie string, content []byte, contentType string) ([]byte, error, bool) {
 	sess, err := c.newDirectTLSClient()
 	if err != nil {
 		return nil, err, false
@@ -170,8 +189,12 @@ func (c *Client) uploadImageOnce(ctx context.Context, token string, content []by
 			"x-api-key",
 			"content-type",
 			"accept",
+			"cookie",
 			"user-agent",
 		},
+	}
+	if cookie = strings.TrimSpace(cookie); cookie != "" {
+		req.Header.Set("cookie", cookie)
 	}
 
 	resp, err := sess.client.Do(req)
@@ -201,7 +224,7 @@ func (c *Client) uploadImageOnce(ctx context.Context, token string, content []by
 
 // GenerateImage 提交 → 轮询 → 下载。arp 由调用方按账号注入（VM 新铸的
 // sherlockToken）；提交走代理，轮询/下载走本机。返回图片字节 + meta。
-func (c *Client) GenerateImage(ctx context.Context, token, arp, modelID, prompt, aspectRatio, resolution string, blobIDs []string, downloadResult bool) ([]byte, map[string]any, error) {
+func (c *Client) GenerateImage(ctx context.Context, token, arp, cookie, modelID, prompt, aspectRatio, resolution string, blobIDs []string, downloadResult bool) ([]byte, map[string]any, error) {
 	submitSess, err := c.newTLSClient()
 	if err != nil {
 		return nil, nil, err
@@ -215,7 +238,7 @@ func (c *Client) GenerateImage(ctx context.Context, token, arp, modelID, prompt,
 	var lastErr error
 	candidates := BuildImagePayloadCandidates(modelID, prompt, aspectRatio, resolution, blobIDs)
 	for _, payload := range candidates {
-		respBody, pollURL, err := c.submitImage(ctx, submitSess, token, arp, prompt, submitURL, payload)
+		respBody, pollURL, err := c.submitImage(ctx, submitSess, token, arp, cookie, prompt, submitURL, payload)
 		if err == nil {
 			meta, data, pollErr := c.pollImage(ctx, pollSess, token, pollURL, downloadResult)
 			if pollErr != nil {
@@ -406,7 +429,7 @@ func (c *Client) FetchCreditsBalance(ctx context.Context, token string) (map[str
 	}, nil
 }
 
-func (c *Client) submitImage(ctx context.Context, sess *tlsSession, token, arp, prompt, endpoint string, payload map[string]any) ([]byte, string, error) {
+func (c *Client) submitImage(ctx context.Context, sess *tlsSession, token, arp, cookie, prompt, endpoint string, payload map[string]any) ([]byte, string, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, "", err
@@ -416,16 +439,24 @@ func (c *Client) submitImage(ctx context.Context, sess *tlsSession, token, arp, 
 		return nil, "", err
 	}
 	req = req.WithContext(ctx)
+	// 通道按 token 的 client_id 选:clio → firefly.adobe.com 头;
+	// projectx → new.express.adobe.com 头。x-api-key 与 token 同族。
+	submitKey, submitOrigin := c.apiKey, "https://firefly.adobe.com"
+	if decodeJWTPayload(token)["client_id"] == clientID {
+		submitKey, submitOrigin = clientID, "https://new.express.adobe.com"
+	}
 	req.Header = http.Header{
 		"authorization":      {"Bearer " + strings.TrimSpace(token)},
-		"x-api-key":          {c.apiKey},
+		"x-api-key":          {submitKey},
 		"x-arp-session-id":   {c.arpSessionID(token, arp)},
+		"x-product":          {submitKey},
+		"x-request-id":       {newUUID()},
 		"content-type":       {"application/json"},
 		"accept":             {"*/*"},
 		"accept-language":    {"zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6"},
-		"origin":             {"https://firefly.adobe.com"},
+		"origin":             {submitOrigin},
 		"priority":           {"u=1, i"},
-		"referer":            {"https://firefly.adobe.com/"},
+		"referer":            {submitOrigin + "/"},
 		"sec-ch-ua":          {sess.fp.secCHUA},
 		"sec-ch-ua-mobile":   {"?0"},
 		"sec-ch-ua-platform": {sess.fp.platform},
@@ -439,6 +470,7 @@ func (c *Client) submitImage(ctx context.Context, sess *tlsSession, token, arp, 
 			"accept-language",
 			"authorization",
 			"content-type",
+			"cookie",
 			"origin",
 			"priority",
 			"referer",
@@ -452,7 +484,12 @@ func (c *Client) submitImage(ctx context.Context, sess *tlsSession, token, arp, 
 			"x-api-key",
 			"x-arp-session-id",
 			"x-nonce",
+			"x-product",
+			"x-request-id",
 		},
+	}
+	if cookie = strings.TrimSpace(cookie); cookie != "" {
+		req.Header.Set("cookie", cookie)
 	}
 	if nonce := buildSubmitNonce(token, prompt); nonce != "" {
 		req.Header.Set("x-nonce", nonce)
@@ -528,9 +565,10 @@ func (c *Client) pollImage(ctx context.Context, sess *tlsSession, token, pollURL
 		req = req.WithContext(ctx)
 		req.Header = http.Header{
 			"authorization": {"Bearer " + strings.TrimSpace(token)},
+			"x-api-key":     {c.apiKey},
 			"accept":        {"*/*"},
-			"origin":        {"https://new.express.adobe.com"},
-			"referer":       {"https://new.express.adobe.com/"},
+			"origin":        {"https://firefly.adobe.com"},
+			"referer":       {"https://firefly.adobe.com/"},
 			"user-agent":    {sess.fp.userAgent},
 			http.HeaderOrderKey: {
 				"authorization",
@@ -538,6 +576,7 @@ func (c *Client) pollImage(ctx context.Context, sess *tlsSession, token, pollURL
 				"origin",
 				"referer",
 				"user-agent",
+				"x-api-key",
 			},
 		}
 
@@ -758,16 +797,18 @@ func exchangeCookieWithTLSClient(ctx context.Context, sess *tlsSession, cookie s
 	if clioPayload, err := doCookieExchange(ctx, sess, cookie, clioBody, "https://firefly.adobe.com"); err == nil {
 		if clioToken := strings.TrimSpace(stringValue(clioPayload["access_token"])); clioToken != "" {
 			return &CookieExchangeResult{
-				AccessToken: clioToken,
-				ExpiresIn:   intValue(clioPayload["expires_in"]),
-				Raw:         clioPayload,
+				AccessToken:  clioToken,
+				ExpiresIn:    intValue(clioPayload["expires_in"]),
+				Raw:          clioPayload,
+				ExpressToken: token,
 			}, nil
 		}
 	}
 	return &CookieExchangeResult{
-		AccessToken: token,
-		ExpiresIn:   intValue(payload["expires_in"]),
-		Raw:         payload,
+		AccessToken:  token,
+		ExpiresIn:    intValue(payload["expires_in"]),
+		Raw:          payload,
+		ExpressToken: token,
 	}, nil
 }
 
