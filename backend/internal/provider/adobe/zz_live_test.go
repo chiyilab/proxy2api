@@ -401,6 +401,22 @@ func TestLiveManualARP(t *testing.T) {
 	`); derr == nil {
 		t.Logf("ftr globals: %v", dump)
 	}
+	// forter /events 可能挂卸载冲刷:补 visibilitychange/pagehide/unload 让队列排空
+	if _, ferr := sess.Eval(`
+		(function(){
+			const evs = ['visibilitychange','pagehide','beforeunload','unload'];
+			for (const t of evs) {
+				try { const ev = { type: t }; document.dispatchEvent && document.dispatchEvent(ev); } catch(_) {}
+				try { window.dispatchEvent({ type: t }); } catch(_) {}
+				try { (globalThis.dispatchEvent || function(){})({ type: t }); } catch(_) {}
+			}
+			try { document.dispatchEvent && document.dispatchEvent({ type: 'readystatechange' }); } catch(_) {}
+			return 'flushed';
+		})()
+	`); ferr != nil {
+		t.Logf("unload flush eval err: %v", ferr)
+	}
+	time.Sleep(5 * time.Second)
 	e, _ := sess.Extract()
 	emitWpt := func(dev string) {
 		now := time.Now()
