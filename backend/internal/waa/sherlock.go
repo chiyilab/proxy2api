@@ -437,11 +437,15 @@ func SherlockStart(ctx context.Context, opts SherlockOptions) (*SherlockResult, 
 		pending:   &m.pending,
 		cookieGet: m.cookieGet,
 		cookieSet: m.cookieSet,
+		debugMissing: func(name string) {
+			m.vlog("missing:", name)
+		},
 		domScript: domExtendedJavaScript,
 		profile: Profile{
-			PageURL:  opts.PageURL,
-			Locale:   "zh-CN",
-			HasFocus: true,
+			PageURL:           opts.PageURL,
+			Locale:            "zh-CN",
+			HasFocus:          true,
+			LocationAllRealms: true,
 			Navigator: map[string]any{
 				"userAgent":           opts.UserAgent,
 				"appName":             "Netscape",
@@ -567,6 +571,7 @@ func SherlockStart(ctx context.Context, opts SherlockOptions) (*SherlockResult, 
 		}
 		if !gt2Tried && elapsed > 15*time.Second {
 			if st, err := m.vm.RunString(arkStateScript); err == nil && st != nil && st.String() != "" && st.String() != "null" {
+				m.vlog("ark state:", st.String()[:min(len(st.String()), 6500)])
 				var state map[string]any
 				if json.Unmarshal([]byte(st.String()), &state) == nil {
 					init, _ := state["init"].(bool)
@@ -656,12 +661,14 @@ func SherlockStart(ctx context.Context, opts SherlockOptions) (*SherlockResult, 
 // arkStateScript dumps the io state needed to drive the GT2 POST ourselves.
 const arkStateScript = `
 (function () {
-  const api = globalThis.arkoseLabsClientApi4a6f461a;
+  const api = globalThis[Object.keys(globalThis).find(function(k){return /^arkoseLabsClientApi/.test(k)})];
   const io = api && api.state;
   if (!io) return null;
+  let fp = null;
+  try { fp = io.fp && io.fp.f ? JSON.stringify(io.fp.f).slice(0, 6000) : (io.fp ? JSON.stringify(io.fp).slice(0, 3000) : null); } catch (_) {}
   return JSON.stringify({
     init: io.isSessionInitializing, token: io.token, session: io.session,
-    fpSet: !!(io.fp && io.fp.f), enc: io.encryptedFPData,
+    fpSet: !!(io.fp && io.fp.f), enc: io.encryptedFPData, fp,
     pk: io.publicKey, mode: io.config && io.config.mode,
     lang: io.config && io.config.language, data: io.config && io.config.data,
     theme: io.config && io.config.styleTheme, nosup: io.config && io.config.noSuppress,
@@ -675,7 +682,7 @@ const arkStateScript = `
 const arkKickScript = `
 (function () {
   const out = [];
-  const api = globalThis.arkoseLabsClientApi4a6f461a;
+  const api = globalThis[Object.keys(globalThis).find(function(k){return /^arkoseLabsClientApi/.test(k)})];
   if (globalThis.__arkResets === undefined) globalThis.__arkResets = 0;
   if (api && globalThis.__arkResets < 2 && globalThis.__arkKickCount >= 2) {
     globalThis.__arkResets++;
@@ -762,7 +769,7 @@ func (m *sherlockMint) gt2Bypass(state map[string]any) {
 		_, _ = m.vm.RunString(fmt.Sprintf(`(function(){
   globalThis.__arkToken = %s;
   try {
-    const api = globalThis.arkoseLabsClientApi4a6f461a;
+    const api = globalThis[Object.keys(globalThis).find(function(k){return /^arkoseLabsClientApi/.test(k)})];
     if (api && api.state) { api.state.token = %s; api.state.session = %s; }
     if (api && api.eventFunctions && api.eventFunctions.onCompleted) { try { api.eventFunctions.onCompleted(%s); } catch(_){} }
     if (api && api.onComplete) { try { api.onComplete(%s); } catch(_){} }
@@ -780,6 +787,28 @@ func sherlockBootScript(opts SherlockOptions) string {
 ];
 globalThis.__sherlockToken = null;
 globalThis.__vendorTokens = {};
+try {
+  const pdfMime = { type: 'application/pdf', suffixes: 'pdf', description: 'Portable Document Format', enabledPlugin: null };
+  const mkPlugin = (name, filename, desc) => {
+    const p = { name, filename, description: desc, length: 1, 0: Object.assign({}, pdfMime) };
+    p[0].enabledPlugin = p;
+    p.item = i => p[i] || null;
+    p.namedItem = n => (p[0] && p[0].type === n ? p[0] : null);
+    return p;
+  };
+  const plugins = [
+    mkPlugin('PDF Viewer', 'internal-pdf-viewer', 'Portable Document Format'),
+    mkPlugin('Chrome PDF Viewer', 'internal-pdf-viewer', 'Portable Document Format'),
+    mkPlugin('Chromium PDF Viewer', 'internal-pdf-viewer', 'Portable Document Format'),
+    mkPlugin('Microsoft Edge PDF Viewer', 'internal-pdf-viewer', 'Portable Document Format'),
+    mkPlugin('WebKit built-in PDF', 'internal-pdf-viewer', 'Portable Document Format'),
+  ];
+  plugins.item = i => plugins[i] || null;
+  plugins.namedItem = n => plugins.find(p => p.name === n) || null;
+  plugins.refresh = () => {};
+  plugins[Symbol.iterator] = plugins.values = function* () { yield* plugins.slice(0, 5); };
+  Object.defineProperty(navigator, 'plugins', { get: () => plugins, configurable: true });
+} catch (e) {}
 globalThis.__dynamicImport = function (b) {
   return new Promise(function (resolve, reject) {
     if (window.FingerprintJS && window.FingerprintJS.load) { resolve(window.FingerprintJS); return; }

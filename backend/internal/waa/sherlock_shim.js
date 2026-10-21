@@ -104,7 +104,7 @@
   // fetch shim
   globalThis.fetch = function (url, opts) {
     opts = opts || {};
-    try { if (/\/fc\//.test(String(url))) globalThis.__fortLog && globalThis.__fortLog('FC-REQ ' + (opts.method || 'GET') + ' ' + String(url).slice(0, 120)); } catch (_) {}
+    try { globalThis.__fortLog && globalThis.__fortLog('FC-REQ ' + (opts.method || 'GET') + ' ' + String(url).slice(0, 140)); } catch (_) {}
     return new Promise((resolve, reject) => {
       let bodyB64 = null;
       if (opts.body != null) {
@@ -127,7 +127,7 @@
           headers: { get: (k) => hdrs[String(k).toLowerCase()] ?? null, has: (k) => hdrs[String(k).toLowerCase()] != null, forEach: (f) => Object.entries(hdrs).forEach(([k, v]) => f(v, k)) },
           text: () => Promise.resolve(text),
           json: () => Promise.resolve(JSON.parse(text)),
-          arrayBuffer: () => Promise.resolve(Uint8Array.from(Buffer.from(r.bodyB64 || '', 'base64')).buffer),
+          arrayBuffer: () => { const bs = atob(r.bodyB64 || ''); const b = new Uint8Array(bs.length); for (let i = 0; i < bs.length; i++) b[i] = bs.charCodeAt(i); return Promise.resolve(b.buffer); },
           clone() { return this; },
         });
         } catch (e) { globalThis.__fortLog('FETCH-CB-ERR ' + String(e.stack || e).slice(0, 400) + ' url=' + url); }
@@ -153,6 +153,7 @@
     abort() {}
     send(body) {
       const self = this;
+      try { globalThis.__fortLog && globalThis.__fortLog('XHR-REQ ' + self._method + ' ' + String(self._url).slice(0, 140)); } catch (_) {}
       let bodyB64 = null;
       if (body != null) {
         if (typeof body === 'string') bodyB64 = safeB64(body);
@@ -165,7 +166,9 @@
         const r = JSON.parse(respJSON);
         if (r.error) { self._fire('error'); self._fire('loadend'); return; }
         self.status = r.status; self._respHeaders = r.headers || {};
-        const bytes = Uint8Array.from(atob(r.bodyB64 || ''), c => c.charCodeAt(0));
+        const bs = atob(r.bodyB64 || '');
+        const bytes = new Uint8Array(bs.length);
+        for (let i = 0; i < bs.length; i++) bytes[i] = bs.charCodeAt(i);
         const text = new TextDecoder('utf-8').decode(bytes);
         self.responseText = text;
         if (self.responseType === 'arraybuffer') self.response = bytes.buffer;
@@ -194,6 +197,7 @@
   // sendBeacon
   try {
     navigator.sendBeacon = function (u, d) {
+      try { globalThis.__fortLog && globalThis.__fortLog('BEACON ' + String(u).slice(0, 120)); } catch (_) {}
       let b = null;
       try { b = safeB64(d); } catch (e) {}
       netRequest(JSON.stringify({ method: 'POST', url: String(u), headers: { 'Content-Type': 'text/plain' }, bodyB64: b }), () => {});

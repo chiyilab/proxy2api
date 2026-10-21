@@ -351,7 +351,7 @@
       const overrides = (profile.values || {})[path];
       if (overrides) { const brand = brands.get(object); for (const [name, value] of Object.entries(overrides)) brand.over[name] = value; }
       if (path === 'location' && profile.location) Object.assign(brands.get(object).over, profile.location);
-      if (path === 'document' && profile.location) Object.assign(brands.get(object).over, { URL: profile.location.href, documentURI: profile.location.href });
+      if (path === 'document' && profile.location) Object.assign(brands.get(object).over, { URL: profile.location.href, documentURI: profile.location.href, baseURI: profile.location.href, domain: profile.location.hostname, referrer: profile.location.origin + '/' });
       singletons[path] = object;
       if (path === 'document') {
         quietCreate++;
@@ -538,7 +538,8 @@
     if (realmName === 'top' && (element === api.singleton('document.body') || element === api.singleton('document.documentElement'))) {
       return [0, 0, g.innerWidth, g.innerHeight];
     }
-    return [0, 0, 0, 0];
+    const w = layoutWidth(element), h = layoutHeight(element);
+    return [0, 0, w, h];
   };
   const rect = (iface, [x, y, width, height]) => {
     const object = create(iface);
@@ -623,6 +624,11 @@
     'Element.className': brand => attribute(brand, 'class') || '',
     'HTMLIFrameElement.contentWindow': function (brand) { if (!brand.contentWindow && connected(this) && host.createIframeWindow) brand.contentWindow = host.createIframeWindow(); return brand.contentWindow || null; },
     'HTMLElement.offsetHeight': function () { return layoutHeight(this); },
+    'HTMLElement.offsetWidth': function () { return layoutWidth(this); },
+    'HTMLElement.clientHeight': function () { return layoutHeight(this); },
+    'HTMLElement.clientWidth': function () { return layoutWidth(this); },
+    'HTMLElement.scrollHeight': function () { return layoutHeight(this); },
+    'HTMLElement.scrollWidth': function () { return layoutWidth(this); },
     'HTMLIFrameElement.contentDocument': function (brand) { const window = getters['HTMLIFrameElement.contentWindow'].call(this, brand); return window ? window.document : null; },
     'Event.target': brand => brand.over.target === undefined ? null : brand.over.target,
     'Storage.length': brand => storageKeys(storageArea(brand)).length,
@@ -666,6 +672,22 @@
     const text = brand.over.textContent;
     if (!text) return 0;
     return pixels(style.lineHeight) ?? Math.round((pixels(style.fontSize) || 16) * 1.2);
+  };
+  // 文本宽度布局:span/inline 用 fontTextWidth(按字体差异化 —— JSF 字体探测)
+  const layoutWidth = element => {
+    const brand = brandFor(element);
+    if (!brand || !connected(element)) return 0;
+    const style = styleOf(element);
+    if (style.display === 'none') return 0;
+    const explicit = pixels(style.width);
+    if (explicit !== null) return explicit;
+    const elements = childrenOf(brand).filter(isElement);
+    if (elements.length) return elements.reduce((sum, child) => sum + layoutWidth(child), 0);
+    const text = brand.over.textContent;
+    if (!text) return 0;
+    const font = style.fontFamily || style.font || '16px sans-serif';
+    const w = fontTextWidth(font, String(text));
+    return Math.ceil(w);
   };
   const trustedImage = (element, brand, source) => {
     brand.over.src = source;
@@ -851,6 +873,34 @@
   }
   // fingerprint surfaces (Forter/Arkose probes)
   const CANVAS_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  // 常见 Windows 已安装字体 —— JSF 探测时这些给差异化宽度,泛型/未知字体
+  // 回落到与 fallback 相同的宽度(探测判定"未安装")。
+  const INSTALLED_FONTS = new Set([
+    'arial', 'arial black', 'arial narrow', 'book antiqua', 'bookman old style',
+    'calibri', 'cambria', 'cambria math', 'century gothic', 'century schoolbook',
+    'comic sans ms', 'consolas', 'courier', 'courier new', 'franklin gothic medium',
+    'garamond', 'georgia', 'impact', 'lucida console', 'lucida sans unicode',
+    'malgun gothic', 'microsoft sans serif', 'monotype corsiva', 'ms gothic',
+    'ms pgothic', 'ms sans serif', 'ms serif', 'palatino linotype', 'segoe print',
+    'segoe script', 'segoe ui', 'sylfaen', 'tahoma', 'times new roman',
+    'trebuchet ms', 'verdana', 'webdings', 'wingdings', 'yu gothic', 'meiryo',
+    'corbel', 'constantia', 'candara', 'ebrima', 'gadugi', 'javanese text',
+    'leelawadee ui', 'myanmar text', 'nirmala ui', 'simsun', 'mingliu', 'pmingliu',
+    'ms mincho', 'ms pmincho', 'batang', 'gulim', 'dotum', 'malgun gothic',
+    'cascadia mono', 'cascadia code',
+  ]);
+  const fontTextWidth = (font, text) => {
+    const s = String(text ?? '');
+    const fam = String(font || '10px sans-serif');
+    // 解析 font 串里的第一个非泛型 family;px 大小近似乘进宽度
+    const px = (fam.match(/([\d.]+)px/) || [])[1] ? Number((fam.match(/([\d.]+)px/) || [])[1]) : 10;
+    const names = fam.split(/,\s*/).map(n => n.replace(/['"]/g, '').trim().toLowerCase());
+    const generic = new Set(['monospace', 'sans-serif', 'serif', 'cursive', 'fantasy', 'system-ui', 'ui-monospace', 'ui-sans-serif', 'ui-serif']);
+    const hit = names.find(n => INSTALLED_FONTS.has(n));
+    if (!hit) return s.length * px * 0.8;
+    let h = 0; for (let i = 0; i < hit.length; i++) h = (h * 31 + hit.charCodeAt(i)) >>> 0;
+    return s.length * px * (0.72 + (h % 9) * 0.01);
+  };
   const GL_EXTENSIONS = [
     'ANGLE_instanced_arrays', 'EXT_blend_minmax', 'EXT_color_buffer_float',
     'EXT_color_buffer_half_float', 'EXT_disjoint_timer_query',
@@ -985,7 +1035,7 @@
     'CSSStyleDeclaration.setProperty': (brand, [name, value]) => { brand.over[String(name)] = String(value); },
     'CanvasRenderingContext2D.fillText': () => {},
     'CanvasRenderingContext2D.strokeText': () => {},
-    'CanvasRenderingContext2D.measureText': (brand, [text]) => create('TextMetrics', { width: { t: 'n', v: String(text ?? '').length * 8 } }),
+    'CanvasRenderingContext2D.measureText': (brand, [text]) => create('TextMetrics', { width: { t: 'n', v: fontTextWidth(brand.over && brand.over.font, text) } }),
     'CanvasRenderingContext2D.fillRect': () => {},
     'CanvasRenderingContext2D.strokeRect': () => {},
     'CanvasRenderingContext2D.clearRect': () => {},
@@ -1118,7 +1168,7 @@
     'NodeList.keys': function (brand) { const items = brand.items || []; return items.keys ? items.keys() : [][Symbol.iterator](); },
     'OffscreenCanvas.getContext': (brand, [type, attrs]) => makeGLContext(null, brand, String(type), true, attrs),
     'OffscreenCanvasRenderingContext2D.fillText': () => {},
-    'OffscreenCanvasRenderingContext2D.measureText': (brand, [text]) => create('TextMetrics', { width: { t: 'n', v: String(text ?? '').length * 8 } }),
+    'OffscreenCanvasRenderingContext2D.measureText': (brand, [text]) => create('TextMetrics', { width: { t: 'n', v: fontTextWidth(brand.over && brand.over.font, text) } }),
     'TextDecoder.decode': (brand, [input]) => {
       if (input == null) return '';
       const bytes = input instanceof ArrayBuffer ? new Uint8Array(input)
@@ -1355,7 +1405,53 @@
     'Window.focus': () => {},
     'Window.blur': () => {},
   });
+  // URL 解析:支持绝对 URL 和相对 URL(相对时用 base 或 document 地址)
+  const parseURLParts = (raw, base) => {
+    let text = String(raw).trim();
+    let m = /^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$/.exec(text);
+    let scheme = '';
+    if (m) { scheme = m[1].toLowerCase() + ':'; text = m[2]; }
+    else if (base !== undefined && base !== null) {
+      const b = parseURLParts(base);
+      if (text.startsWith('//')) return Object.assign(b, { href: b.protocol + text });
+      // 拼 path:目录 + 相对路径
+      let dir = b.pathname;
+      if (!text.startsWith('/')) { const i = dir.lastIndexOf('/'); dir = i >= 0 ? dir.slice(0, i + 1) : '/'; }
+      const full = text.startsWith('/') ? text : dir + text;
+      const o = Object.assign({}, b, { href: b.origin + full });
+      const mm = /^([^?#]*)?(?:\?([^#]*))?(?:#(.*))?$/.exec(full);
+      o.pathname = mm[1] || '/'; o.search = mm[2] ? '?' + mm[2] : ''; o.hash = mm[3] ? '#' + mm[3] : '';
+      o.href = o.origin + o.pathname + o.search + o.hash;
+      return o;
+    } else {
+      throw new TypeError('URL constructor: ' + raw + ' is not a valid URL.');
+    }
+    if (text.startsWith('//')) text = text.slice(2);
+    let authority = text, rest = '';
+    const ai = text.search(/[/?#]/);
+    if (ai >= 0) { authority = text.slice(0, ai); rest = text.slice(ai); }
+    let host = authority, port = '';
+    const pm = /:(\d+)$/.exec(authority);
+    if (pm) { host = authority.slice(0, pm.index); port = pm[1]; }
+    const mrp = /^([^?#]*)?(?:\?([^#]*))?(?:#(.*))?$/.exec(rest);
+    const pathname = mrp[1] || '/';
+    const search = mrp[2] ? '?' + mrp[2] : '';
+    const hash = mrp[3] ? '#' + mrp[3] : '';
+    const origin = scheme + '//' + host + (port ? ':' + port : '');
+    return {
+      href: origin + pathname + search + hash,
+      protocol: scheme, host: host + (port ? ':' + port : ''), hostname: host, port,
+      pathname, search, hash, origin,
+      username: '', password: '',
+    };
+  };
   Object.assign(constructors, {
+    URL: ([u, base]) => {
+      if (u === undefined) throw new TypeError('URL constructor: At least 1 argument required, but only 0 passed');
+      const object = create('URL');
+      Object.assign(brandFor(object).over, parseURLParts(u, base));
+      return object;
+    },
     Event: ([type, init]) => { if (type === undefined) throw new TypeError('Event constructor: At least 1 argument required, but only 0 passed'); return eventInit(create('Event'), type, init); },
     CustomEvent: ([type, init]) => { if (type === undefined) throw new TypeError('CustomEvent constructor: At least 1 argument required, but only 0 passed'); return eventInit(create('CustomEvent'), type, init); },
     UIEvent: ([type, init]) => { if (type === undefined) throw new TypeError('UIEvent constructor: At least 1 argument required, but only 0 passed'); return eventInit(create('UIEvent'), type, init); },

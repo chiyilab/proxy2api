@@ -50,6 +50,10 @@ type Profile struct {
 	Document     map[string]any
 	LocalStorage map[string]string
 	HasFocus     bool
+	// LocationAllRealms 非 top realm 也注入 location 覆盖。
+	// 仅 Sherlock/Adobe 需要(Sherlock VM 里 BotGuard 在 worker realm 跑),
+	// AI Studio 保持参考实现行为:仅 top realm 带 location。
+	LocationAllRealms bool
 }
 
 // frameWindowNames 是 iframe 与顶层页面共享取值的 Window 属性
@@ -348,7 +352,7 @@ func (state *hostState) realmProfile(realm string) map[string]any {
 		}
 		result["localStorage"] = localStorage
 	}
-	if realm == "top" && profile.PageURL != "" {
+	if profile.PageURL != "" && (realm == "top" || profile.LocationAllRealms) {
 		result["location"] = locationProfile(profile.PageURL)
 	}
 	return result
