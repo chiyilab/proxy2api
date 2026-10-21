@@ -614,7 +614,53 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 							skipped[a.ID] = struct{}{}
 							attempts--
 							_ = v1.Q.SetAccountStatus(bg, store.SetAccountStatusParams{Status: "failed", Note: "连续3个ARP会话均被408，判死", ID: a.ID})
-						case errors.Is(rerr, chatgpt.ErrAuth), errors.Is(rerr, aistudio.ErrAuth), errors.Is(rerr, adobe.ErrAuth):
+						case errors.Is(rerr, aistudio.ErrAuth):
+							// aistudio 401 不直接判死:先协议重放续签 cookie,
+							// 换新鲜凭据重试一次;续签失败或重试仍 401 才判死。
+							skipped[a.ID] = struct{}{}
+							attempts--
+							fresh, _, ferr := service.RefreshAIStudioCookies(bg, []byte(cred), "")
+							switch {
+							case ferr == nil:
+								if enc, eerr := service.EncryptKey(v1.Cfg.DataSecret, string(fresh)); eerr == nil {
+									_, _ = v1.Q.SetAccountCredential(bg, store.SetAccountCredentialParams{Credential: enc, ID: a.ID, Provider: "aistudio"})
+								}
+								// 常驻 VM 持有旧 cookie,驱逐后用新凭据重启
+								service.AIStudio(v1.Q, v1.Cfg.DataSecret).EvictAccount(a.ID)
+								attCtx2, cancelAtt2 := context.WithTimeout(bg, attemptTimeout)
+								res2, retryable2, rerr2 := v1.runAccount(attCtx2, c, a, string(fresh), kind, mapping.UpstreamModel, d, refs)
+								cancelAtt2()
+								if rerr2 == nil {
+									_ = v1.Q.AccountOutcome(bg, store.AccountOutcomeParams{SuccessCount: 1, ID: a.ID})
+									done <- outcome{account: a, result: res2}
+									return
+								}
+								log.Printf("generate retry after cookie refresh failed account=%d(%s) err=%v", a.ID, a.Name, rerr2)
+								if !errors.Is(rerr2, aistudio.ErrAuth) {
+									// 续签成功但死于别的错误:不判死,按限额/重试语义换下一位
+									lastErr = rerr2
+									if cd, ok := aistudio.QuotaCooldownForError(rerr2, time.Now()); ok {
+										resetAt := cd.Until.Unix()
+										_, _ = v1.Q.MarkAccountLimited(bg, store.MarkAccountLimitedParams{
+											QuotaResetAt: &resetAt, Note: cd.Reason,
+											ID: a.ID, Provider: "aistudio",
+										})
+									} else if !retryable2 {
+										done <- outcome{account: a, err: rerr2}
+										return
+									}
+									continue
+								}
+								_ = v1.Q.SetAccountStatus(bg, store.SetAccountStatusParams{Status: "failed", Note: "凭据失效（续签后仍 401）", ID: a.ID})
+							case errors.Is(ferr, aistudio.ErrAuth):
+								// 续签也被拒 = 凭据真死
+								_ = v1.Q.SetAccountStatus(bg, store.SetAccountStatusParams{Status: "failed", Note: "凭据失效（续签 401）", ID: a.ID})
+							default:
+								// 续签网络类失败,无法断定凭据死——跳过本号但保留 normal
+								log.Printf("aistudio cookie refresh failed account=%d(%s) err=%v", a.ID, a.Name, ferr)
+								lastErr = rerr
+							}
+						case errors.Is(rerr, chatgpt.ErrAuth), errors.Is(rerr, adobe.ErrAuth):
 							skipped[a.ID] = struct{}{}
 							attempts-- // 凭据失效不占换号次数
 							_ = v1.Q.SetAccountStatus(bg, store.SetAccountStatusParams{Status: "failed", Note: "凭据失效（401）", ID: a.ID})
@@ -722,7 +768,7 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 				switch {
 				case errors.Is(out.err, adobe.ErrARPDead):
 					msg = "账号ARP会话连续被408，已判死"
-				case errors.Is(out.err, chatgpt.ErrAuth), errors.Is(out.err, adobe.ErrAuth):
+				case errors.Is(out.err, chatgpt.ErrAuth), errors.Is(out.err, adobe.ErrAuth), errors.Is(out.err, aistudio.ErrAuth):
 					msg = "账号凭据失效"
 				case errors.Is(out.err, chatgpt.ErrLimited), errors.Is(out.err, adobe.ErrQuotaExhausted):
 					msg = "账号额度耗尽"
