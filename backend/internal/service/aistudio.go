@@ -129,7 +129,21 @@ func RunAIStudioMaintenance(ctx context.Context, q *store.Queries, secret string
 				if err != nil {
 					continue
 				}
-				status, note, email, newCred := ProbeAIStudio(ctx, []byte(cred), "")
+				// 到点先续签（RotateCookies + ListModels 验签），再决定放不放回池。
+				// 续签仍 ErrAuth 就继续冷却，别一次 401 就永久判死。
+				fresh := []byte(cred)
+				if f, _, rerr := RefreshAIStudioCookies(ctx, []byte(cred), ""); rerr == nil {
+					fresh = f
+					if enc, eerr := EncryptKey(secret, string(f)); eerr == nil {
+						_, _ = q.SetAccountCredential(ctx, store.SetAccountCredentialParams{Credential: enc, ID: a.ID, Provider: "aistudio"})
+					}
+				} else if errors.Is(rerr, aistudio.ErrAuth) {
+					next := time.Now().Add(30 * time.Minute).Unix()
+					_, _ = q.MarkAccountLimited(ctx, store.MarkAccountLimitedParams{
+						QuotaResetAt: &next, Note: "登录态失效，30 分钟后再续签", ID: a.ID, Provider: "aistudio"})
+					continue
+				}
+				status, note, email, newCred := ProbeAIStudio(ctx, fresh, "")
 				if email != "" && strings.HasPrefix(a.Name, "aistudio-") {
 					_, _ = q.SetAccountName(ctx, store.SetAccountNameParams{Name: email, ID: a.ID})
 				}
@@ -143,7 +157,10 @@ func RunAIStudioMaintenance(ctx context.Context, q *store.Queries, secret string
 					_, _ = q.RecoverAccount(ctx, a.ID)
 					_ = q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: "normal", Note: note, ID: a.ID})
 				case "failed":
-					_ = q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: "failed", Note: note, ID: a.ID})
+					// 还是不行就继续冷却，30 分钟后再试，不判死。
+					next := time.Now().Add(30 * time.Minute).Unix()
+					_, _ = q.MarkAccountLimited(ctx, store.MarkAccountLimitedParams{
+						QuotaResetAt: &next, Note: note + " · 30 分钟后再试", ID: a.ID, Provider: "aistudio"})
 				default:
 					// 探测仍异常但非凭据问题:推一小时后再试
 					next := time.Now().Add(time.Hour).Unix()
@@ -151,12 +168,22 @@ func RunAIStudioMaintenance(ctx context.Context, q *store.Queries, secret string
 				}
 				continue
 			}
-			// normal:30 分钟续期一次 cookie(flow2api 式协议重放)
-			if a.Status != "normal" || a.RunningCount > 0 {
+			// normal:30 分钟续期一次 cookie(flow2api 式协议重放)。
+			// failed 号也不能永久放弃：按冷却点重试续签，Google 会话常常过一阵能续上。
+			if a.RunningCount > 0 {
 				continue
 			}
-			if t, ok := lastRefresh[a.ID]; ok && time.Since(t) < 30*time.Minute {
-				continue
+			if a.Status == "failed" {
+				if a.QuotaResetAt != nil && *a.QuotaResetAt > time.Now().Unix() {
+					continue
+				}
+			} else {
+				if a.Status != "normal" {
+					continue
+				}
+				if t, ok := lastRefresh[a.ID]; ok && time.Since(t) < 30*time.Minute {
+					continue
+				}
 			}
 			lastRefresh[a.ID] = time.Now()
 			cred, err := DecryptAccount(secret, a)
@@ -166,7 +193,11 @@ func RunAIStudioMaintenance(ctx context.Context, q *store.Queries, secret string
 			fresh, email, err := RefreshAIStudioCookies(ctx, []byte(cred), "")
 			if err != nil {
 				if errors.Is(err, aistudio.ErrAuth) {
-					_ = q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: "failed", Note: "凭据失效(登录态过期)", ID: a.ID})
+					// 一次 401 不等于号死了：冷却 30 分钟，下一轮继续续签；
+					// 期间可通过“重新导入/手动探测”立即恢复。
+					next := time.Now().Add(30 * time.Minute).Unix()
+					_, _ = q.MarkAccountLimited(ctx, store.MarkAccountLimitedParams{
+						QuotaResetAt: &next, Note: "登录态失效，30 分钟后再续签", ID: a.ID, Provider: "aistudio"})
 				}
 				continue
 			}
@@ -175,6 +206,26 @@ func RunAIStudioMaintenance(ctx context.Context, q *store.Queries, secret string
 			}
 			if enc, err := EncryptKey(secret, string(fresh)); err == nil {
 				_, _ = q.SetAccountCredential(ctx, store.SetAccountCredentialParams{Credential: enc, ID: a.ID, Provider: "aistudio"})
+			}
+			// failed 号续签成功后必须再探一次，确认真的活了才放回池。
+			if a.Status == "failed" {
+				status, note, pemail, newCred := ProbeAIStudio(ctx, fresh, "")
+				if pemail != "" && strings.HasPrefix(a.Name, "aistudio-") {
+					_, _ = q.SetAccountName(ctx, store.SetAccountNameParams{Name: pemail, ID: a.ID})
+				}
+				if newCred != nil {
+					if enc, eerr := EncryptKey(secret, string(newCred)); eerr == nil {
+						_, _ = q.SetAccountCredential(ctx, store.SetAccountCredentialParams{Credential: enc, ID: a.ID, Provider: "aistudio"})
+					}
+				}
+				if status == "normal" {
+					_, _ = q.RecoverAccount(ctx, a.ID)
+					_ = q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: "normal", Note: note, ID: a.ID})
+				} else {
+					next := time.Now().Add(30 * time.Minute).Unix()
+					_, _ = q.MarkAccountLimited(ctx, store.MarkAccountLimitedParams{
+						QuotaResetAt: &next, Note: note + " · 30 分钟后再试", ID: a.ID, Provider: "aistudio"})
+				}
 			}
 		}
 	}
