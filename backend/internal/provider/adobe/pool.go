@@ -432,7 +432,12 @@ func (p *Pool) Generate(ctx context.Context, rt AccountRuntime, modelID, prompt,
 }
 
 // arpHasPow 判断 sherlockToken 的 ftr 里是否已经带 forter pow 解。
-// ftr 布局 <dev>_<ms>_<pid>_<grade>_31ck_<pow>_tt：pow 段为空就是没解出来。
+// ftr 布局 <dev>_<ms>_<pid>_<grade>_31ck_<pow>_tt。注意两种坏形态：
+//   - "..._31ck__tt"   pow 段为空
+//   - "..._31ck_tt"    pow 段整个缺失，只剩 6 段
+//
+// 后者会让 parts[5] 拿到尾部的 "tt"，只判空会误放行，所以必须要求 7 段、
+// 末段是 tt、pow 段带 -v2。
 func arpHasPow(token string) bool {
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(token))
 	if err != nil {
@@ -444,7 +449,10 @@ func arpHasPow(token string) bool {
 	}
 	ftr, _ := m["ftr"].(string)
 	parts := strings.Split(ftr, "_")
-	return len(parts) >= 6 && strings.TrimSpace(parts[5]) != ""
+	if len(parts) < 7 || strings.TrimSpace(parts[6]) != "tt" {
+		return false
+	}
+	return strings.Contains(parts[5], "-v2")
 }
 
 // imageMIME 按魔数嗅探产物类型（上游 Content-Type 不可信），默认 png。
