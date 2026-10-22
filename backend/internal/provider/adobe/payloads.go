@@ -109,6 +109,42 @@ func sizeString(size [2]int) string {
 	return itoa(size[0]) + "x" + itoa(size[1])
 }
 
+// buildImage5Payload 组 Firefly Image 5(原生通道)请求。schema 与 firefly-3p
+// 完全不同:无 modelId/size,顶层 aspectRatio 标签 + resolutionLevel(1K→1MP,
+// 2K→4MP)。照 image2api 已验证的 image-v5 请求形态。
+func buildImage5Payload(prompt, aspectRatio, resolution string, blobIDs []string) map[string]any {
+	p := map[string]any{
+		"n":                    1,
+		"seeds":                []int{rand.Intn(999999)},
+		"output":               map[string]any{"storeInputs": true},
+		"prompt":               prompt,
+		"referenceBlobs":       []any{},
+		"modelSpecificPayload": map[string]any{"locale": "en-US", "prompt_reasoner": "quality"},
+		"modelVersion":         "image5",
+		"resolutionLevel":      image5ResolutionLevel(resolution),
+		"generationMetadata":   map[string]any{"module": "text2image", "submodule": "ff-image-generate"},
+	}
+	if len(blobIDs) > 0 {
+		// 参考图改图:比例由参考图决定;发 aspectRatio 会被 validation_error 拒
+		p["referenceBlobs"] = blobRefs(blobIDs, "general")
+	} else {
+		p["aspectRatio"] = defaultString(aspectRatio, "1:1")
+	}
+	return p
+}
+
+// image5ResolutionLevel 档位 → Image 5 像素级
+func image5ResolutionLevel(resolution string) string {
+	switch strings.ToUpper(strings.TrimSpace(resolution)) {
+	case "1K":
+		return "1MP"
+	case "2K":
+		return "4MP"
+	default:
+		return "4MP"
+	}
+}
+
 func blobRefs(ids []string, usage string) []any {
 	out := make([]any, 0, len(ids))
 	for _, id := range ids {

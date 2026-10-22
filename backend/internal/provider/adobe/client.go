@@ -22,10 +22,11 @@ import (
 )
 
 const (
-	submitURL     = "https://firefly-3p.ff.adobe.io/v2/3p-images/generate-async"
-	uploadURL     = "https://firefly-3p.ff.adobe.io/v2/storage/image"
-	creditsURL    = "https://firefly.adobe.io/v1/credits/balance"
-	creditsAPIKey = "SunbreakWebUI1"
+	submitURL       = "https://firefly-3p.ff.adobe.io/v2/3p-images/generate-async"
+	image5SubmitURL = "https://image-v5.ff.adobe.io/v1/images/generate-async"
+	uploadURL       = "https://firefly-3p.ff.adobe.io/v2/storage/image"
+	creditsURL      = "https://firefly.adobe.io/v1/credits/balance"
+	creditsAPIKey   = "SunbreakWebUI1"
 )
 
 var (
@@ -237,9 +238,18 @@ func (c *Client) GenerateImage(ctx context.Context, token, arp, cookie, modelID,
 
 	var lastBody []byte
 	var lastErr error
-	candidates := BuildImagePayloadCandidates(modelID, prompt, aspectRatio, resolution, blobIDs)
+	// Firefly Image 5 原生通道：独立 host + 独立 schema(modelVersion="image5",
+	// resolutionLevel,顶层 aspectRatio)。3p 授权受限的账号它照样工作。
+	endpoint := submitURL
+	var candidates []map[string]any
+	if modelID == "firefly-image-5" {
+		endpoint = image5SubmitURL
+		candidates = []map[string]any{buildImage5Payload(prompt, aspectRatio, resolution, blobIDs)}
+	} else {
+		candidates = BuildImagePayloadCandidates(modelID, prompt, aspectRatio, resolution, blobIDs)
+	}
 	for _, payload := range candidates {
-		respBody, pollURL, err := c.submitImage(ctx, submitSess, token, arp, cookie, prompt, submitURL, payload)
+		respBody, pollURL, err := c.submitImage(ctx, submitSess, token, arp, cookie, prompt, endpoint, payload)
 		if err == nil {
 			meta, data, pollErr := c.pollImage(ctx, pollSess, token, pollURL, downloadResult)
 			if pollErr != nil {
