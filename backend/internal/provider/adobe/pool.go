@@ -3,6 +3,8 @@ package adobe
 import (
 	"context"
 	_ "embed"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -24,6 +26,13 @@ const sherlockUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:152.0) Gecko/20
 
 // maxARPStrikes 连续几个新铸 ARP 会话都被 408 后判死号。
 const maxARPStrikes = 3
+
+// 同一条 ARP 上 408 的退避重试：真实浏览器实测同一会话先 408 再 200，
+// 一次 408 不代表会话已死。
+const (
+	adobe408Retries = 3
+	adobe408Backoff = 8 * time.Second
+)
 
 // ErrARPDead 连续 maxARPStrikes 个新铸 VM ARP 会话都被 408 —— 账号在
 // sherlock 风控里已经烂了，判死。包着 ErrAuth，按 auth 类处置。
@@ -216,15 +225,17 @@ func (p *Pool) arpValue(ctx context.Context, rt AccountRuntime) (*waa.SherlockRe
 		}
 		if strings.TrimSpace(res.Token) != "" {
 			last = res
-			if !fresh || (res.Arkose != "" && res.BFP != "") {
+			// forter 的 pow 没解出来时 ftr 会停在 "..._31ck__tt"（pow 段空）。
+			// 这种 ARP 提交必 408，必须等到 pow 段落地再放行。
+			if !fresh || (res.Arkose != "" && res.BFP != "" && arpHasPow(res.Token)) {
 				return res, nil
 			}
 		}
 		if time.Now().After(deadline) {
-			if last != nil {
+			if last != nil && arpHasPow(last.Token) {
 				return last, nil
 			}
-			return nil, errors.New("ARP 会话暖机超时且无 token")
+			return nil, errors.New("ARP 会话暖机超时（ark/bfp/pow 未齐）")
 		}
 		select {
 		case <-ctx.Done():
@@ -378,10 +389,27 @@ func (p *Pool) Generate(ctx context.Context, rt AccountRuntime, modelID, prompt,
 			return nil, "", err
 		}
 		ck = submitCookie(rt.Cookie, sres.Cookies)
-		data, meta, err := client.GenerateImage(ctx, token, sres.Token, ck, modelID, prompt, ratio, resolution, blobIDs, true)
-		if err == nil {
-			p.clearStrikes(rt.ID)
-			return data, imageMIME(data, meta), nil
+
+		// 408 是上游把"会话冷启动/过载"伪装成的拒绝：真实浏览器同一条 ARP
+		// 也会先吃 408、下一轮才 200。同 ARP 退避重试几轮再换会话——一次
+		// 408 就销毁 ARP/记打击会把本可成功的请求误判成死号。
+		var data []byte
+		var meta map[string]any
+		for retry := 0; ; retry++ {
+			data, meta, err = client.GenerateImage(ctx, token, sres.Token, ck, modelID, prompt, ratio, resolution, blobIDs, true)
+			if err == nil {
+				p.clearStrikes(rt.ID)
+				return data, imageMIME(data, meta), nil
+			}
+			if errors.Is(err, ErrSession408) && retry < adobe408Retries-1 && ctx.Err() == nil {
+				select {
+				case <-ctx.Done():
+					return nil, "", ctx.Err()
+				case <-time.After(time.Duration(retry+1) * adobe408Backoff):
+				}
+				continue
+			}
+			break
 		}
 		if errors.Is(err, ErrSession408) {
 			if p.dropSession(rt.ID) {
@@ -401,6 +429,22 @@ func (p *Pool) Generate(ctx context.Context, rt AccountRuntime, modelID, prompt,
 		return nil, "", err
 	}
 	return nil, "", ErrARPDead
+}
+
+// arpHasPow 判断 sherlockToken 的 ftr 里是否已经带 forter pow 解。
+// ftr 布局 <dev>_<ms>_<pid>_<grade>_31ck_<pow>_tt：pow 段为空就是没解出来。
+func arpHasPow(token string) bool {
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(token))
+	if err != nil {
+		return false
+	}
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil {
+		return false
+	}
+	ftr, _ := m["ftr"].(string)
+	parts := strings.Split(ftr, "_")
+	return len(parts) >= 6 && strings.TrimSpace(parts[5]) != ""
 }
 
 // imageMIME 按魔数嗅探产物类型（上游 Content-Type 不可信），默认 png。

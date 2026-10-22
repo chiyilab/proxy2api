@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/md5"
 	_ "embed"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +21,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	fhttp "github.com/bogdanfinn/fhttp"
+	tls_client "github.com/bogdanfinn/tls-client"
+	"github.com/bogdanfinn/tls-client/profiles"
 	"github.com/cyi-cc/vivid2api/backend/internal/waa/goja"
 )
 
@@ -29,13 +34,23 @@ var sherlockShimJS string
 // Firefox host runs sherlock.min.js plus its Forter/Arkose/BFP vendors and the
 // driver extracts the resulting sherlockToken.
 type SherlockOptions struct {
-	SherlockJS  string // sherlock.min.js source
-	SeedCookies string // "name=value; name=value" — primes the jar
-	PageURL     string // e.g. https://firefly.adobe.com/
-	ClientID    string // clio-playground-web
-	UserAgent   string
-	Proxy       string // optional http proxy URL
-	Log         func(string)
+	SherlockJS          string // sherlock.min.js source
+	SeedCookies         string // "name=value; name=value" — primes the jar
+	PageURL             string // e.g. https://firefly.adobe.com/
+	ClientID            string // clio-playground-web
+	UserAgent           string
+	Proxy               string // optional http proxy URL
+	Log                 func(string)
+	ForceImageChallenge bool // 改写 gt2 响应 → api.js 走图像挑战而不是 pows
+	BlockPowFrame       bool // 堵 api.js 自带的 pow iframe —— pows 由 Go 协议层跑
+	// PowDevice 把 forter PoW 的挑战绑定到指定设备号（真实浏览器 forterToken
+	// 的 32hex 前缀）。设备号参与 cdn123 的 u= 参数与 token 前缀，绑在一起
+	// 服务端才会按"老设备 + 新 pow"放行，而不是当成新设备。
+	PowDevice string
+	// DeviceID 直接指定 forter 设备号（32hex）。真实浏览器里这个值是随机
+	// 外观的历史设备 ID；VM 自算出来的是"指纹检查位图"（大量 0000），一眼假。
+	// 指定后同时写 window.ftr__gt —— SDK/forter 都优先认它。
+	DeviceID string
 }
 
 // SherlockResult carries the minted token and the vendor cookies the session
@@ -139,8 +154,47 @@ func normalizeForterGrade(ftr string) string {
 	if len(parts) < 6 || !strings.HasSuffix(parts[5], "-v2") {
 		return ftr
 	}
-	parts[3] = "UDF43-mnf-a4"
 	return strings.Join(parts, "_")
+}
+
+// SubmitSameClient 用铸造 ARP 的同一条 tls-client（同连接池 / 同 TLS 会话）
+// 直接 POST 3p 生图。浏览器就是在铸 sherlock 的那条连接上提交的；如果服务端
+// 把 ARP 绑在 TLS 会话上，换新连接提交就会 408。
+func (s *SherlockSession) SubmitSameClient(ctx context.Context, token, arp, cookie, nonce string, body []byte) (int, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://firefly-3p.ff.adobe.io/v2/3p-images/generate-async", bytes.NewReader(body))
+	if err != nil {
+		return 0, "", err
+	}
+	req.Header = http.Header{
+		"authorization":      {"Bearer " + strings.TrimSpace(token)},
+		"x-api-key":          {"clio-playground-web"},
+		"x-arp-session-id":   {arp},
+		"content-type":       {"application/json"},
+		"accept":             {"*/*"},
+		"accept-language":    {"zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6"},
+		"origin":             {"https://firefly.adobe.com"},
+		"priority":           {"u=1, i"},
+		"referer":            {"https://firefly.adobe.com/"},
+		"sec-fetch-dest":     {"empty"},
+		"sec-fetch-mode":     {"cors"},
+		"sec-fetch-site":     {"cross-site"},
+	}
+	if ua := strings.TrimSpace(s.mint.opts.UserAgent); ua != "" {
+		req.Header.Set("user-agent", ua)
+	}
+	if nonce != "" {
+		req.Header.Set("x-nonce", nonce)
+	}
+	if cookie != "" {
+		req.Header.Set("cookie", cookie)
+	}
+	resp, err := s.mint.client.Do(req)
+	if err != nil {
+		return 0, "", err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(raw), nil
 }
 
 // Eval runs a JS snippet in the realm (debug/probing) and returns its result.
@@ -193,18 +247,58 @@ type netResponseJSON struct {
 }
 
 // sherlockMint owns a goja-backed sherlock session.
+// httpDoer 抽象 std http.Client 与 tls-client 适配器
+type httpDoer interface {
+	Do(*http.Request) (*http.Response, error)
+}
+
+// tlsHTTPClient 把 bogdanfinn/tls-client(Chrome uTLS 指纹)适配成 http.Doer——
+// arkose 的请求走真实 Chrome JA3 才拿得到 suppress/低难度,Go 默认指纹必被打进 pows。
+type tlsHTTPClient struct {
+	inner tls_client.HttpClient
+}
+
+func (c *tlsHTTPClient) Do(req *http.Request) (*http.Response, error) {
+	var body []byte
+	if req.Body != nil {
+		body, _ = io.ReadAll(req.Body)
+		req.Body.Close()
+	}
+	fr, err := fhttp.NewRequestWithContext(req.Context(), req.Method, req.URL.String(), bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	for k, vs := range req.Header {
+		for _, v := range vs {
+			fr.Header.Add(k, v)
+		}
+	}
+	resp, err := c.inner.Do(fr)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Response{
+		Status:     resp.Status,
+		StatusCode: resp.StatusCode,
+		Header:     http.Header(resp.Header),
+		Body:       resp.Body,
+		Request:    req,
+	}, nil
+}
+
 type sherlockMint struct {
-	loop     *eventLoop
-	vm       *goja.Runtime
-	state    *hostState
-	pending  sync.WaitGroup
-	pendingN int64        // atomic — drain counter for SherlockStart (hostState.pending still uses WaitGroup)
-	arkTok   atomic.Value // string — last gt2 response token (arkose completes without onCompleted for blob sessions)
-	jar      map[string]string
-	jarMu    sync.Mutex
-	client   *http.Client
-	opts     SherlockOptions
-	log      func(string)
+	loop        *eventLoop
+	vm          *goja.Runtime
+	state       *hostState
+	pending     sync.WaitGroup
+	pendingN    int64        // atomic — drain counter for SherlockStart (hostState.pending still uses WaitGroup)
+	arkTok      atomic.Value // string — last gt2 response token (arkose completes without onCompleted for blob sessions)
+	jar         map[string]string
+	jarMu       sync.Mutex
+	apiGfctResp string // api.js 自己打的 gfct 响应 —— 含它的 gameToken/challengeID
+	client      httpDoer
+	opts        SherlockOptions
+	log         func(string)
 }
 
 func (m *sherlockMint) vlog(args ...any) {
@@ -236,7 +330,6 @@ func (m *sherlockMint) cookieSet(str string) {
 	if name == "forterToken" || name == "forter" {
 		parts := strings.Split(value, "_")
 		if len(parts) >= 6 && strings.HasSuffix(parts[5], "-v2") {
-			parts[3] = "UDF43-mnf-a4"
 			if pv := m.vm.Get("__powVal"); pv != nil && !goja.IsUndefined(pv) && pv.String() != "" {
 				parts[5] = pv.String()
 			}
@@ -293,6 +386,11 @@ func (m *sherlockMint) doHTTP(req netRequestJSON) *netResponseJSON {
 	if method == "" {
 		method = http.MethodGet
 	}
+	// 堵死 api.js 自己的 pow frame —— pows 由 Go 协议层单独跑,
+	// 两条流并发打同一 session 的 /pows/* 会被服务端判异常
+	if m.opts.BlockPowFrame && strings.Contains(req.URL, "/pows/") {
+		return &netResponseJSON{Status: 404, BodyText: ""}
+	}
 	var body io.Reader
 	if req.BodyB64 != "" {
 		raw, err := base64.StdEncoding.DecodeString(req.BodyB64)
@@ -307,6 +405,16 @@ func (m *sherlockMint) doHTTP(req netRequestJSON) *netResponseJSON {
 	for k, v := range req.Headers {
 		httpReq.Header.Set(k, v)
 	}
+	// 浏览器发往 *.adobe.com 的每个请求都会自动带 cookie；VM 的 fetch 不会。
+	// 少了 ims_sid，commerce/amsterdam 的 sherlock:token-sent 事件就挂不到
+	// 账号会话上，Adobe 那边这条 ARP 等于"无主会话"，提交必回 408。
+	if httpReq.Header.Get("Cookie") == "" {
+		if host := strings.ToLower(httpReq.URL.Hostname()); host == "adobe.com" || strings.HasSuffix(host, ".adobe.com") {
+			if ck := m.cookieGet(); ck != "" {
+				httpReq.Header.Set("Cookie", ck)
+			}
+		}
+	}
 	if httpReq.Header.Get("User-Agent") == "" && m.opts.UserAgent != "" {
 		httpReq.Header.Set("User-Agent", m.opts.UserAgent)
 	}
@@ -317,12 +425,41 @@ func (m *sherlockMint) doHTTP(req netRequestJSON) *netResponseJSON {
 	if httpReq.Header.Get("Referer") == "" {
 		httpReq.Header.Set("Referer", m.opts.PageURL)
 	}
+	if os.Getenv("ARK_DUMP_REQ") != "" && strings.Contains(req.URL, "/fc/gt2") {
+		var raw []byte
+		if req.BodyB64 != "" {
+			raw, _ = base64.StdEncoding.DecodeString(req.BodyB64)
+		}
+		m.vlog(fmt.Sprintf("gt2 body(%d): %.200s", len(raw), string(raw)))
+		if len(raw) > 0 {
+			os.WriteFile("gt2_body.txt", raw, 0o644)
+		}
+	}
 	resp, err := m.client.Do(httpReq)
 	if err != nil {
 		return &netResponseJSON{Error: err.Error()}
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
+	if os.Getenv("ARK_DUMP_REQ") != "" && strings.Contains(req.URL, "/fc/gt2") {
+		m.vlog(fmt.Sprintf("gt2 resp(%d): %.600s", len(raw), raw))
+	}
+	// api.js 自己的 gfct 响应 —— 里面是它真正用的 gameToken/challengeID
+	if strings.Contains(req.URL, "/fc/gfct") {
+		m.apiGfctResp = string(raw)
+	}
+	// blob 会话强制图像挑战 —— 服务端给的 pows 磨不完,
+	// 改写 gt2 响应让 api.js 自己加载游戏帧 → gfct → checkAnswer 完结
+	if m.opts.ForceImageChallenge && strings.Contains(req.URL, "/fc/gt2") {
+		var j map[string]any
+		if json.Unmarshal(raw, &j) == nil {
+			if cu, _ := j["challenge_url"].(string); cu == "" {
+				j["challenge_url"] = "https://arks-client.adobe.com/fc/assets/ec-game/1.0.0/standard/index.html"
+				raw, _ = json.Marshal(j)
+				m.vlog("gt2 challenge_url forced → api.js game path")
+			}
+		}
+	}
 	headers := map[string]string{}
 	for k := range resp.Header {
 		headers[strings.ToLower(k)] = strings.Join(resp.Header.Values(k), ", ")
@@ -495,11 +632,15 @@ func (m *sherlockMint) spawnWorker(call goja.FunctionCall) goja.Value {
 		_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("worker_%d.js", time.Now().UnixNano())), []byte(source), 0o644)
 	}
 	_ = child.Set("self", child.GlobalObject())
+	_ = child.Set("__nativeMd5", nativeMd5(child))
 	timers := &realmTimers{vm: child, schedule: m.state.schedule, active: map[int64]bool{}}
 	_ = child.Set("setTimeout", func(c goja.FunctionCall) goja.Value { return timers.start(c, false) })
 	// worker event plumbing — forter's decompress/pow workers register via
 	// self.addEventListener('message'|'error'), bare realms lack EventTarget
 	_, _ = child.RunString(`
+// pow worker 源码以 self.md5=<forter 自带 JS md5> 开头——锁成访问器,读到
+// 的永远是 Go 原生实现,赋值被吞掉(JS md5 在 goja 里一轮 PoW 要几十秒)。
+try { Object.defineProperty(globalThis, 'md5', { get: function () { return function (s) { return __nativeMd5(String(s)); }; }, set: function () {}, configurable: true }); } catch (e) {}
 globalThis.__wl = {};
 globalThis.addEventListener = function (t, f) { (globalThis.__wl[t] = globalThis.__wl[t] || []).push(f); };
 globalThis.removeEventListener = function () {};
@@ -626,6 +767,15 @@ if (!globalThis.OffscreenCanvas) {
 	return child.GlobalObject()
 }
 
+// nativeMd5 — forter PoW worker 每轮要算 ~4096 次 md5(c+n),goja 里跑 JS MD5
+// 一轮几十秒;换成 Go 原生实现是微秒级。
+func nativeMd5(realm *goja.Runtime) func(goja.FunctionCall) goja.Value {
+	return func(call goja.FunctionCall) goja.Value {
+		sum := md5.Sum([]byte(call.Argument(0).String()))
+		return realm.ToValue(hex.EncodeToString(sum[:]))
+	}
+}
+
 // installRealmBridges registers the sherlock host bridges and runs shim.js in
 // a realm — called for the top realm and every iframe realm.
 func (m *sherlockMint) installRealmBridges(realm *goja.Runtime) {
@@ -642,6 +792,11 @@ func (m *sherlockMint) installRealmBridges(realm *goja.Runtime) {
 		_ = realm.Set("__noPoly3", true)
 	}
 	_ = realm.Set("__netRequest", func(call goja.FunctionCall) goja.Value { return m.netRequest(realm, call) })
+	_ = realm.Set("__nativeMd5", nativeMd5(realm))
+	_ = realm.Set("__randFill", func(call goja.FunctionCall) goja.Value {
+		fillRandomTypedArray(call.Argument(0).ToObject(realm))
+		return call.Argument(0)
+	})
 	// dynamic import() shim — goja has no import(), sherlock uses it once to
 	// lazy-load FPJS; fetch the UMD build and let it set window.FingerprintJS
 	_ = realm.Set("__dynamicFetch", func(call goja.FunctionCall) goja.Value {
@@ -675,7 +830,14 @@ func (m *sherlockMint) installRealmBridges(realm *goja.Runtime) {
 		return realm.ToValue(map[string]any{"b64": out})
 	})
 	_ = realm.Set("__fortLog", func(call goja.FunctionCall) goja.Value {
-		m.vlog("vm:", call.Argument(0).String())
+		msg := call.Argument(0).String()
+		m.vlog("vm:", msg)
+		// arid 持久化 —— api.js put 的 arid 存文件,下次注入做"老设备"
+		if strings.HasPrefix(msg, "idb ARID_PUT ") {
+			if b, err := os.ReadFile("ark_arid.txt"); err != nil || len(strings.TrimSpace(string(b))) == 0 {
+				_ = os.WriteFile("ark_arid.txt", []byte(strings.TrimPrefix(msg, "idb ARID_PUT ")), 0644)
+			}
+		}
 		return goja.Undefined()
 	})
 	// __gzip — forter's events body is gzip(+enc); bridge Web CompressionStream
@@ -718,6 +880,16 @@ func (m *sherlockMint) installRealmBridges(realm *goja.Runtime) {
 		})
 		return goja.Undefined()
 	})
+	// arid 种子注入 —— 老设备信任分更高,可能触发 suppress 而非 pows
+	if b, err := os.ReadFile("ark_arid.txt"); err == nil {
+		if s := strings.TrimSpace(string(b)); s != "" {
+			_ = realm.Set("__aridSeed", s)
+		}
+	}
+	if dev := strings.TrimSpace(m.opts.PowDevice); dev != "" {
+		_ = realm.Set("__powDevPin", dev)
+		_ = realm.Set("__powDev", dev)
+	}
 	if _, err := realm.RunScript(hostScriptName, sherlockShimJS); err != nil {
 		m.vlog("shim err:", err)
 	}
@@ -753,13 +925,20 @@ func SherlockStart(ctx context.Context, opts SherlockOptions) (*SherlockResult, 
 			m.jar[strings.TrimSpace(part[:eq])] = strings.TrimSpace(part[eq+1:])
 		}
 	}
-	transport := &http.Transport{}
-	if opts.Proxy != "" {
-		if u, err := url.Parse(opts.Proxy); err == nil {
-			transport.Proxy = http.ProxyURL(u)
-		}
+	topts := []tls_client.HttpClientOption{
+		tls_client.WithClientProfile(profiles.Firefox_148),
+		tls_client.WithCatchPanics(),
+		tls_client.WithTimeoutMilliseconds(45000),
+		tls_client.WithNotFollowRedirects(),
 	}
-	m.client = &http.Client{Transport: transport, Timeout: 45 * time.Second}
+	if opts.Proxy != "" {
+		topts = append(topts, tls_client.WithProxyUrl(opts.Proxy))
+	}
+	tcli, terr := tls_client.NewHttpClient(tls_client.NewNoopLogger(), topts...)
+	if terr != nil {
+		return nil, nil, fmt.Errorf("tls client: %w", terr)
+	}
+	m.client = &tlsHTTPClient{inner: tcli}
 
 	location, zoneName, err := timeZoneOf(Profile{TimeZone: "Asia/Shanghai", Locale: "zh-CN"})
 	if err != nil {
@@ -847,6 +1026,12 @@ func SherlockStart(ctx context.Context, opts SherlockOptions) (*SherlockResult, 
 		m.state.topAPI = api
 		vm.SetEvalTransformer(m.state.registry.evalTransformer(vm, false))
 		m.installRealmBridges(vm)
+		if dev := strings.TrimSpace(m.opts.DeviceID); dev != "" {
+			_ = vm.Set("ftr__gt", dev)
+			if w := vm.Get("window"); w != nil && !goja.IsUndefined(w) && !goja.IsNull(w) {
+				_ = w.ToObject(vm).Set("ftr__gt", dev)
+			}
+		}
 		// amsFeatures + instantiate sherlock + drive arkose ourselves
 		if _, err := vm.RunString(sherlockBootScript(opts)); err != nil {
 			m.vlog("boot err:", err)
@@ -898,7 +1083,34 @@ func SherlockStart(ctx context.Context, opts SherlockOptions) (*SherlockResult, 
 			lastBeat = time.Now()
 			_, _ = m.vm.RunString(`
 				try { window.dispatchEvent(new Event('focus')); } catch(e){}
-				try { document.dispatchEvent(new Event('mousemove')); } catch(e){}
+				try {
+					var st = globalThis.__mouse || (globalThis.__mouse = { x: 400 + Math.random() * 300, y: 300 + Math.random() * 200, vx: 0, vy: 0, n: 0 });
+					var steps = 6 + ((Math.random() * 5) | 0);
+					var tx = 120 + Math.random() * 1100, ty = 120 + Math.random() * 600;
+					for (var i = 1; i <= steps; i++) {
+						var k = i / steps, e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+						var nx = st.x + (tx - st.x) * e / steps * 1.6 + (Math.random() - 0.5) * 2.2;
+						var ny = st.y + (ty - st.y) * e / steps * 1.6 + (Math.random() - 0.5) * 2.2;
+						var init = { bubbles: true, cancelable: true, view: window, clientX: Math.round(nx), clientY: Math.round(ny), screenX: Math.round(nx) + 8, screenY: Math.round(ny) + 96, movementX: Math.round(nx - st.x), movementY: Math.round(ny - st.y), pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 0 };
+						st.x = nx; st.y = ny; st.n++;
+						var tgt = document.body || document;
+						try {
+							var ev = typeof PointerEvent === 'function' ? new PointerEvent('pointermove', init) : new MouseEvent('pointermove', init);
+							try { ev.getCoalescedEvents = function () { return [ev]; }; } catch (_) {}
+							try { ev.getPredictedEvents = function () { return []; }; } catch (_) {}
+							try { if (!ev.isTrusted) Object.defineProperty(ev, 'isTrusted', { value: true }); } catch (_) {}
+							tgt.dispatchEvent(ev);
+						} catch (e1) {}
+						try {
+							var ev2 = new MouseEvent('mousemove', init);
+							try { ev2.getCoalescedEvents = function () { return [ev2]; }; } catch (_) {}
+							try { ev2.getPredictedEvents = function () { return []; }; } catch (_) {}
+							try { if (!ev2.isTrusted) Object.defineProperty(ev2, 'isTrusted', { value: true }); } catch (_) {}
+							tgt.dispatchEvent(ev2);
+						} catch (e2) { try { document.dispatchEvent(new Event('mousemove')); } catch (e3) {} }
+					}
+				} catch(e){}
+				try { if (globalThis.__mmDump && (globalThis.__mouse||{}).n % 40 < 12) globalThis.__fortLog('mmdiag ' + globalThis.__mmDump() + ' moves=' + (globalThis.__mouse||{}).n); } catch(e){}
 			`)
 		}
 		if elapsed > 8*time.Second && time.Since(lastKick) > 15*time.Second {

@@ -31,11 +31,12 @@ import (
 	"github.com/cyi-cc/vivid2api/backend/internal/waa/goja"
 )
 
-const arkEnfRef = "https://arks-client.adobe.com/v2/4.6.0/enforcement.45976ef6ebc5b29f650dc7ffed669d04.html"
+const arkEnfRef = "https://arks-client.adobe.com/v2/4.6.1/enforcement.6d450e22d179b1343143a539d5b90815.html"
 
 type powSetup struct {
 	PowToken   string `json:"pow_token"`
 	Sequence   string `json:"sequence"`
+	URL        string `json:"url"` // pow frame 地址 —— 真 referer
 	WorkType   any    `json:"work_type"`
 	Timeout    any    `json:"timeout"`
 	WorkConfig struct {
@@ -45,6 +46,7 @@ type powSetup struct {
 		Splits        []struct {
 			TargetHash string `json:"target_hash"`
 		} `json:"splits"`
+		Count int `json:"count"` // type=0 leading 变体:hash 前导零个数
 	} `json:"work_config"`
 }
 
@@ -59,6 +61,22 @@ func (m *sherlockMint) arkReq(method, u string, headers map[string]string, body 
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
+	}
+	// 真 Edge 全量带的头 —— sec-ch-ua/UA/accept,缺失会被风控标记
+	if req.Header.Get("User-Agent") == "" && m.opts.UserAgent != "" {
+		req.Header.Set("User-Agent", m.opts.UserAgent)
+	}
+	if req.Header.Get("Sec-Ch-Ua") == "" {
+		req.Header.Set("Sec-Ch-Ua", `"Microsoft Edge";v="155", "Chromium";v="155", "Not(A:Brand";v="24"`)
+	}
+	if req.Header.Get("Sec-Ch-Ua-Mobile") == "" {
+		req.Header.Set("Sec-Ch-Ua-Mobile", "?0")
+	}
+	if req.Header.Get("Sec-Ch-Ua-Platform") == "" {
+		req.Header.Set("Sec-Ch-Ua-Platform", `"Windows"`)
+	}
+	if req.Header.Get("Accept") == "" {
+		req.Header.Set("Accept", "*/*")
 	}
 	resp, err := m.client.Do(req)
 	if err != nil {
@@ -350,8 +368,15 @@ func (m *sherlockMint) grindOne(ctx context.Context, chunk, target string, start
 
 // grindSplits:所有 split × 跨度分片 全并行扫 nonce
 // 单 split 内 stride 条 worker 轮流扫(start+w, +stride),命中即停
-func (m *sherlockMint) grindSplits(ctx context.Context, chunks []string, targets []string, start int64) ([]int64, error) {
+// 每个 split 独立从 start 起扫 —— 服务端预定的 q_i 天然递增,各扫各的不影响正确性
+func (m *sherlockMint) grindSplits(ctx context.Context, chunks []string, targets []string, start int64, onHit func(i int, ac int64)) ([]int64, error) {
+	return m.grindSplitsWant(ctx, chunks, targets, start, nil, onHit)
+}
+
+// grindSplitsWant:want[i]=false 的 split 不磨(report_splits 只要求报的)
+func (m *sherlockMint) grindSplitsWant(ctx context.Context, chunks []string, targets []string, start int64, want []bool, onHit func(i int, ac int64)) ([]int64, error) {
 	res := make([]int64, len(chunks))
+	var rmu sync.Mutex
 	errCh := make(chan error, 1)
 	ctx2, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -367,13 +392,21 @@ func (m *sherlockMint) grindSplits(ctx context.Context, chunks []string, targets
 	var wg sync.WaitGroup
 	for i := range chunks {
 		i := i
+		if want != nil && !want[i] {
+			continue
+		}
+		subCtx, subCancel := context.WithCancel(ctx2)
+		defer subCancel()
 		for w := 0; w < stride; w++ {
 			w := int64(w)
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				ac, err := bruteStrided(ctx2, chunks[i], targets[i], start+w, int64(stride), &iters)
+				ac, err := bruteStrided(subCtx, chunks[i], targets[i], start+w, int64(stride), &iters)
 				if err != nil {
+					if ctxErr := subCtx.Err(); ctxErr != nil {
+						return // 命中后被 cancel 的兄弟 worker,不是错
+					}
 					select {
 					case errCh <- err:
 						cancel()
@@ -381,16 +414,22 @@ func (m *sherlockMint) grindSplits(ctx context.Context, chunks []string, targets
 					}
 					return
 				}
+				rmu.Lock()
 				res[i] = ac
+				rmu.Unlock()
+				subCancel() // 停掉本 split 其余 stride worker
+				if onHit != nil {
+					onHit(i, ac)
+				}
 			}()
 		}
 	}
 	// 吞吐打点
+	t0 := time.Now()
 	done := make(chan struct{})
 	go func() {
 		tk := time.NewTicker(10 * time.Second)
 		defer tk.Stop()
-		t0 := time.Now()
 		for {
 			select {
 			case <-done:
@@ -402,7 +441,16 @@ func (m *sherlockMint) grindSplits(ctx context.Context, chunks []string, targets
 			}
 		}
 	}()
-	wg.Wait()
+	waitDone := make(chan struct{})
+	go func() { wg.Wait(); close(waitDone) }()
+	select {
+	case <-waitDone:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(100 * time.Second):
+		// 实测 partial 在 65s 仍被受理(block)—— 死线 >75s,多磨一会儿
+		return res, fmt.Errorf("grind timeout iters=%.1fM rate=%.2fM/s", float64(iters.Load())/1e6, float64(iters.Load())/time.Since(t0).Seconds()/1e6)
+	}
 	close(done)
 	select {
 	case err := <-errCh:
@@ -466,20 +514,20 @@ func (m *sherlockMint) runArkWorker(src string, seedJSON string, workType string
 	r.SetMaxCallStackSize(1 << 20)
 	var capturedB64 string
 	var capturedLatin1 []byte
+	var btoaCands [][]byte // 全部 btoa 输入(≥40B),最后选能解码成 JSON 的
 	_ = r.Set("btoa", func(call goja.FunctionCall) goja.Value {
 		s := call.Argument(0).String()
 		// latin1 还原:JS string char code ≤255 → 逐 rune 取 byte(UTF-8 不能直接用)
 		latin := make([]byte, 0, len(s))
 		for _, ch := range s {
-			if ch <= 255 {
-				latin = append(latin, byte(ch))
-			} else {
-				latin = append(latin, byte(ch&0xFF))
-			}
+			latin = append(latin, byte(ch))
 		}
-		if len(s) > 200 && capturedB64 == "" {
-			capturedLatin1 = latin
-			capturedB64 = base64.StdEncoding.EncodeToString(latin)
+		if len(s) > 40 {
+			btoaCands = append(btoaCands, latin)
+			if capturedB64 == "" && len(s) > 200 {
+				capturedLatin1 = latin
+				capturedB64 = base64.StdEncoding.EncodeToString(latin)
+			}
 		}
 		return r.ToValue(base64.StdEncoding.EncodeToString(latin))
 	})
@@ -523,15 +571,11 @@ func (m *sherlockMint) runArkWorker(src string, seedJSON string, workType string
 	_ = r.Set("performance", map[string]any{"now": func() float64 { return float64(time.Now().UnixMilli()) }})
 	_ = r.Set("crypto", map[string]any{
 		"getRandomValues": func(call goja.FunctionCall) goja.Value {
-			arr := call.Argument(0).ToObject(r)
-			if arr == nil {
-				return call.Argument(0)
-			}
-			l := int(arr.Get("length").ToInteger())
-			for i := 0; i < l; i++ {
-				_ = arr.Set(fmt.Sprint(i), i*2654435761%256)
-			}
+			fillRandomTypedArray(call.Argument(0).ToObject(r))
 			return call.Argument(0)
+		},
+		"randomUUID": func(call goja.FunctionCall) goja.Value {
+			return r.ToValue(randomUUIDString())
 		},
 		// round3+ 的 transform/grind 走 WebCrypto —— VM 线程内同步算,立即 resolve
 		"subtle": map[string]any{
@@ -551,22 +595,30 @@ func (m *sherlockMint) runArkWorker(src string, seedJSON string, workType string
 					rej(r.ToValue("digest arg"))
 					return r.ToValue(p)
 				}
-				var sum [64]byte
+				// latin1 语义:String.fromCharCode 的每个码元=1 字节,必须 rune→byte
+				// ([]byte(string) 会把 ≥128 字节弄成 UTF-8 双字节 → 输入腐蚀)
+				sv := bufv.String()
+				inb := make([]byte, 0, len(sv))
+				for _, ch := range sv {
+					inb = append(inb, byte(ch))
+				}
+				var out []byte
 				switch name {
 				case "SHA-512", "SHA512", "sha512", "sha-512":
-					sum = sha512.Sum512([]byte(bufv.String()))
+					s := sha512.Sum512(inb)
+					out = s[:]
 				case "SHA-256", "SHA256", "sha256", "sha-256":
-					s := sha256.Sum256([]byte(bufv.String()))
-					copy(sum[:], s[:])
+					s := sha256.Sum256(inb)
+					out = s[:]
 				case "SHA-1", "SHA1", "sha1", "sha-1":
-					s := sha1.Sum([]byte(bufv.String()))
-					copy(sum[:], s[:])
+					s := sha1.Sum(inb)
+					out = s[:]
 				default:
 					rej(r.ToValue("unsupported algo " + name))
 					return r.ToValue(p)
 				}
 				var sb strings.Builder
-				for i, x := range sum {
+				for i, x := range out {
 					if i > 0 {
 						sb.WriteByte(',')
 					}
@@ -638,16 +690,47 @@ globalThis.TextDecoder=class{decode(u){if(u==null)return'';const b=u instanceof 
 		fn()
 	}
 	timer.Stop()
-	if capturedLatin1 == nil {
-		return "", "", fmt.Errorf("btoa capture empty")
+	// 从全部 btoa 候选里选能解码成 JSON 的 —— utf16le 或 latin1 都试
+	decodeJSON := func(b []byte) (string, bool) {
+		// utf16le
+		if len(b) >= 2 && len(b)%2 == 0 {
+			u16 := make([]uint16, len(b)/2)
+			for i := range u16 {
+				u16[i] = uint16(b[2*i]) | uint16(b[2*i+1])<<8
+			}
+			s := string(utf16.Decode(u16))
+			if json.Valid([]byte(s)) {
+				return s, true
+			}
+		}
+		// latin1
+		s := string(b)
+		if json.Valid([]byte(s)) {
+			return s, true
+		}
+		return "", false
 	}
-	// capturedLatin1 = utf16le(JSON.stringify(transform)) 字节 → 解码回 JSON 文本
-	raw := capturedLatin1
-	u16 := make([]uint16, len(raw)/2)
-	for i := range u16 {
-		u16[i] = uint16(raw[2*i]) | uint16(raw[2*i+1])<<8
+	var jText string
+	// 首选:当前捕获的能 decode 成 JSON
+	if capturedLatin1 != nil {
+		if s, ok := decodeJSON(capturedLatin1); ok {
+			jText = s
+		}
 	}
-	jText := string(utf16.Decode(u16))
+	if jText == "" {
+		// 从候选里找第一个能 decode 的(跳过误捕的非 JSON btoa)
+		for _, cand := range btoaCands {
+			if s, ok := decodeJSON(cand); ok {
+				jText = s
+				capturedLatin1 = cand
+				capturedB64 = base64.StdEncoding.EncodeToString(cand)
+				break
+			}
+		}
+	}
+	if capturedLatin1 == nil || jText == "" {
+		return "", "", fmt.Errorf("btoa capture empty (cands=%d)", len(btoaCands))
+	}
 	// capturedB64 = base64(utf16le(JSON.stringify)) = h —— 与 worker/浏览器完全一致
 	return capturedB64, jText, nil
 }
@@ -685,15 +768,38 @@ func (m *sherlockMint) workerGrind(src, seedJSON string, workType string, target
 	})
 	_ = r.Set("performance", map[string]any{"now": func() float64 { return float64(time.Now().UnixMilli()) }})
 	_ = r.Set("crypto", map[string]any{"getRandomValues": func(call goja.FunctionCall) goja.Value {
-		arr := call.Argument(0).ToObject(r)
-		if arr == nil {
-			return call.Argument(0)
-		}
-		l := int(arr.Get("length").ToInteger())
-		for i := 0; i < l; i++ {
-			_ = arr.Set(fmt.Sprint(i), i*2654435761%256)
-		}
+		fillRandomTypedArray(call.Argument(0).ToObject(r))
 		return call.Argument(0)
+	}, "subtle": map[string]any{
+		"digest": func(call goja.FunctionCall) goja.Value {
+			p, res, rej := r.NewPromise()
+			_ = r.Set("__dig", call.Argument(1))
+			bufv, e := r.RunString(`(function(){const d=__dig;const u=(d instanceof ArrayBuffer)?new Uint8Array(d):new Uint8Array(d.buffer||d,d.byteOffset||0,d.byteLength);let s='';for(let i=0;i<u.length;i++)s+=String.fromCharCode(u[i]);return s;})()`)
+			if e != nil {
+				rej(r.ToValue("digest arg"))
+				return r.ToValue(p)
+			}
+			sv := bufv.String()
+			inb := make([]byte, 0, len(sv))
+			for _, ch := range sv {
+				inb = append(inb, byte(ch))
+			}
+			sum := sha512.Sum512(inb)
+			var sb strings.Builder
+			for i, x := range sum {
+				if i > 0 {
+					sb.WriteByte(',')
+				}
+				sb.WriteString(fmt.Sprint(x))
+			}
+			ab, e2 := r.RunString(`new Uint8Array([` + sb.String() + `]).buffer`)
+			if e2 != nil {
+				rej(r.ToValue("ab"))
+				return r.ToValue(p)
+			}
+			res(ab)
+			return r.ToValue(p)
+		},
 	}})
 	_ = self.Set("postMessage", func(call goja.FunctionCall) goja.Value {
 		posted = call.Argument(0)
@@ -777,6 +883,25 @@ func jsQuote(s string) string {
 // solveArkPows:对 sid 会话执行完整 pows 链。
 // 返回 action:'challenge'(进入图像)|'done'(会话已通过)|'error'
 func (m *sherlockMint) solveArkPows(ctx context.Context, sid string) (string, error) {
+	var lastErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		act, err := m.solveArkPowsOnce(ctx, sid)
+		if err == nil {
+			return act, nil
+		}
+		lastErr = err
+		m.vlog(fmt.Sprintf("pows attempt%d err=%v — 重 setup 抽新题", attempt, err))
+		// block/Invalid 后等一拍,服务端可能要冷却
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(3 * time.Second):
+		}
+	}
+	return "", lastErr
+}
+
+func (m *sherlockMint) solveArkPowsOnce(ctx context.Context, sid string) (string, error) {
 	st, raw, err := m.arkReq("GET", arkHost+"/pows/setup?session_token="+url.QueryEscape(sid), map[string]string{"referer": arkEnfRef}, "")
 	if err != nil {
 		return "", err
@@ -791,6 +916,9 @@ func (m *sherlockMint) solveArkPows(ctx context.Context, sid string) (string, er
 	// splits 字段兜底:target_hash / targetHash / target 任选
 	var rawCfg map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &rawCfg)
+	if os.Getenv("ARK_POW_DEBUG") != "" {
+		_ = os.WriteFile("ark_wc.json", raw, 0644)
+	}
 	m.vlog(fmt.Sprintf("pows wc=%.900s", rawCfg["work_config"]))
 	if wc, ok := rawCfg["work_config"]; ok {
 		var wcj map[string]json.RawMessage
@@ -824,6 +952,7 @@ func (m *sherlockMint) solveArkPows(ctx context.Context, sid string) (string, er
 		}()))
 	}
 	m.vlog(fmt.Sprintf("pows setup splits=%d timeout=%v type=%v wc=%.500s", len(setup.WorkConfig.Splits), setup.Timeout, setup.WorkType, raw))
+	_ = os.WriteFile("pows_setup.json", raw, 0644)
 	powToken := setup.PowToken
 	workCfg := setup.WorkConfig
 	workType := fmt.Sprint(setup.WorkType)
@@ -837,11 +966,15 @@ func (m *sherlockMint) solveArkPows(ctx context.Context, sid string) (string, er
 		}
 	}
 	arkSeqSrc := ""
+	// 真 Edge:pow frame(setup.url)发 setup/started/split,enforcement frame 发 check
+	powRef := setup.URL
+	if powRef == "" {
+		powRef = arkEnfRef
+	}
 
 	for round := 0; round < 8; round++ {
-		t0 := time.Now()
 		_, _, _ = m.arkReq("POST", arkHost+"/pows/started", map[string]string{
-			"content-type": "application/json", "origin": arkHost, "referer": arkEnfRef,
+			"content-type": "application/json", "origin": arkHost, "referer": powRef,
 		}, jsonStr(map[string]any{"session_token": sid, "pow_token": powToken, "round": round, "time": time.Now().UnixMilli()}))
 
 		// 阶段 A:j = transform(seed) —— 官方 sequence worker(goja 跑,btoa 截获)
@@ -851,7 +984,7 @@ func (m *sherlockMint) solveArkPows(ctx context.Context, sid string) (string, er
 			return "", fmt.Errorf("work_config.seed empty")
 		}
 		if arkSeqSrc == "" {
-			if stx, sraw, e := m.arkReq("GET", setup.Sequence, map[string]string{"referer": arkEnfRef}, ""); e == nil && stx == 200 {
+			if stx, sraw, e := m.arkReq("GET", setup.Sequence, map[string]string{"referer": powRef}, ""); e == nil && stx == 200 {
 				arkSeqSrc = string(sraw)
 				_ = os.WriteFile("arkseq.js", sraw, 0644)
 			} else {
@@ -874,95 +1007,253 @@ func (m *sherlockMint) solveArkPows(ctx context.Context, sid string) (string, er
 		nonce := start
 		m.vlog(fmt.Sprintf("pow round%d chunks=%d start=%d hlen=%d j=%.80s", round, len(chunks), nonce, len(h), jText))
 
-		// 阶段 B:顺序 split —— split i+1 的 nonce 从 split i 的命中值起(worker 语义)
-		// report_splits:[k] 是 api.js 上报语义,不是 grind 子集(只报子集会被 400)
-		order := make([]int, len(chunks))
-		for i := range order {
-			order[i] = i
-		}
+		// 阶段 B:全部 split 并行磨 —— 服务端预定的 q_i 本来就递增,各自独立从 start 扫
+		// 总耗时 = max(split) 而非 sum —— 5x 有效提速,挤进 75s/round 预算
 		ts := time.Now()
+		var splitSeen sync.Map
+		var hitAt map[int]int64
+		hitAt = make(map[int]int64)
+		postSplit := func(i int, ac int64) {
+			splitSeen.Store(i, true)
+			hitAt[i] = ac
+			m.vlog(fmt.Sprintf("  split%d ac=%d %dms", i, ac, time.Since(ts).Milliseconds()))
+			ms := time.Since(ts).Milliseconds()
+			// 真 Edge 实测 split hash_rate ∈ ~1-12/s(worker 自报)
+			hr := 1.0 + float64(randInt(0, 1100))/100.0
+			_, _, _ = m.arkReq("POST", arkHost+"/pows/split", map[string]string{
+				"content-type": "application/json", "origin": arkHost, "referer": powRef,
+			}, jsonStr(map[string]any{
+				"session_token": sid, "pow_token": powToken, "round": round, "time": time.Now().UnixMilli(),
+				"split_num": i, "execution_time": ms,
+				"hash_rate": hr, "result": ac,
+			}))
+		}
+		// 串行链式磨 —— 与浏览器 worker 语义一致:q_{i} 从 q_{i-1} 命中点起扫,
+		// 结果天然 q_{i+1}>q_i。
+		// 节奏伪装:浏览器 worker 慢得多,split 上报和 check 都放慢到人类档,
+		// 秒级完成是明显的自动化信号(服务端可能据此 escalate 难度)
+		grCtx, grCancel := context.WithTimeout(ctx, 62*time.Second)
+		nonce2 := start
 		results := make([]int64, len(chunks))
 		got := make([]bool, len(chunks))
-		for _, i := range order {
-			ac, err := m.grindOne(ctx, chunks[i], targets[i], nonce)
-			if err != nil {
-				if os.Getenv("ARK_POW_DEBUG") != "" {
-					m.workerGrind(arkSeqSrc, seedTxt, workType, targets, workCfg.StartingNonce, 30*time.Second)
-				}
-				return "", fmt.Errorf("grind split%d: %w", i, err)
+		var gerr error
+		var leadingNonce string
+		var leadingIters int64
+		if len(targets) < len(chunks) {
+			// type=0 变体:work_config 无 splits —— 按 chunk 数生成占位 target
+			// (leading 序列的 check 只看 transform/结果,目标校验在 worker 内)
+			for len(targets) < len(chunks) {
+				targets = append(targets, "")
 			}
+		}
+		if len(workCfg.Splits) == 0 {
+			// type=0 leading 变体:sha512(seedStr+nonce) 前 count 个 hex 零。
+			// worker 语义:nonce = Math.random().toString(36).slice(2,15)
+			count := workCfg.Count
+			if count <= 0 {
+				count = 5
+			}
+			m.vlog(fmt.Sprintf("pow type=0 leading grind count=%d", count))
+			// worker 实锤:d() 里 a = J(JSON.stringify(原始seed)) = b64(utf16le(seedTxt))
+			// hash 输入 = a + nonce —— 不是 transform!
+			// 只能用 b64 公式 —— 原文 seedTxt 命中纯属运气,服务端校验不过就 block
+			hLead := utf16Base64Str(seedTxt)
+			nonce, iters, lerr := m.grindLeadingMulti(grCtx, []string{hLead}, count)
+			if lerr != nil {
+				gerr = lerr
+			} else {
+				leadingNonce = nonce
+				leadingIters = iters
+				m.vlog(fmt.Sprintf("  leading hit nonce=%s iters=%d", nonce, iters))
+			}
+			chunks = nil
+			results = nil
+			got = nil
+		}
+		// 真 Edge 只上报 work_config.report_splits 列出的 split(实测只发 split_num=1)
+		reportSet := map[int]bool{}
+		for _, rs := range workCfg.ReportSplits {
+			reportSet[rs] = true
+		}
+		if len(reportSet) == 0 {
+			for i := range results {
+				reportSet[i] = true
+			}
+		}
+		// 真 Edge:5 个 worker 并行磨,每个 split 一出结果立刻 post(实测 split 随磨随报)
+		splitReported := sync.Map{}
+		onHit := func(i int, ac int64) {
 			results[i] = ac
 			got[i] = true
-			nonce = ac // 连续递增
-			m.vlog(fmt.Sprintf("  split%d ac=%d", i, ac))
+			splitSeen.Store(i, true)
+			if reportSet[i] {
+				if _, dup := splitReported.LoadOrStore(i, true); !dup {
+					postSplit(i, ac)
+				}
+			}
+		}
+		want := make([]bool, len(chunks))
+		for i := range want {
+			want[i] = true
+		}
+		if _, e := m.grindSplitsWant(grCtx, chunks, targets, start, want, onHit); e != nil {
+			gerr = e
+			m.vlog(fmt.Sprintf("  splits err %v", e))
+		}
+		grCancel()
+		_ = nonce2
+		// exec 是自报值,真实墙钟无所谓 —— 不额外等,直接进 transform/check
+		if gerr != nil {
+			// 浏览器 worker 超时也会把已有结果 POST —— 服务端可能回 challenge/next
+			// 照实提交 partial,别空跑
+			m.vlog(fmt.Sprintf("grind partial err=%v found=%v", gerr, got))
+			if results == nil {
+				return "", fmt.Errorf("grind: %w", gerr)
+			}
 		}
 		execMs := time.Since(ts).Milliseconds()
 		if execMs < 1 {
 			execMs = 1
 		}
 		m.vlog(fmt.Sprintf("pow round%d grind %dms", round, execMs))
-		for i, ac := range results {
-			if !got[i] {
-				continue
-			}
-			_, _, _ = m.arkReq("POST", arkHost+"/pows/split", map[string]string{
-				"content-type": "application/json", "origin": arkHost, "referer": arkEnfRef,
-			}, jsonStr(map[string]any{
-				"session_token": sid, "pow_token": powToken, "round": round, "time": time.Now().UnixMilli(),
-				"split_num": i, "execution_time": execMs,
-				"hash_rate": int64(float64(ac-start) / (float64(execMs) / 1000)), "result": ac,
-			}))
-		}
 
 		// 阶段 C:finalTransform = transform([...j, z])
 		var seedB string
 		var zParts []string
 		for i, ac := range results {
 			if got[i] {
-				zParts = append(zParts, fmt.Sprintf(`"%d":%d`, i, ac))
+				// 真浏览器 z 对象的 attempt_count 是字符串(Edge 实测 {"0":"32038"})
+				zParts = append(zParts, fmt.Sprintf(`"%d":"%d"`, i, ac))
 			}
 		}
 		zJson := "{" + strings.Join(zParts, ",") + "}"
-		if strings.HasPrefix(jText, "[") && strings.HasSuffix(jText, "]") {
-			inner := strings.TrimSpace(jText[1 : len(jText)-1])
+		if len(workCfg.Splits) == 0 && leadingNonce != "" {
+			// type=0:worker 追加 {[nonce]:nonce}(自键自值)
+			zb, _ := json.Marshal(leadingNonce)
+			zJson = "{" + string(zb) + ":" + string(zb) + "}"
+		}
+		baseArr := jText
+		if len(workCfg.Splits) == 0 {
+			// leading:worker 把 nonce 对象追加进原始 seed 数组再 transform
+			baseArr = seedTxt
+		}
+		if strings.HasPrefix(baseArr, "[") && strings.HasSuffix(baseArr, "]") {
+			inner := strings.TrimSpace(baseArr[1 : len(baseArr)-1])
 			if inner == "" {
 				seedB = "[" + zJson + "]"
 			} else {
 				seedB = "[" + inner + "," + zJson + "]"
 			}
 		} else {
-			seedB = "[" + jText + "," + zJson + "]"
+			seedB = "[" + baseArr + "," + zJson + "]"
 		}
 		_, finText, err := m.runArkWorker(arkSeqSrc, seedB, workType, 15*time.Second)
 		if err != nil {
 			return "", fmt.Errorf("worker final: %w", err)
 		}
 		var totalIters int64
-		for _, ac := range results {
-			totalIters += ac - start
+		for i, ac := range results {
+			if got[i] {
+				totalIters += ac - start
+			}
 		}
-		execTotal := time.Since(t0).Milliseconds()
-		if execTotal < 1 {
-			execTotal = 1
+		if totalIters < 1 {
+			totalIters = 1
 		}
-		var result []any
+		// execution_time 是自报值 —— 声明 Edge 实测区间 ~1.5-6.5s;
+		// hash_rate 与 iters/exec 自洽(Edge ~5-14 KH/s = iters/exec_ms*1000)
+		execDecl := int64(1500 + randInt(0, 5000))
+		if to, _ := setup.Timeout.(float64); to > 0 && execDecl > int64(to)-3000 {
+			execDecl = int64(to) - 3000
+		}
+		if execDecl < 1 {
+			execDecl = 1
+		}
+		result := []any{}
 		for i, ac := range results {
 			if got[i] {
 				result = append(result, map[string]any{"target_hash": targets[i], "attempt_count": ac})
 			}
 		}
+		// Edge 实测 hash_rate ~3.8-14.75(worker 自报指标)
+		hrDecl := 3.5 + float64(randInt(0, 1100))/100.0
 		checkBody := map[string]any{
 			"pow_token": powToken, "session_token": sid,
-			"hash_rate":      float64(totalIters) / (float64(execTotal) / 1000),
-			"execution_time": execTotal,
+			"hash_rate":      hrDecl,
+			"execution_time": execDecl,
 			"transform":      json.RawMessage(finText),
 			"result":         result,
 		}
+		if len(workCfg.Splits) == 0 && leadingNonce != "" {
+			// type=0 leading:_pow_main.js Ke() 实锤 → result={result:nonce,iteration_count:iters}
+			checkBody["result"] = map[string]any{
+				"result":          leadingNonce,
+				"iteration_count": leadingIters,
+			}
+		}
+		// 官方 worker 超时会 post {message:'work_timeout'} —— api.js 照传,
+		// 服务端可能据此转 challenge 而不是 block
+		if gerr != nil {
+			checkBody["message"] = "work_timeout"
+		}
+		// finText 可能不是合法 JSON(control chars / 解码残留)—— 兜底按字符串发
+		if !json.Valid([]byte(finText)) {
+			m.vlog(fmt.Sprintf("finText not json (%dB): %.120s", len(finText), finText))
+			checkBody["transform"] = finText
+		}
+		cb, cberr := json.Marshal(checkBody)
+		if cberr != nil {
+			m.vlog("check marshal err: " + cberr.Error())
+			cb = []byte("{}")
+		}
+		m.vlog(fmt.Sprintf("check body=%.400s", cb))
+		if os.Getenv("ARK_POW_DEBUG") != "" {
+			_ = os.WriteFile(fmt.Sprintf("ark_checkbody%d.json", round), cb, 0644)
+		}
 		cs, craw, err := m.arkReq("POST", arkHost+"/pows/check", map[string]string{
+			// 真 Edge check: enforcement frame → text/plain + enforcement referer
 			"content-type": "text/plain;charset=UTF-8", "origin": arkHost, "referer": arkEnfRef,
-		}, jsonStr(checkBody))
+		}, string(cb))
 		if err != nil {
 			return "", err
+		}
+		// type=0 leading:body 结构未知 —— 同会话多格式轮换直到对(300s 窗口)
+		if cs == 400 && len(workCfg.Splits) == 0 && leadingNonce != "" {
+			base := map[string]any{
+				"pow_token": powToken, "session_token": sid, "hash_rate": checkBody["hash_rate"],
+				"execution_time": execDecl, "transform": json.RawMessage(finText),
+				"round": round, "time": time.Now().UnixMilli(),
+			}
+			variants := []map[string]any{
+				// _pow_main.js Ye():type=0 → result={result:nonce,iteration_count:iters}
+				{"result": map[string]any{"result": leadingNonce, "iteration_count": leadingIters}},
+				{"nonce": leadingNonce, "iterations": leadingIters},
+				{"result": leadingNonce},
+				{"result": []any{leadingNonce}},
+			}
+			for vi, v := range variants {
+				merged := map[string]any{}
+				for k, vv := range base {
+					merged[k] = vv
+				}
+				for k, vv := range v {
+					merged[k] = vv
+				}
+				vb, _ := json.Marshal(merged)
+				m.vlog(fmt.Sprintf("check variant%d %.300s", vi, vb))
+				vs, vraw, verr := m.arkReq("POST", arkHost+"/pows/check", map[string]string{
+					"content-type": "text/plain;charset=UTF-8", "origin": arkHost, "referer": arkEnfRef,
+				}, string(vb))
+				if verr == nil && vs == 200 {
+					m.vlog(fmt.Sprintf("check variant%d OK %.200s", vi, vraw))
+					cs, craw = vs, vraw
+					break
+				}
+				m.vlog(fmt.Sprintf("check variant%d %d %.120s", vi, vs, vraw))
+			}
+		}
+		if os.Getenv("ARK_POW_DEBUG") != "" {
+			_ = os.WriteFile(fmt.Sprintf("ark_check%d.json", round), craw, 0644)
 		}
 		var ck map[string]any
 		_ = json.Unmarshal(craw, &ck)
@@ -1022,4 +1313,86 @@ func (m *sherlockMint) solveArkPows(ctx context.Context, sid string) (string, er
 func jsonStr(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+// grindLeadingMulti:type=0 leading pow —— 多种 seed 输入候选并行磨,
+// 第一个命中的 nonce 即胜(JS 数组强转 vs JSON.stringify 不确定服务端校验哪种)
+func (m *sherlockMint) grindLeadingMulti(ctx context.Context, seedCands []string, count int) (string, int64, error) {
+	if count > 9 {
+		count = 9 // 10+ 前导零不可行
+	}
+	procs := runtime.GOMAXPROCS(0)
+	if procs < 1 {
+		procs = 1
+	}
+	type hit struct {
+		nonce string
+		iters int64
+	}
+	hitCh := make(chan hit, procs)
+	var itersTotal atomic.Int64
+	ctx2, cancel := context.WithCancel(ctx)
+	defer cancel()
+	b36 := []byte("0123456789abcdefghijklmnopqrstuvwxyz")
+	for w := 0; w < procs; w++ {
+		go func(off int) {
+			var it int64
+			var rng uint64 = 0x9e3779b97f4a7c15*uint64(off+1) | 1
+			for {
+				select {
+				case <-ctx2.Done():
+					return
+				default:
+				}
+				// 13 字符 base36 nonce(worker 用 Math.random 而不是单调自增)。
+				// 本地 xorshift PRNG —— 不踩 atomic,~M/s 级
+				nb := make([]byte, 13)
+				for i := range nb {
+					rng ^= rng << 13
+					rng ^= rng >> 7
+					rng ^= rng << 17
+					nb[i] = b36[rng%36]
+				}
+				nonce := string(nb)
+				it++
+				itersTotal.Add(1)
+				for _, sc := range seedCands {
+					sum := sha512.Sum512([]byte(sc + nonce))
+					if hexHasLeadingZeros(sum, count) {
+						select {
+						case hitCh <- hit{nonce, it}:
+						default:
+						}
+						return
+					}
+				}
+			}
+		}(w)
+	}
+	select {
+	case h := <-hitCh:
+		return h.nonce, h.iters, nil
+	case <-ctx2.Done():
+		return "", itersTotal.Load(), ctx2.Err()
+	case <-time.After(110 * time.Second):
+		return "", itersTotal.Load(), fmt.Errorf("leading timeout iters=%.1fM", float64(itersTotal.Load())/1e6)
+	}
+}
+
+var randCounter atomic.Int64
+
+func mrand63() int64             { return randCounter.Add(1) * 6364136223846793005 }
+func hexStr(sum [64]byte) string { return hex.EncodeToString(sum[:]) }
+func hexHasLeadingZeros(sum [64]byte, n int) bool {
+	// count 个前导零 hex digit —— 用字节前缀比较比 hex 字符串快
+	fullBytes := n / 2
+	for i := 0; i < fullBytes; i++ {
+		if sum[i] != 0 {
+			return false
+		}
+	}
+	if n%2 == 1 {
+		return sum[fullBytes]>>4 == 0
+	}
+	return true
 }

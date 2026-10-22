@@ -5,13 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
 	"time"
 
+	tls_client "github.com/bogdanfinn/tls-client"
+	"github.com/bogdanfinn/tls-client/profiles"
 	"github.com/cyi-cc/vivid2api/backend/internal/waa/goja"
 )
 
@@ -43,22 +43,38 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 		opts.PageURL = opts.Site + "/"
 	}
 	m := &sherlockMint{
-		jar:  map[string]string{},
-		opts: SherlockOptions{PageURL: opts.PageURL, UserAgent: opts.UserAgent, Proxy: opts.Proxy, Log: opts.Log},
-		log:  opts.Log,
+		jar: map[string]string{},
+		opts: SherlockOptions{
+			PageURL: opts.PageURL, UserAgent: opts.UserAgent, Proxy: opts.Proxy, Log: opts.Log,
+			ForceImageChallenge: opts.Blob != "" && os.Getenv("ARK_API_SOLVE") != "",
+			BlockPowFrame:       opts.Blob != "",
+		},
+		log: opts.Log,
 	}
 	for _, part := range strings.Split(opts.SeedCookies, ";") {
 		if eq := strings.IndexByte(part, '='); eq > 0 {
 			m.jar[strings.TrimSpace(part[:eq])] = strings.TrimSpace(part[eq+1:])
 		}
 	}
-	transport := &http.Transport{}
-	if opts.Proxy != "" {
-		if u, err := url.Parse(opts.Proxy); err == nil {
-			transport.Proxy = http.ProxyURL(u)
-		}
+	// arkose 全链走 Chrome uTLS —— Go 默认 JA3 一眼假,服务端直接打进 pows。
+	// 真实 Edge/Chrome 指纹 + 会话 fp 才有 suppress/低难度。
+	profileName := os.Getenv("ARK_TLS_PROFILE")
+	if profileName == "" {
+		profileName = "chrome_152"
 	}
-	m.client = &http.Client{Transport: transport, Timeout: 45 * time.Second}
+	topts := []tls_client.HttpClientOption{
+		tls_client.WithClientProfile(profiles.MappedTLSClients[profileName]),
+		tls_client.WithCatchPanics(),
+		tls_client.WithTimeoutMilliseconds(45000),
+	}
+	if opts.Proxy != "" {
+		topts = append(topts, tls_client.WithProxyUrl(opts.Proxy))
+	}
+	tcli, terr := tls_client.NewHttpClient(tls_client.NewNoopLogger(), topts...)
+	if terr != nil {
+		return "", fmt.Errorf("tls client: %w", terr)
+	}
+	m.client = &tlsHTTPClient{inner: tcli}
 
 	location, zoneName, err := timeZoneOf(Profile{TimeZone: "Asia/Shanghai", Locale: "zh-CN"})
 	if err != nil {
@@ -87,8 +103,8 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 				"appName":             "Netscape",
 				"appVersion":          "5.0 (Windows)",
 				"platform":            "Win32",
-				"language":            "zh-CN",
-				"languages":           []any{"zh-CN", "zh", "en-US", "en"},
+				"language":            "en-US",
+				"languages":           []any{"en-US", "en"},
 				"hardwareConcurrency": 16,
 				"deviceMemory":        8,
 				"maxTouchPoints":      0,
@@ -155,6 +171,28 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 		m.installRealmBridges(vm)
 		_, _ = vm.RunString(fmt.Sprintf(`
 			globalThis.__arkToken = '';
+			// DOM 的 document.title 来源不明(bda DT 实测出 "Google AI Studio")——
+			// 按真 deeplink.html 页头覆盖,api.js 采集的就是这个字段
+			try { document.title = 'Sign in to your Adobe account'; } catch(e){}
+			// shim 是 FF152 模板 —— 我们的 UA 是 Edge/Chrome,缺 userAgentData/connection
+			// 是明显假信号(bda 实测全 null)。按 Chrome 155 补齐。
+			try {
+				const uad = {
+					brands: [{brand:'Chromium',version:'155'},{brand:'Microsoft Edge',version:'155'},{brand:'Not(A:Brand',version:'24'}],
+					mobile: false, platform: 'Windows',
+					getHighEntropyValues: function(hints){ return Promise.resolve({brands:this.brands,mobile:false,platform:'Windows',platformVersion:'15.0.0',architecture:'x86',bitness:'64',model:'',uaFullVersion:'155.0.0.0',fullVersionList:[{brand:'Chromium',version:'155.0.0.0'},{brand:'Microsoft Edge',version:'155.0.0.0'},{brand:'Not(A:Brand',version:'24'}]}); },
+					toJSON: function(){ return {brands:this.brands,mobile:this.mobile,platform:this.platform}; },
+				};
+				const defN = function(k,v){ try{ Object.defineProperty(navigator,k,{get:function(){return v},configurable:true}); }catch(e){} };
+				defN('userAgentData', uad);
+				defN('connection', {downlink: 10, downlinkMax: null, effectiveType: '4g', rtt: 50, saveData: false, type: 'ethernet', onchange: null});
+				defN('buildID', undefined);
+				defN('doNotTrack', null);
+				defN('deviceMemory', 8);
+				defN('getBattery', function(){ return Promise.resolve({charging:true,chargingTime:0,dischargingTime:null,level:1}); });
+				defN('webkitTemporaryStorage', {queryUsageAndQuota:function(cb){cb(0,2147483648)},requestQuota:function(cb){cb(2147483648)}});
+				defN('webkitPersistentStorage', {queryUsageAndQuota:function(cb){cb(0,2147483648)},requestQuota:function(cb){cb(2147483648)}});
+			} catch(e){}
 			// api.js data-callback:gi() 每秒轮询 window['__ark_cb'],
 			// 出现后注册 frame message listener(hi)并回调 → 完整握手链
 			globalThis.__ark_cb = function(api){
@@ -168,8 +206,8 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 						data: %s,
 						onCompleted: function(t){ try{globalThis.__arkToken=(t&&(t.token||t))||'';globalThis.__fortLog('arkose onCompleted tok='+String(globalThis.__arkToken).slice(0,60));}catch(_){}},
 						onSuppress: function(){ try{globalThis.__fortLog('arkose onSuppress');}catch(_){}},
-						onError: function(e){ try{globalThis.__fortLog('arkose onError '+JSON.stringify(e).slice(0,1200));}catch(_){}},
-						onFailed: function(e){ try{globalThis.__fortLog('arkose onFailed '+JSON.stringify(e).slice(0,1200));}catch(_){}},
+						onError: function(e){ try{globalThis.__fortLog('arkose onError '+JSON.stringify(e).slice(0,1200));}catch(_){} try{if(e&&e.error&&e.error.msg)globalThis.__fortLog('arkose errMsg '+String(e.error.msg).slice(0,1400));}catch(_){}},
+						onFailed: function(e){ try{globalThis.__fortLog('arkose onFailed '+JSON.stringify(e).slice(0,1200));}catch(_){} try{if(e&&e.error&&e.error.msg)globalThis.__fortLog('arkose failMsg '+String(e.error.msg).slice(0,1400));}catch(_){}},
 					});
 					api.run();
 				} catch(e){ try{globalThis.__fortLog('ark cb err '+e.message);}catch(_){} }
@@ -223,8 +261,8 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 					data: %s,
 					onCompleted: function(t){ try{globalThis.__arkToken=(t&&(t.token||t))||'';globalThis.__fortLog('arkose onCompleted tok='+String(globalThis.__arkToken).slice(0,60));}catch(_){}},
 					onSuppress: function(){ try{globalThis.__fortLog('arkose onSuppress');}catch(_){}},
-					onError: function(e){ try{globalThis.__fortLog('arkose onError '+JSON.stringify(e).slice(0,1200));}catch(_){}},
-					onFailed: function(e){ try{globalThis.__fortLog('arkose onFailed '+JSON.stringify(e).slice(0,1200));}catch(_){}},
+					onError: function(e){ try{globalThis.__fortLog('arkose onError '+JSON.stringify(e).slice(0,1200));}catch(_){} try{if(e&&e.error&&e.error.msg)globalThis.__fortLog('arkose errMsg '+String(e.error.msg).slice(0,1400));}catch(_){}},
+					onFailed: function(e){ try{globalThis.__fortLog('arkose onFailed '+JSON.stringify(e).slice(0,1200));}catch(_){} try{if(e&&e.error&&e.error.msg)globalThis.__fortLog('arkose failMsg '+String(e.error.msg).slice(0,1400));}catch(_){}},
 				});
 				if (%v) globalThis.__arkNoReset = true;
 				api.publicRunEnforcement();
@@ -312,26 +350,51 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 			// blob 会话 = 挑战态:session 拿后在协议层跑 /pows/*(Go 并行 grind)
 			// → action=challenge 再跑 /fc/gfct + /fc/ca 图像;answered/done 后
 			// 同一 token 生效
-			if opts.Blob != "" && !gameSolved && gameAttempts < 8 && time.Since(lastGameAt) > 12*time.Second {
+			if m.opts.ForceImageChallenge && !gameSolved && gameAttempts < 3 && time.Since(lastGameAt) > 8*time.Second && m.apiGfctResp != "" {
+				// api.js 已被改写的 gt2 引向图像挑战 → 它自己打了 gfct,
+				// 把答案通过 window.checkAnswer 喂给它,让它亲手完结会话
+				gameAttempts++
+				lastGameAt = time.Now()
+				sess := ""
+				if tok, _ := m.arkTok.Load().(string); tok != "" {
+					sess = strings.SplitN(tok, "|", 2)[0]
+				}
+				if sess != "" {
+					m.vlog("api-solve take-over session=" + sess[:min(len(sess), 30)])
+					ok, gerr := m.SolveViaApiCheck(sess, opts.YCKey)
+					m.vlog(fmt.Sprintf("apiSolve done ok=%v err=%v", ok, gerr))
+					powRes <- ok
+				}
+			}
+			if os.Getenv("ARK_NO_POW") == "" && !m.opts.ForceImageChallenge && !gameSolved && gameAttempts < 8 && time.Since(lastGameAt) > 12*time.Second && (opts.Blob != "" || opts.YCKey != "") {
 				if tok, _ := m.arkTok.Load().(string); tok != "" {
 					gameAttempts++
 					lastGameAt = time.Now()
 					sess := strings.SplitN(tok, "|", 2)[0]
-					m.vlog("pow take-over session=" + sess[:min(len(sess), 30)])
-					go func() {
-						act, perr := m.solveArkPows(ctx, sess)
-						m.vlog(fmt.Sprintf("solvePows act=%s err=%v", act, perr))
-						solved := act == "done"
-						if act == "challenge" && opts.YCKey != "" {
+					if opts.Blob != "" {
+						m.vlog("pow take-over session=" + sess[:min(len(sess), 30)])
+						go func() {
+							act, perr := m.solveArkPows(ctx, sess)
+							m.vlog(fmt.Sprintf("solvePows act=%s err=%v", act, perr))
+							solved := act == "done"
+							if act == "challenge" && opts.YCKey != "" {
+								ok, gerr := m.SolveArkGame(sess, opts.YCKey)
+								m.vlog(fmt.Sprintf("solveGame done ok=%v err=%v", ok, gerr))
+								solved = ok
+							}
+							powRes <- solved
+						}()
+					} else {
+						// 无 blob 的会话直接走 challenge 模式 —— /fc/gfct 拉图像题
+						m.vlog("game take-over session=" + sess[:min(len(sess), 30)])
+						go func() {
 							ok, gerr := m.SolveArkGame(sess, opts.YCKey)
 							m.vlog(fmt.Sprintf("solveGame done ok=%v err=%v", ok, gerr))
-							solved = ok
-						}
-						powRes <- solved
-					}()
-					// frame 的 fc-script 注入死循环会吃光 CPU —— 拿到 session 后
-					// 整个 VM 已不再需要,直接关掉给 Go grind 让路
-					m.loop.close()
+							powRes <- ok
+						}()
+					}
+					// 不关 VM —— api.js 在协议层解完后还要自己完结会话
+					// (onCompleted/gt2 轮询),发它的 token 才算数
 				}
 			}
 			// 兜底:io.state 里已有的完整 token
@@ -380,13 +443,30 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 			}
 			return tok, nil
 		case solved := <-powRes:
-			// pows/图像链结果 —— loop 已关,直接按结果发 token
+			// pows/图像链结果 —— VM 还活着,api.js 可能检测到 session 完结
+			// 并通过 onCompleted 发自家的完整 token —— 优先用它的
 			if !solved {
+				if tok, _ := m.arkTok.Load().(string); tok != "" {
+					m.vlog("emit unsolved session token (pows failed)")
+					return tok, nil
+				}
 				continue
 			}
+			// solved:先等 api.js 完结会话(~25s),发它的 __arkToken
+			graceEnd := time.Now().Add(25 * time.Second)
+			for time.Now().Before(graceEnd) {
+				if v := m.vm.Get("__arkToken"); v != nil && !goja.IsUndefined(v) && v.String() != "" {
+					m.vlog("api.js completed token: " + v.String()[:min(len(v.String()), 70)])
+					m.loop.close()
+					return v.String(), nil
+				}
+				time.Sleep(600 * time.Millisecond)
+			}
 			if tok, _ := m.arkTok.Load().(string); tok != "" {
+				m.vlog("api.js no completion — emit solved session token")
 				return tok, nil
 			}
+			continue
 		case <-ctx.Done():
 			m.loop.close()
 			return "", ctx.Err()

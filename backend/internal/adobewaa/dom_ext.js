@@ -230,6 +230,7 @@
     if (behavior.startsWith('ok')) return create(info.n);
     const required = /At least (\d+) arguments? required/.exec(behavior);
     if (required && args.length >= Number(required[1])) return create(info.n);
+    try { globalThis.__fortLog && globalThis.__fortLog('ctor blocked ' + info.n + ' args=' + args.length + ' b=' + String(behavior).slice(0, 80)); } catch (_) {}
     return throwCaptured(behavior);
   };
   const makeConstructor = (info, proto) => {
@@ -622,6 +623,23 @@
     'Node.nodeName': function (brand) { if (isA(brand.iface, 'Element') && brand.tag) return tagName(brand); const encoded = brand.values.nodeName || defaultFor(brand.iface, 'nodeName'); return encoded ? decode(encoded) : undefined; },
     'Element.id': brand => attribute(brand, 'id') || '',
     'Element.className': brand => attribute(brand, 'class') || '',
+    'Element.classList': function (brand) {
+      const el = this;
+      const list = () => { let cls = ''; try { cls = (el.getAttribute && el.getAttribute('class')) || ''; } catch (_) {} return String(cls).split(/\s+/).filter(Boolean); };
+      const sync = l => { try { el.setAttribute('class', l.join(' ')); } catch (_) {} };
+      return {
+        get length() { return list().length; },
+        get value() { return list().join(' '); },
+        item: i => list()[i] || null,
+        contains: c => list().includes(String(c)),
+        add: function () { const l = list(); for (const c of arguments) { const s = String(c); if (s && !l.includes(s)) l.push(s); } sync(l); },
+        remove: function () { const drop = new Set([...arguments].map(String)); sync(list().filter(x => !drop.has(x))); },
+        toggle: function (c, force) { const l = list(); c = String(c); const want = force === undefined ? !l.includes(c) : !!force; if (want && !l.includes(c)) { l.push(c); sync(l); } else if (!want) sync(l.filter(x => x !== c)); return want; },
+        replace: (o, n) => sync(list().map(x => x === String(o) ? String(n) : x)),
+        get [Symbol.toStringTag]() { return 'DOMTokenList'; },
+        [Symbol.iterator]: function* () { yield* list(); },
+      };
+    },
     'HTMLIFrameElement.contentWindow': function (brand) { if (!brand.contentWindow && connected(this) && host.createIframeWindow) brand.contentWindow = host.createIframeWindow(); return brand.contentWindow || null; },
     'HTMLElement.offsetHeight': function () { return layoutHeight(this); },
     'HTMLElement.offsetWidth': function () { return layoutWidth(this); },
@@ -921,7 +939,7 @@
   const GL_PARAMS = {
     7936: 'WebKit', 7937: 'WebKit WebGL', 7938: 'WebGL 1.0 (OpenGL ES 2.0 Chromium)',
     35724: 'WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)',
-    37445: 'Mozilla',
+    37445: 'Google Inc. (Intel)',
     37446: 'ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)',
     3379: 16384, 3386: [32767, 32767], 33901: [1, 1024], 33902: [1, 1],
     34024: 16384, 34076: 16384, 3410: 4, 3411: 8, 3412: 8, 3413: 8, 3414: 8,
@@ -964,7 +982,25 @@
     return null;
   };
 
+  // DOMTokenList —— classList 的 add/remove/contains/toggle 走宿主元素的 class 属性
+  const tokenListOf = (self, brand) => {
+    const el = brand.over && brand.over.el;
+    const eb = el && brandFor(el);
+    const cls = eb ? (attribute(eb, 'class') || '') : (brand.values.value || '');
+    return String(cls).split(/\s+/).filter(Boolean);
+  };
+  const tokenListSync = (self, brand, list) => {
+    const el = brand.over && brand.over.el;
+    const eb = el && brandFor(el);
+    if (eb) (eb.attrs || (eb.attrs = new Map())).set('class', list.join(' '));
+    else brand.values.value = list.join(' ');
+  };
   Object.assign(methods, {
+    'DOMTokenList.add': function (brand, args) { try { host.debugMissing && host.debugMissing('DOMTokenList.add.run'); } catch (_) {} const l = tokenListOf(this, brand); for (const a of args) { const c = String(a); if (c && !l.includes(c)) l.push(c); } tokenListSync(this, brand, l); },
+    'DOMTokenList.remove': function (brand, args) { const drop = new Set([...args].map(String)); tokenListSync(this, brand, tokenListOf(this, brand).filter(x => !drop.has(x))); },
+    'DOMTokenList.contains': function (brand, [c]) { return tokenListOf(this, brand).includes(String(c)); },
+    'DOMTokenList.toggle': function (brand, [c, force]) { const l = tokenListOf(this, brand); c = String(c); const has = l.includes(c); const want = force === undefined ? !has : !!force; if (want && !has) { l.push(c); tokenListSync(this, brand, l); } else if (!want && has) { tokenListSync(this, brand, l.filter(x => x !== c)); } return want; },
+    'DOMTokenList.item': function (brand, [i]) { return tokenListOf(this, brand)[Number(i)] || null; },
     'EventTarget.addEventListener': (brand, [type, listener, options]) => {
       if (listener == null) return;
       const parsed = listenerOptions(options);
@@ -1280,7 +1316,11 @@
     },
     'Crypto.getRandomValues': (brand, [arr]) => {
       if (host.getRandomValues) return host.getRandomValues(arr);
-      for (let i = 0; i < arr.length; i++) arr[i] = Math.floor(Math.random() * 256);
+      // 逐字节填满：只给 Uint32Array 的每个元素写 0..255 会让高位恒 0，
+      // forter 生成的设备号就成了 "67000000..." 的位图（一眼假）。
+      const bpe = arr.BYTES_PER_ELEMENT || 1;
+      const view = new Uint8Array(arr.buffer || arr, arr.byteOffset || 0, arr.length * bpe);
+      for (let i = 0; i < view.length; i++) view[i] = Math.floor(Math.random() * 256);
       return arr;
     },
     'Crypto.randomUUID': () => {
@@ -1544,6 +1584,70 @@
     },
     Audio: () => elementFor(api.singleton('document'), 'audio'),
     Option: () => elementFor(api.singleton('document'), 'option'),
+    // MessageChannel —— game bootstrap 用它做 frame↔game 内部通信,
+    // 被挡 → bootstrap 直接抛 Illegal constructor,整个 game 起不来
+    MessageChannel: () => {
+      const channel = create('MessageChannel');
+      const p1 = create('MessagePort'), p2 = create('MessagePort');
+      const wire = (src, dst) => {
+        const b = brandFor(src);
+        b.peer = dst;
+        Object.assign(b.over, { onmessage: null, onmessageerror: null });
+        const brand2 = brandFor(dst);
+        // postMessage 投递对端:真实语义是异步 —— 用 setTimeout
+        try {
+          src.postMessage = function (d) {
+            setTimeout(() => {
+              try {
+                const ev = new Event('message'); ev.data = d; ev.target = dst; ev.source = dst;
+                if (typeof brand2.over.onmessage === 'function') brand2.over.onmessage.call(dst, ev);
+                dst.dispatchEvent && dst.dispatchEvent(ev);
+              } catch (_) {}
+            }, 0);
+          };
+        } catch (_) {}
+      };
+      wire(p1, p2); wire(p2, p1);
+      Object.assign(brandFor(channel).over, { port1: p1, port2: p2 });
+      return channel;
+    },
+    MessagePort: () => { try { return create('MessagePort'); } catch (_) { return {}; } },
+    // OfflineAudioContext —— arkose/游戏用它算 audio_fingerprint
+    OfflineAudioContext: (args) => {
+      const mk = (n) => { try { return create(n); } catch (_) { return {}; } };
+      const node = (n) => { const o = mk(n); o.connect = () => {}; o.disconnect = () => {}; o.start = () => {}; o.stop = () => {}; return o; };
+      const ctx = create('OfflineAudioContext');
+      const [ch, len, rate] = args || [1, 44100, 44100];
+      Object.assign(brandFor(ctx).over, {
+        length: len || 0, sampleRate: rate || 44100, state: 'suspended',
+        destination: {}, currentTime: 0, baseLatency: 0, outputLatency: 0,
+      });
+      const buf = () => {
+        const b = mk('AudioBuffer');
+        b.getChannelData = (c) => { const d = new Float32Array(len || 0); for (let i = 0; i < d.length; i++) d[i] = Math.sin(i / 7.3) * 0.00001; return d; };
+        b.copyFromChannel = () => {}; b.copyToChannel = () => {};
+        b.duration = (len || 0) / (rate || 44100); b.length = len || 0; b.numberOfChannels = ch || 1; b.sampleRate = rate || 44100;
+        return b;
+      };
+      ctx.startRendering = () => Promise.resolve(buf());
+      ctx.createBuffer = () => buf();
+      for (const [fn, n] of [['createGain', 'GainNode'], ['createOscillator', 'OscillatorNode'], ['createAnalyser', 'AnalyserNode'], ['createDynamicsCompressor', 'DynamicsCompressorNode'], ['createBiquadFilter', 'BiquadFilterNode'], ['createScriptProcessor', 'ScriptProcessorNode'], ['createBufferSource', 'AudioBufferSourceNode']]) ctx[fn] = () => node(n);
+      return ctx;
+    },
+    AudioContext: (args) => {
+      const mk = (n) => { try { return create(n); } catch (_) { return {}; } };
+      const node = (n) => { const o = mk(n); o.connect = () => {}; o.disconnect = () => {}; o.start = () => {}; o.stop = () => {}; return o; };
+      const ctx = create('AudioContext');
+      Object.assign(brandFor(ctx).over, {
+        sampleRate: 44100, state: 'running', currentTime: 0,
+        baseLatency: 0, outputLatency: 0, destination: {},
+      });
+      for (const [fn, n] of [['createOscillator', 'OscillatorNode'], ['createDynamicsCompressor', 'DynamicsCompressorNode'], ['createGain', 'GainNode'], ['createAnalyser', 'AnalyserNode']]) ctx[fn] = () => node(n);
+      ctx.resume = () => Promise.resolve();
+      ctx.suspend = () => Promise.resolve();
+      ctx.close = () => Promise.resolve();
+      return ctx;
+    },
   });
   const iteratorPrototype = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
   const intrinsicPaths = {

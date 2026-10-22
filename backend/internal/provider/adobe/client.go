@@ -12,6 +12,7 @@ import (
 	"io"
 	"math/rand"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -449,13 +450,11 @@ func (c *Client) submitImage(ctx context.Context, sess *tlsSession, token, arp, 
 		"authorization":    {"Bearer " + strings.TrimSpace(token)},
 		"x-api-key":        {submitKey},
 		"x-arp-session-id": {c.arpSessionID(token, arp)},
-		"x-product":        {submitKey},
-		"x-request-id":     {newUUID()},
 		"content-type":     {"application/json"},
 		"accept":           {"*/*"},
 		"accept-language":  {"zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6"},
 		"origin":           {submitOrigin},
-		"priority":         {"u=1"},
+		"priority":         {"u=1, i"},
 		"referer":          {submitOrigin + "/"},
 		"sec-fetch-dest":   {"empty"},
 		"sec-fetch-mode":   {"cors"},
@@ -478,12 +477,16 @@ func (c *Client) submitImage(ctx context.Context, sess *tlsSession, token, arp, 
 			"x-api-key",
 			"x-arp-session-id",
 			"x-nonce",
-			"x-product",
-			"x-request-id",
 		},
 	}
 	if cookie = strings.TrimSpace(cookie); cookie != "" {
 		req.Header.Set("cookie", cookie)
+	}
+	// Chromium/Edge 指纹才带 client hints；与 UA 保持一致。
+	if sess.fp.secCHUA != "" {
+		req.Header.Set("sec-ch-ua", sess.fp.secCHUA)
+		req.Header.Set("sec-ch-ua-mobile", "?0")
+		req.Header.Set("sec-ch-ua-platform", sess.fp.platform)
 	}
 	if nonce := buildSubmitNonce(token, prompt); nonce != "" {
 		req.Header.Set("x-nonce", nonce)
@@ -709,15 +712,29 @@ func newFirefoxFingerprint(profile profiles.ClientProfile, rv, osKind int) finge
 	return fingerprint{profile: profile, userAgent: ua}
 }
 
-// adobeFingerprints:Firefox 指纹池。sherlock realm 的 DOM 形状表本就是
-// FF152 抓的——TLS hello/UA/页面指纹三者统一成 Firefox,不给 forter
-// 留 UA↔环境 互相矛盾的破绽。
+// adobeFingerprints:提交指纹必须与 sherlock realm 铸造 ARP 时声明的一致
+// （Firefox 152 / Windows，见 pool.sherlockUA）。之前提交随机挑 FF148 的
+// Windows/Mac，和铸 ARP 的 UA 对不上——服务端按"会话指纹不一致"直接 408。
 var adobeFingerprints = []fingerprint{
-	newFirefoxFingerprint(profiles.Firefox_148, 148, osWindows),
-	newFirefoxFingerprint(profiles.Firefox_148, 148, osMac),
+	newFirefoxFingerprint(profiles.Firefox_148, 152, osWindows),
+}
+
+// edgeFingerprint:账号 cookie / ARP 都来自真实 Edge/Chromium 时，提交也必须
+// 说同一套 UA + client hints。ARP 会话是铸它的浏览器指纹绑定的——用 Firefox
+// 的 UA 去提交 Edge 铸的 ARP，服务端直接判会话不一致回 408。
+func edgeFingerprint() fingerprint {
+	return fingerprint{
+		profile:   profiles.Chrome_133,
+		userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36 Edg/155.0.0.0",
+		secCHUA:   `"Microsoft Edge";v="155", "Chromium";v="155", "Not(A:Brand";v="24"`,
+		platform:  `"Windows"`,
+	}
 }
 
 func randomFingerprint() fingerprint {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("ADOBE_FP")), "edge") {
+		return edgeFingerprint()
+	}
 	return adobeFingerprints[rand.Intn(len(adobeFingerprints))]
 }
 
@@ -767,6 +784,9 @@ func exchangeCookieWithTLSClient(ctx context.Context, sess *tlsSession, cookie s
 	}
 	token := strings.TrimSpace(stringValue(payload["access_token"]))
 	if token == "" {
+		if b, e := json.Marshal(payload); e == nil {
+			return nil, fmt.Errorf("adobe cookie exchange missing access_token: %s", clip(b, 300))
+		}
 		return nil, errors.New("adobe cookie exchange missing access_token")
 	}
 	// Express token(projectx_webapp)覆盖图像模型；再按 user_id 铸一枚

@@ -11,6 +11,25 @@
       try { globalThis.__fortLog('VMERR2: ' + (err && err.stack || m)); } catch (_) {}
     };
   } catch (e) {}
+// crypto.getRandomValues 必须是真随机：forter 用它生成设备号。低熵/位图实现
+// 会产出 6700000004004000b000000045000000 这种"一眼假"的 32hex，真人浏览器
+// 是 abc6ab035a9441a8bc6d280b155771a0 这种均匀随机值。
+try {
+  const __crypto = globalThis.crypto || (globalThis.crypto = {});
+  const __grv = function (arr) {
+    try {
+      if (arr && arr.length) {
+        const bpe = arr.BYTES_PER_ELEMENT || 1;
+        const view = new Uint8Array(arr.buffer || arr, arr.byteOffset || 0, arr.length * bpe);
+        if (globalThis.__randFill) globalThis.__randFill(view);
+        else for (let i = 0; i < view.length; i++) view[i] = Math.floor(Math.random() * 256);
+      }
+    } catch (_) {}
+    return arr;
+  };
+  try { Object.defineProperty(__crypto, 'getRandomValues', { value: __grv, configurable: true, writable: true }); }
+  catch (_) { try { __crypto.getRandomValues = __grv; } catch (_) {} }
+} catch (e) {}
 (function () {
   // repair document tree if it never got populated (init may have hit TDZ on insert)
   try {
@@ -147,43 +166,7 @@
         // utils.md5 —— worker 源码用 self.md5=t0.utils.md5.toString() 拼,
         // 必须是可序列化的真实现。
         utils: {
-          md5: function md5(input) {
-            function l(a, b) { return (a << b) | (a >>> (32 - b)); }
-            function k(x, y) { var i, t; x &= 2147483648; y &= 2147483648; var x8 = x & 1073741824, y8 = y & 1073741824; t = (x & 1073741823) + (y & 1073741823); return x8 & y8 ? t ^ 2147483648 ^ x ^ y : x8 | y8 ? t & 1073741824 ? t ^ 3221225472 ^ x ^ y : t ^ 1073741824 ^ x ^ y : t ^ x ^ y; }
-            function F(x, y, z) { return (x & y) | (~x & z); }
-            function G(x, y, z) { return (x & z) | (y & ~z); }
-            function H(x, y, z) { return x ^ y ^ z; }
-            function I(x, y, z) { return y ^ (x | ~z); }
-            function ff(a, b, c, d, x, s, t) { return k(l(k(k(a, F(b, c, d)), k(x, t)), s), b); }
-            function gg(a, b, c, d, x, s, t) { return k(l(k(k(a, G(b, c, d)), k(x, t)), s), b); }
-            function hh(a, b, c, d, x, s, t) { return k(l(k(k(a, H(b, c, d)), k(x, t)), s), b); }
-            function ii(a, b, c, d, x, s, t) { return k(l(k(k(a, I(b, c, d)), k(x, t)), s), b); }
-            function toWords(s) { var w = [], n = s.length, i; for (i = 0; i < n - (n % 4); i += 4) w[i >> 2] = s.charCodeAt(i) | s.charCodeAt(i + 1) << 8 | s.charCodeAt(i + 2) << 16 | s.charCodeAt(i + 3) << 24; switch (n % 4) { case 0: w[i >> 2] = 128; break; case 1: w[i >> 2] = s.charCodeAt(i) | 32768; break; case 2: w[i >> 2] = s.charCodeAt(i) | s.charCodeAt(i + 1) << 8 | 8388608; break; case 3: w[i >> 2] = s.charCodeAt(i) | s.charCodeAt(i + 1) << 8 | s.charCodeAt(i + 2) << 16 | 2147483648; } while (w.length % 16 !== 14) w.push(0); w.push(n << 3); w.push(n >>> 29); return w; }
-            function hexN(x) { var r = '', v, j; for (j = 0; j < 4; j++) { v = (x >>> (j * 8)) & 255; r += (v < 16 ? '0' : '') + v.toString(16); } return r; }
-            var s = unescape(encodeURIComponent(String(input))), x = toWords(s), a = 1732584193, b = 4023233417, c = 3569144832, d = 271733878, i;
-            var S = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
-            for (i = 0; i < x.length; i += 16) {
-              var oa = a, ob = b, oc = c, od = d;
-              a = ff(a, b, c, d, x[i + 0], S[0], 3614090360); d = ff(d, a, b, c, x[i + 1], S[1], 3905402710); c = ff(c, d, a, b, x[i + 2], S[2], 606105819); b = ff(b, c, d, a, x[i + 3], S[3], 3250441966);
-              a = ff(a, b, c, d, x[i + 4], S[0], 4118548399); d = ff(d, a, b, c, x[i + 5], S[1], 1200080426); c = ff(c, d, a, b, x[i + 6], S[2], 2821735955); b = ff(b, c, d, a, x[i + 7], S[3], 4249261313);
-              a = ff(a, b, c, d, x[i + 8], S[0], 1770035416); d = ff(d, a, b, c, x[i + 9], S[1], 2336552879); c = ff(c, d, a, b, x[i + 10], S[2], 4294925233); b = ff(b, c, d, a, x[i + 11], S[3], 2304563134);
-              a = ff(a, b, c, d, x[i + 12], S[0], 1804603682); d = ff(d, a, b, c, x[i + 13], S[1], 4254626195); c = ff(c, d, a, b, x[i + 14], S[2], 2792965006); b = ff(b, c, d, a, x[i + 15], S[3], 1236535329);
-              a = gg(a, b, c, d, x[i + 1], S[4], 4129170786); d = gg(d, a, b, c, x[i + 6], S[5], 3225465664); c = gg(c, d, a, b, x[i + 11], S[6], 643717713); b = gg(b, c, d, a, x[i + 0], S[7], 3921069994);
-              a = gg(a, b, c, d, x[i + 5], S[4], 3593408605); d = gg(d, a, b, c, x[i + 10], S[5], 38016083); c = gg(c, d, a, b, x[i + 15], S[6], 3634488961); b = gg(b, c, d, a, x[i + 4], S[7], 3889429448);
-              a = gg(a, b, c, d, x[i + 9], S[4], 568446438); d = gg(d, a, b, c, x[i + 14], S[5], 3275163606); c = gg(c, d, a, b, x[i + 3], S[6], 4107603335); b = gg(b, c, d, a, x[i + 8], S[7], 1163531501);
-              a = gg(a, b, c, d, x[i + 13], S[4], 2850285829); d = gg(d, a, b, c, x[i + 2], S[5], 4243563512); c = gg(c, d, a, b, x[i + 7], S[6], 1735328473); b = gg(b, c, d, a, x[i + 12], S[7], 2368359562);
-              a = hh(a, b, c, d, x[i + 5], S[8], 4294588738); d = hh(d, a, b, c, x[i + 8], S[9], 2272392833); c = hh(c, d, a, b, x[i + 11], S[10], 1839030562); b = hh(b, c, d, a, x[i + 14], S[11], 4259657740);
-              a = hh(a, b, c, d, x[i + 1], S[8], 2763975236); d = hh(d, a, b, c, x[i + 4], S[9], 1272893353); c = hh(c, d, a, b, x[i + 7], S[10], 4139469664); b = hh(b, c, d, a, x[i + 10], S[11], 3200236656);
-              a = hh(a, b, c, d, x[i + 13], S[8], 681279174); d = hh(d, a, b, c, x[i + 0], S[9], 3936430074); c = hh(c, d, a, b, x[i + 3], S[10], 3572445317); b = hh(b, c, d, a, x[i + 6], S[11], 76029189);
-              a = hh(a, b, c, d, x[i + 9], S[8], 3654602809); d = hh(d, a, b, c, x[i + 12], S[9], 3873151461); c = hh(c, d, a, b, x[i + 15], S[10], 530742520); b = hh(b, c, d, a, x[i + 2], S[11], 3299628645);
-              a = ii(a, b, c, d, x[i + 0], S[12], 4096336452); d = ii(d, a, b, c, x[i + 7], S[13], 1126891415); c = ii(c, d, a, b, x[i + 14], S[14], 2878612391); b = ii(b, c, d, a, x[i + 5], S[15], 4237533241);
-              a = ii(a, b, c, d, x[i + 12], S[12], 1700485571); d = ii(d, a, b, c, x[i + 3], S[13], 2399980690); c = ii(c, d, a, b, x[i + 10], S[14], 4293915773); b = ii(b, c, d, a, x[i + 1], S[15], 2240044497);
-              a = ii(a, b, c, d, x[i + 8], S[12], 1873313359); d = ii(d, a, b, c, x[i + 15], S[13], 4264355552); c = ii(c, d, a, b, x[i + 6], S[14], 2734768916); b = ii(b, c, d, a, x[i + 13], S[15], 1309151649);
-              a = ii(a, b, c, d, x[i + 4], S[12], 4149444226); d = ii(d, a, b, c, x[i + 11], S[13], 3174756917); c = ii(c, d, a, b, x[i + 2], S[14], 718787259); b = ii(b, c, d, a, x[i + 9], S[15], 3951481745);
-              a = k(a, oa); b = k(b, ob); c = k(c, oc); d = k(d, od);
-            }
-            return hexN(a) + hexN(b) + hexN(c) + hexN(d);
-          },
+          md5: function md5(input) { return __nativeMd5(String(input)); },
           request: function (opts) {
             try {
               const xhr = new XMLHttpRequest();
@@ -593,11 +576,6 @@
                   const patched = txt
                     .replace("if(!kt.id||c.id!==kt.id)return;", "if(!kt.id||c.id!==kt.id){globalThis.__fortLog('Bt drop k.id='+kt.id+' c.id='+(c&&c.id));return;}globalThis.__fortLog('Bt ok msg='+c.message);")
                     .replace('Et("iframe_loaded",{})', 'globalThis.__fortLog("frame boot Et");Et("iframe_loaded",{})')
-                    .replace('(o=document.createElement("script")).id="fc-script"', 'globalThis.__fortLog("fc-script inject");(o=function(){try{var __s=document.createElement("script");globalThis.__fortLog("ce ok "+typeof __s);return __s}catch(__x){globalThis.__fortLog("ce ERR:"+String(__x&&__x.stack||__x).slice(0,200));throw __x}}()).id="fc-script"')
-                    .replace('o.type="text/javascript"', 'o.type="text/javascript",globalThis.__fortLog("t.type ok")')
-                    .replace('o.async=!0', 'o.async=(globalThis.__fortLog("t.async ok"),!0)')
-                    .replace('o.src=Z(e)', 'o.src=function(){try{var __v=Z(e);globalThis.__fortLog("fc-script src="+String(__v).slice(0,150));return __v}catch(ex){globalThis.__fortLog("Z err:"+String(ex&&ex.stack||ex).slice(0,200));throw ex}}()')
-                    .replace('t.n=1,J(e);case 1:', 't.n=1,function(){try{var __p=J(e);globalThis.__fortLog("J called p="+typeof __p);return __p}catch(x){globalThis.__fortLog("J err:"+String(x&&x.stack||x).slice(0,250));throw x}}();case 1:')
                     .replace('o.onerror=function(){r(o.src)}', 'o.onerror=function(){globalThis.__fortLog("fc-script onerror src="+String(o.src).slice(0,100));r(o.src)}')
                     .replace('(a=document.getElementsByTagName("script")[0]).parentNode.insertBefore(o,a)', '(a=document.getElementsByTagName("script")[0])?(a.parentNode.insertBefore(o,a),globalThis.__fortLog("fc-script inserted")):globalThis.__fortLog("fc-script no-script0")');
                   if (patched === txt) globalThis.__fortLog('Bt patch no-match');
@@ -774,7 +752,7 @@
   try {
     const _g = localStorage.getItem.bind(localStorage), _s = localStorage.setItem.bind(localStorage);
     localStorage.getItem = function (k) { const v = _g(k); if (/ftr|pow/i.test(String(k))) try { globalThis.__fortLog('ls.get ' + k + '=' + String(v).slice(0, 80)); } catch (_) {} return v; };
-    localStorage.setItem = function (k, v) { if (/ftr|pow/i.test(String(k))) try { globalThis.__fortLog('ls.set ' + k + '=' + String(v).slice(0, 80)); } catch (_) {} return _s(k, v); };
+    localStorage.setItem = function (k, v) { if (/ftr|pow/i.test(String(k)) || /token/i.test(String(v))) try { globalThis.__fortLog('ls.set ' + k + '=' + String(v).slice(0, 160)); } catch (_) {} return _s(k, v); };
   } catch (e) {}
   const _ce = document.createElement.bind(document);
   document.createElement = function (tag) {
@@ -954,7 +932,8 @@
           if (msg && msg.c && msg.exp && msg.startTime) {
             this.__powWorker = this;
             const m = (document.cookie.match(/forterToken=([^;]+)/) || [])[1];
-            if (m) globalThis.__powDev = decodeURIComponent(m).split('_')[0];
+            if (m && !globalThis.__powDevPin) globalThis.__powDev = decodeURIComponent(m).split('_')[0];
+            if (globalThis.__powDevPin) globalThis.__powDev = String(globalThis.__powDevPin);
           }
         } catch (_) {}
         try { globalThis.__fortLog('parent->worker ' + (typeof msg === 'string' ? msg : JSON.stringify(msg)).slice(0, 200) + ' handler=' + !!(wctx && (wctx.onmessage || (wctx.self && wctx.self.onmessage)))); } catch (_) {}
@@ -1098,16 +1077,20 @@
         return r;
       };
       const __idbLog = (m) => { try { globalThis.__fortLog && globalThis.__fortLog('idb ' + m); } catch (_) {} };
+      // arid 持久化:arkose 的信任分按设备维度积累 —— get/put 走真 Map,
+      // x-ark-arid 的种子可跨进程注入(__aridSeed),避免每次都"新设备"
+      const __kv = new Map();
+      if (globalThis.__aridSeed) __kv.set('x-ark-arid', globalThis.__aridSeed);
       const store = () => ({
-        get(k) { __idbLog('get ' + String(k).slice(0, 40)); return req(null); },
-        put(v, k) { return req(k === undefined ? v : k); },
-        add(v, k) { return req(k === undefined ? v : k); },
-        delete(k) { return req(undefined); },
-        clear() { return req(undefined); },
-        getAll() { return req([]); },
-        getAllKeys() { return req([]); },
+        get(k) { __idbLog('get ' + String(k).slice(0, 40)); const key = String(k); return req(__kv.has(key) ? __kv.get(key) : (__kv.has('x-ark-arid') && /arid/i.test(key) ? __kv.get('x-ark-arid') : null)); },
+        put(v, k) { const key = String(k === undefined ? v : k); __kv.set(key, v); if (/arid/i.test(key)) __idbLog('ARID_PUT ' + JSON.stringify(v).slice(0, 200)); return req(k === undefined ? v : k); },
+        add(v, k) { const key = String(k === undefined ? v : k); __kv.set(key, v); if (/arid/i.test(key)) __idbLog('ARID_PUT ' + JSON.stringify(v).slice(0, 200)); return req(k === undefined ? v : k); },
+        delete(k) { __kv.delete(String(k)); return req(undefined); },
+        clear() { __kv.clear(); return req(undefined); },
+        getAll() { return req([...__kv.values()]); },
+        getAllKeys() { return req([...__kv.keys()]); },
         getKey() { return req(null); },
-        count() { return req(0); },
+        count() { return req(__kv.size); },
         openCursor() { return req(null); },
         openKeyCursor() { return req(null); },
         index(n) { return { name: n, get() { return req(null); }, getAll() { return req([]); }, count() { return req(0); }, openCursor() { return req(null); } }; },
@@ -1369,4 +1352,31 @@
     globalThis.__capturedToken = e.detail || e;
     log('tokenReady detail len=' + String(globalThis.__capturedToken).length);
   });
+})();
+
+
+;(function () {
+  try {
+    if (globalThis.__mmDiag) return;
+    globalThis.__mmDiag = { reg: {}, hit: {}, untrusted: 0, trusted: 0 };
+    const D = globalThis.__mmDiag;
+    const proto = (typeof EventTarget !== 'undefined' && EventTarget.prototype) || null;
+    if (!proto || !proto.addEventListener) return;
+    const orig = proto.addEventListener;
+    const watch = /^(mousemove|pointermove|pointerrawupdate|mousedown|mouseup|click|pointerdown|pointerup|scroll|keydown|touchstart|devicemotion|deviceorientation)(\.|$)/;
+    proto.addEventListener = function (type, fn, opt) {
+      try {
+        if (typeof type === 'string' && watch.test(type) && typeof fn === 'function') {
+          D.reg[type] = (D.reg[type] || 0) + 1;
+          const wrapped = function (ev) {
+            try { D.hit[type] = (D.hit[type] || 0) + 1; ev && ev.isTrusted ? D.trusted++ : D.untrusted++; } catch (_) {}
+            return fn.apply(this, arguments);
+          };
+          return orig.call(this, type, wrapped, opt);
+        }
+      } catch (_) {}
+      return orig.call(this, type, fn, opt);
+    };
+    globalThis.__mmDump = function () { try { return JSON.stringify(D); } catch (e) { return 'err'; } };
+  } catch (e) {}
 })();

@@ -21,8 +21,12 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/cyi-cc/vivid2api/backend/internal/waa/goja"
 )
 
 const arkHost = "https://arks-client.adobe.com"
@@ -76,7 +80,24 @@ func randInt(lo, hi int) int64 { // [lo,hi)
 }
 
 // classifyImage posts one FunCaptchaClassification task and polls for the answer.
-func classifyImage(client *http.Client, ycKey, imageB64, question string, log func(string)) (int, error) {
+// pickSolutionIdx:solution 里找图片索引 — objects:[i] / index:i / answer:i
+func pickSolutionIdx(sol map[string]any, log func(string)) (int, bool) {
+	for _, k := range []string{"objects", "index", "answer"} {
+		if arr, ok := sol[k].([]any); ok && len(arr) > 0 {
+			if f, ok := arr[0].(float64); ok {
+				log(fmt.Sprintf("classify → %v", arr[0]))
+				return int(f), true
+			}
+		}
+		if f, ok := sol[k].(float64); ok {
+			log(fmt.Sprintf("classify → %v", f))
+			return int(f), true
+		}
+	}
+	return 0, false
+}
+
+func classifyImage(client httpDoer, ycKey, imageB64, question string, log func(string)) (int, error) {
 	create, _ := json.Marshal(map[string]any{
 		"clientKey": ycKey,
 		"task":      map[string]any{"type": "FunCaptchaClassification", "image": imageB64, "question": question},
@@ -90,9 +111,11 @@ func classifyImage(client *http.Client, ycKey, imageB64, question string, log fu
 	raw, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	var cj struct {
-		ErrorID          int    `json:"errorId"`
-		ErrorDescription string `json:"errorDescription"`
-		TaskID           int64  `json:"taskId"`
+		ErrorID          int            `json:"errorId"`
+		ErrorDescription string         `json:"errorDescription"`
+		TaskID           any            `json:"taskId"`
+		Status           string         `json:"status"`
+		Solution         map[string]any `json:"solution"`
 	}
 	if json.Unmarshal(raw, &cj) != nil {
 		return 0, fmt.Errorf("classify createTask parse: %.200s", raw)
@@ -100,7 +123,13 @@ func classifyImage(client *http.Client, ycKey, imageB64, question string, log fu
 	if cj.ErrorID != 0 {
 		return 0, fmt.Errorf("classify createTask: %s", cj.ErrorDescription)
 	}
-	log(fmt.Sprintf("classify task %d", cj.TaskID))
+	// createTask 已 ready(YC v3 同步返回 solution)
+	if cj.Status == "ready" && cj.Solution != nil {
+		if idx, ok := pickSolutionIdx(cj.Solution, log); ok {
+			return idx, nil
+		}
+	}
+	log(fmt.Sprintf("classify task %v", cj.TaskID))
 	delay := 800 * time.Millisecond
 	for until := time.Now().Add(120 * time.Second); time.Now().Before(until); {
 		time.Sleep(delay)
@@ -108,7 +137,9 @@ func classifyImage(client *http.Client, ycKey, imageB64, question string, log fu
 			delay += 800 * time.Millisecond
 		}
 		poll, _ := json.Marshal(map[string]any{"clientKey": ycKey, "taskId": cj.TaskID})
-		pr, err := client.Post("https://api.yescaptcha.com/getTaskResult", "application/json", bytes.NewReader(poll))
+		preq, _ := http.NewRequest(http.MethodPost, "https://api.yescaptcha.com/getTaskResult", bytes.NewReader(poll))
+		preq.Header.Set("Content-Type", "application/json")
+		pr, err := client.Do(preq)
 		if err != nil {
 			return 0, err
 		}
@@ -124,16 +155,8 @@ func classifyImage(client *http.Client, ycKey, imageB64, question string, log fu
 			continue
 		}
 		if rj.Status == "ready" {
-			for _, k := range []string{"objects", "index", "answer"} {
-				if arr, ok := rj.Solution[k].([]any); ok && len(arr) > 0 {
-					if f, ok := arr[0].(float64); ok {
-						log(fmt.Sprintf("classify → %v", arr[0]))
-						return int(f), nil
-					}
-				}
-				if f, ok := rj.Solution[k].(float64); ok {
-					return int(f), nil
-				}
+			if idx, ok := pickSolutionIdx(rj.Solution, log); ok {
+				return idx, nil
 			}
 			return 0, fmt.Errorf("classify solution shape: %.200s", praw)
 		}
@@ -144,22 +167,75 @@ func classifyImage(client *http.Client, ycKey, imageB64, question string, log fu
 	return 0, fmt.Errorf("classify timeout")
 }
 
+// classifyYes wraps classifyImage for raw image bytes.
+func classifyYes(ycKey string, imgRaw []byte, instr string, log func(args ...any)) (int, error) {
+	return classifyImage(&http.Client{Timeout: 60 * time.Second}, ycKey, base64.StdEncoding.EncodeToString(imgRaw), instr, func(s string) { log(s) })
+}
+
 // SolveArkGame drives /fc/gfct/ + /fc/ca/ until the session is answered.
 // Returns true when the arkose session is solved server-side.
 func (m *sherlockMint) SolveArkGame(session, ycKey string) (bool, error) {
+	// 真浏览器游戏启动链:bootstrap 先 GET /fc/init-load/?session_token=
+	// (会话标记 challenge 开始),再 createNewGame→gfct —— 跳过 init-load
+	// 的话 ca 答题不绑定 session 完结,Susi 那边永远是 captcha_required
+	il, _ := http.NewRequest(http.MethodGet, arkHost+"/fc/init-load/?session_token="+url.QueryEscape(session), nil)
+	if m.opts.UserAgent != "" {
+		il.Header.Set("User-Agent", m.opts.UserAgent)
+	}
+	il.Header.Set("Referer", "https://arks-client.adobe.com/")
+	if resp, err := m.client.Do(il); err == nil {
+		io.ReadAll(resp.Body)
+		resp.Body.Close()
+		m.vlog(fmt.Sprintf("init-load %d", resp.StatusCode))
+	}
+	// 真 Edge 实测 gfct/ca headers:ARID+timestamp cookie、x-requested-with、
+	// x-newrelic-timestamp(=timestamp cookie 值)、cache-control:no-cache、
+	// referer=enforcement frame —— 缺 ARID cookie 答题不绑定 session,服务端不认
+	enfRef := "https://arks-client.adobe.com/v2/4.6.1/enforcement.6d450e22d179b1343143a539d5b90815.html"
+	newrelic := strconv.FormatInt(time.Now().UnixMilli(), 10)
+	post := func(u string, form url.Values) (*http.Response, error) {
+		r, _ := http.NewRequest(http.MethodPost, u, strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+		if m.opts.UserAgent != "" {
+			r.Header.Set("User-Agent", m.opts.UserAgent)
+		}
+		r.Header.Set("Accept", "*/*")
+		r.Header.Set("Referer", enfRef)
+		r.Header.Set("Origin", "https://arks-client.adobe.com")
+		r.Header.Set("Cache-Control", "no-cache")
+		r.Header.Set("X-Requested-With", "XMLHttpRequest")
+		r.Header.Set("X-NewRelic-Timestamp", newrelic)
+		ck := m.cookieGet()
+		if !strings.Contains(ck, "timestamp=") {
+			if ck != "" {
+				ck += "; "
+			}
+			ck += "timestamp=" + newrelic + "999"
+		}
+		if ck != "" {
+			r.Header.Set("Cookie", ck)
+		}
+		return m.client.Do(r)
+	}
+	// 真 Edge 实测:sid = token 里 r=<region> 的分区(不是 us-west-2 硬编码)
+	sid := "us-west-2"
+	if m := regexp.MustCompile(`\|r=([a-z-0-9]+)\|`).FindStringSubmatch(session); m != nil {
+		sid = m[1]
+	}
 	form := url.Values{
-		"token": {session}, "sid": {"us-west-2"}, "render_type": {"canvas"},
-		"lang": {""}, "isAudioGame": {"false"}, "is_compatibility_mode": {"false"},
+		"token": {session}, "sid": {sid}, "render_type": {"canvas"},
+		"lang": {"en"}, "isAudioGame": {"false"}, "is_compatibility_mode": {"false"},
 		"apiBreakerVersion": {"green"}, "analytics_tier": {"40"},
 	}
-	gf, err := m.client.PostForm(arkHost+"/fc/gfct/", form)
+	gf, err := post(arkHost+"/fc/gfct/", form)
 	if err != nil {
 		return false, err
 	}
 	gfRaw, _ := io.ReadAll(gf.Body)
 	gf.Body.Close()
 	var gfj struct {
-		ChallengeID string `json:"challengeID"`
+		ChallengeID string            `json:"challengeID"`
+		StringTable map[string]string `json:"string_table"`
 		GameData    struct {
 			InstructionString string `json:"instruction_string"`
 			Waves             int    `json:"waves"`
@@ -171,7 +247,12 @@ func (m *sherlockMint) SolveArkGame(session, ycKey string) (bool, error) {
 	if err := json.Unmarshal(gfRaw, &gfj); err != nil || gfj.ChallengeID == "" {
 		return false, fmt.Errorf("gfct %d: %.200s", gf.StatusCode, gfRaw)
 	}
-	m.vlog(fmt.Sprintf("gfct ok instr=%q waves=%d", gfj.GameData.InstructionString, gfj.GameData.Waves))
+	instr := gfj.GameData.InstructionString
+	// instruction_string 是模板键 —— 真实题干在 string_table 的 "4.instructions-<key>"
+	if q, ok := gfj.StringTable["4.instructions-"+instr]; ok && q != "" {
+		instr = q
+	}
+	m.vlog(fmt.Sprintf("gfct ok instr=%q waves=%d", instr, gfj.GameData.Waves))
 	waves := gfj.GameData.Waves
 	if waves <= 0 || waves > 12 {
 		waves = 6
@@ -203,6 +284,10 @@ func (m *sherlockMint) SolveArkGame(session, ycKey string) (bool, error) {
 	var idxs []int
 	for w := 0; w < waves; w++ {
 		ireq, _ := http.NewRequest(http.MethodGet, imgURL, nil)
+		if m.opts.UserAgent != "" {
+			ireq.Header.Set("User-Agent", m.opts.UserAgent)
+		}
+		ireq.Header.Set("Referer", "https://arks-client.adobe.com/")
 		img, err := m.client.Do(ireq)
 		if err != nil {
 			return false, err
@@ -212,7 +297,7 @@ func (m *sherlockMint) SolveArkGame(session, ycKey string) (bool, error) {
 		if img.StatusCode != 200 {
 			return false, fmt.Errorf("wave%d image %d", w, img.StatusCode)
 		}
-		idx, err := classifyImage(m.client, ycKey, base64.StdEncoding.EncodeToString(imgRaw), gfj.GameData.InstructionString, func(s string) { m.vlog(s) })
+		idx, err := classifyImage(m.client, ycKey, base64.StdEncoding.EncodeToString(imgRaw), instr, func(s string) { m.vlog(s) })
 		if err != nil {
 			return false, fmt.Errorf("wave%d: %w", w, err)
 		}
@@ -227,35 +312,188 @@ func (m *sherlockMint) SolveArkGame(session, ycKey string) (bool, error) {
 		gj, _ := json.Marshal(guesses)
 		tj, _ := json.Marshal([]map[string]string{{"index1": fmt.Sprint(idx)}})
 		caForm := url.Values{
-			"session_token": {session}, "game_token": {gfj.ChallengeID}, "sid": {"us-west-2"},
+			"session_token": {session}, "game_token": {gfj.ChallengeID}, "sid": {sid},
 			"render_type": {"canvas"}, "analytics_tier": {"40"}, "is_compatibility_mode": {"false"},
 			"ecdata": {ecdata}, "guess": {encGuess(string(gj), session)},
 			"tguess": {encGuess(string(tj), session)}, "bio": {genBio()},
 		}
-		ca, err := m.client.PostForm(arkHost+"/fc/ca/", caForm)
+		ca, err := post(arkHost+"/fc/ca/", caForm)
 		if err != nil {
 			return false, err
 		}
 		caRaw, _ := io.ReadAll(ca.Body)
 		ca.Body.Close()
-		m.vlog(fmt.Sprintf("wave%d ca %d %.300s", w, ca.StatusCode, caRaw))
+		m.vlog(fmt.Sprintf("wave%d ca %d %.900s", w, ca.StatusCode, caRaw))
 		if ca.StatusCode != 200 {
 			return false, fmt.Errorf("ca %d: %.200s", ca.StatusCode, caRaw)
 		}
 		var caj struct {
-			Solved   bool     `json:"solved"`
-			Response string   `json:"response"`
-			Imgs     []string `json:"_challenge_imgs"`
+			Solved        bool     `json:"solved"`
+			Response      string   `json:"response"`
+			Imgs          []string `json:"_challenge_imgs"`
+			SessionToken  string   `json:"session_token"`
+			DecryptionKey string   `json:"decryption_key"`
 		}
 		if json.Unmarshal(caRaw, &caj) != nil {
 			return false, fmt.Errorf("ca parse: %.200s", caRaw)
 		}
 		if caj.Solved || caj.Response == "answered" {
 			m.vlog("game SOLVED")
+			if caj.SessionToken != "" && caj.SessionToken != session {
+				m.vlog("ca session_token updated: " + caj.SessionToken[:min(len(caj.SessionToken), 80)])
+			}
 			return true, nil
 		}
 		if len(caj.Imgs) == 0 {
 			return false, fmt.Errorf("no next image: %.200s", caRaw)
+		}
+		imgURL = caj.Imgs[0]
+	}
+	return false, nil
+}
+
+// SolveViaApiCheck 把猜题交给 api.js 自己的 window.checkAnswer ——
+// api.js 亲手打 /fc/ca、亲手完结会话、亲手 onCompleted,
+// 服务端留下的 session 状态和真实浏览器完全一致。
+func (m *sherlockMint) SolveViaApiCheck(session, ycKey string) (bool, error) {
+	runJS := func(js string) (goja.Value, error) {
+		ch := make(chan goja.Value, 1)
+		ech := make(chan error, 1)
+		m.loop.post(func() {
+			v, e := m.vm.RunString(js)
+			if e != nil {
+				ech <- e
+				return
+			}
+			ch <- v
+		})
+		select {
+		case v := <-ch:
+			return v, nil
+		case e := <-ech:
+			return nil, e
+		case <-time.After(8 * time.Second):
+			return nil, fmt.Errorf("js eval timeout")
+		}
+	}
+	// 1) 等 api.js 自己打 gfct(doHTTP 已存)+ 挂上 checkAnswer
+	var gfj struct {
+		ChallengeID  string            `json:"challengeID"`
+		SessionToken string            `json:"session_token"`
+		StringTable  map[string]string `json:"string_table"`
+		GameData     struct {
+			InstructionString string `json:"instruction_string"`
+			Waves             int    `json:"waves"`
+			CustomGUI         struct {
+				Imgs []string `json:"_challenge_imgs"`
+			} `json:"customGUI"`
+		} `json:"game_data"`
+	}
+	deadline := time.Now().Add(40 * time.Second)
+	for {
+		if m.apiGfctResp != "" {
+			if json.Unmarshal([]byte(m.apiGfctResp), &gfj) == nil && len(gfj.GameData.CustomGUI.Imgs) > 0 {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			return false, fmt.Errorf("api.js gfct never arrived")
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	m.vlog(fmt.Sprintf("api gfct challengeID=%s", gfj.ChallengeID))
+	for {
+		v, err := runJS(`typeof window.checkAnswer`)
+		if err == nil && v.String() == "function" {
+			break
+		}
+		if time.Now().After(deadline) {
+			return false, fmt.Errorf("window.checkAnswer never defined")
+		}
+		time.Sleep(400 * time.Millisecond)
+	}
+	instr := gfj.GameData.InstructionString
+	if q, ok := gfj.StringTable["4.instructions-"+instr]; ok && q != "" {
+		instr = q
+	}
+	waves := gfj.GameData.Waves
+	if waves <= 0 || waves > 12 {
+		waves = 6
+	}
+	imgURL := gfj.GameData.CustomGUI.Imgs[0]
+	m.vlog(fmt.Sprintf("api-solve instr=%q waves=%d", instr, waves))
+
+	var idxs []int
+	for w := 0; w < waves; w++ {
+		ireq, _ := http.NewRequest(http.MethodGet, imgURL, nil)
+		if m.opts.UserAgent != "" {
+			ireq.Header.Set("User-Agent", m.opts.UserAgent)
+		}
+		ireq.Header.Set("Referer", "https://arks-client.adobe.com/")
+		img, err := m.client.Do(ireq)
+		if err != nil {
+			return false, err
+		}
+		imgRaw, _ := io.ReadAll(img.Body)
+		img.Body.Close()
+		if img.StatusCode != 200 {
+			return false, fmt.Errorf("img %d", img.StatusCode)
+		}
+		idx, err := classifyYes(ycKey, imgRaw, instr, m.vlog)
+		if err != nil {
+			return false, err
+		}
+		idxs = append(idxs, idx)
+		m.vlog(fmt.Sprintf("api-wave%d img bytes=%d idx=%d", w, len(imgRaw), idx))
+
+		// 累计 guesses → API_BREAKERS.green 同款加密 → window.checkAnswer
+		guesses := make([]map[string]int, len(idxs))
+		for i, x := range idxs {
+			guesses[i] = map[string]int{"index": x}
+		}
+		gj, _ := json.Marshal(guesses)
+		guess := encGuess(string(gj), session)
+
+		callJS := fmt.Sprintf(`(function(){
+			try {
+				globalThis.__caResp = null;
+				window.checkAnswer("us-west-2", %q, %q, %q, function(resp){
+					try { globalThis.__caResp = String(resp); } catch(e){}
+				});
+				return "called";
+			} catch(e){ return "ERR "+String(e); }
+		})()`, session, gfj.ChallengeID, guess)
+		if _, err := runJS(callJS); err != nil {
+			return false, err
+		}
+		// 等 __caResp(api.js 的 ca 回包经它自己的链路)
+		var resp string
+		for i := 0; i < 60; i++ {
+			v, _ := runJS(`String(globalThis.__caResp||"")`)
+			if v != nil && v.String() != "" {
+				resp = v.String()
+				break
+			}
+			time.Sleep(400 * time.Millisecond)
+		}
+		if resp == "" {
+			return false, fmt.Errorf("checkAnswer wave%d no response", w)
+		}
+		m.vlog(fmt.Sprintf("api-wave%d ca %.300s", w, resp))
+		var caj struct {
+			Solved   bool     `json:"solved"`
+			Response string   `json:"response"`
+			Imgs     []string `json:"_challenge_imgs"`
+		}
+		if json.Unmarshal([]byte(resp), &caj) != nil {
+			return false, fmt.Errorf("ca parse: %.200s", resp)
+		}
+		if caj.Solved || caj.Response == "answered" {
+			m.vlog("api.js game SOLVED — session completed by api.js itself")
+			return true, nil
+		}
+		if len(caj.Imgs) == 0 {
+			return false, fmt.Errorf("no next image: %.200s", resp)
 		}
 		imgURL = caj.Imgs[0]
 	}
