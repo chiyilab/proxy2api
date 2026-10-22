@@ -221,7 +221,7 @@ func TestLiveGT2Ark(t *testing.T) {
 	if os.Getenv("ADOBE_TEST_ARP_FILE") == "" {
 		pool := NewPool("")
 		rt := AccountRuntime{ID: 1, Cookie: string(raw), Proxy: proxy, WorkDir: t.TempDir()}
-		sres, err = pool.arpValue(ctx, rt)
+		sres, _, err = pool.arpValue(ctx, rt)
 		if err != nil {
 			t.Fatalf("arpValue: %v", err)
 		}
