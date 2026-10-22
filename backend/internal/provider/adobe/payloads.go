@@ -43,6 +43,23 @@ func BuildImagePayloadCandidates(modelID, prompt, aspectRatio, outputResolution 
 	resolution := strings.ToUpper(defaultString(outputResolution, "2K"))
 	size := getSize(gptImageSize, resolution, ratio, "1:1")
 
+	// 浏览器成功出 2.5-flare 的原报文：modelSpecificPayload={"size":"auto"}，
+	// 且没有顶层 size。这条置顶——之前一直先发顶层 size + 空 modelSpecificPayload，
+	// 和浏览器真实请求不是同一个形态。
+	autoSize := map[string]any{
+		"modelId":              spec.UpstreamModelID,
+		"modelVersion":         spec.UpstreamModelVersion,
+		"n":                    1,
+		"prompt":               prompt,
+		"seeds":                []int{rand.Intn(999999)},
+		"output":               map[string]any{"storeInputs": true},
+		"referenceBlobs":       []any{},
+		"generationMetadata":   map[string]any{"module": "text2image", "submodule": "ff-image-generate"},
+		"modelSpecificPayload": map[string]any{"size": "auto"},
+		"generationSettings":   map[string]any{"detailLevel": 3},
+		"caiClaimVersion":      2,
+	}
+
 	// 真实浏览器 200 报文:modelSpecificPayload 空对象 + 顶层 size:{width,height}
 	// 像素尺寸由档位表给(1K/2K/4K × 比例)
 	base := map[string]any{
@@ -62,14 +79,17 @@ func BuildImagePayloadCandidates(modelID, prompt, aspectRatio, outputResolution 
 	auto := cloneMap(base)
 	auto["seeds"] = []int{rand.Intn(999999)}
 	if len(blobIDs) == 0 {
-		return []map[string]any{base, auto}
+		return []map[string]any{autoSize, base, auto}
 	}
+	subjectAutoSize := cloneMap(autoSize)
+	subjectAutoSize["referenceBlobs"] = blobRefs(blobIDs, "subject")
+	subjectAutoSize["seeds"] = []int{rand.Intn(999999)}
 	subject := cloneMap(base)
 	subject["referenceBlobs"] = blobRefs(blobIDs, "subject")
 	subjectAuto := cloneMap(subject)
 	subjectAuto["modelSpecificPayload"] = map[string]any{"size": "auto"}
 	subjectAuto["seeds"] = []int{rand.Intn(999999)}
-	return []map[string]any{subject, subjectAuto}
+	return []map[string]any{subjectAutoSize, subject, subjectAuto}
 }
 
 func getSize(table map[string]map[string][2]int, resolution, ratio, fallbackRatio string) [2]int {
