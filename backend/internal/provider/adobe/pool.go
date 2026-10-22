@@ -165,8 +165,32 @@ func (p *Pool) sherlockSource() (string, error) {
 }
 
 // arpWarmWait 新会话暖机上限:Arkose 挑战在 VM 里异步跑,过早 Extract 的
-// token 缺 ark 段,提交必被 408。ark+bfp 齐了就放行,不等满。
+// token 缺 ark 段,提交必被 408。ark+bfp+pow 齐了就放行,不等满。
 const arpWarmWait = 45 * time.Second
+
+// arpExtractTimeout 单次 Extract 的硬超时。Extract 无 ctx，VM 里一个长任务
+// 就能把它阻塞几分钟；超时后直接销毁会话换号。
+const arpExtractTimeout = 15 * time.Second
+
+// extractWithTimeout 给无 ctx 的 Extract 套一层超时；结果缓冲 1，超时后
+// 阻塞的 goroutine 最终返回也不会泄漏。
+func extractWithTimeout(sess *waa.SherlockSession, d time.Duration) (*waa.SherlockResult, error) {
+	type out struct {
+		res *waa.SherlockResult
+		err error
+	}
+	ch := make(chan out, 1)
+	go func() {
+		res, err := sess.Extract()
+		ch <- out{res, err}
+	}()
+	select {
+	case v := <-ch:
+		return v.res, v.err
+	case <-time.After(d):
+		return nil, errors.New("ARP extract 超时（VM 事件循环卡住）")
+	}
+}
 
 // arpValue 取该账号当前 warm 会话的最新 ARP（sherlockToken）；没有会话时
 // 新起一条 VM。每个号一条会话，互不共享。返回整条结果——Cookie 要跟
@@ -219,7 +243,10 @@ func (p *Pool) arpValue(ctx context.Context, rt AccountRuntime) (*waa.SherlockRe
 	deadline := time.Now().Add(arpWarmWait)
 	var last *waa.SherlockResult
 	for {
-		res, err := entry.sess.Extract()
+		// Extract 会阻塞在 VM 事件循环上（forter pow/arkose 长任务），外层
+		// deadline 根本轮不到——实测卡过 6 分钟。这里给单次 Extract 硬超时，
+		// 超时即销毁会话并换号，绝不让一个卡死的 VM 拖住整个请求。
+		res, err := extractWithTimeout(entry.sess, arpExtractTimeout)
 		if err != nil {
 			entry.sess.Close()
 			entry.sess = nil
