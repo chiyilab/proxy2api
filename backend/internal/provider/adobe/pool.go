@@ -195,7 +195,7 @@ func extractWithTimeout(sess *waa.SherlockSession, d time.Duration) (*waa.Sherlo
 // arpValue 取该账号当前 warm 会话的最新 ARP（sherlockToken）；没有会话时
 // 新起一条 VM。每个号一条会话，互不共享。返回整条结果——Cookie 要跟
 // ARP 一起提交，服务端按 cookie 里的 forter 设备校验会话归属。
-func (p *Pool) arpValue(ctx context.Context, rt AccountRuntime) (*waa.SherlockResult, error) {
+func (p *Pool) arpValue(ctx context.Context, rt AccountRuntime) (*waa.SherlockResult, string, error) {
 	p.mu.Lock()
 	entry := p.arps[rt.ID]
 	if entry == nil {
@@ -208,17 +208,24 @@ func (p *Pool) arpValue(ctx context.Context, rt AccountRuntime) (*waa.SherlockRe
 	defer entry.mu.Unlock()
 
 	// 纯协议优先:cookie 自带 sherlockToken(真实浏览器会话)直接用,零暖机;
-	// 被 408 两次以上才退化到 VM 铸造。
+	// 被 408 两次以上才退化。
 	if entry.sess == nil && entry.cookieStrikes < 2 {
 		if arp := ARPFromCookie(rt.Cookie); arp != "" {
-			return &waa.SherlockResult{Token: arp, Cookies: rt.Cookie}, nil
+			return &waa.SherlockResult{Token: arp, Cookies: rt.Cookie}, "cookie", nil
+		}
+	}
+	// 其次用浏览器扩展推来的热 ARP——它是登录着的 Edge 现场签发的，3p 端点
+	// 只认这种；VM 合成的一律 408。
+	if entry.sess == nil {
+		if arp := sharedARPValue(); arp != "" {
+			return &waa.SherlockResult{Token: refreshARPTimestamp(arp), Cookies: rt.Cookie}, "shared", nil
 		}
 	}
 	fresh := false
 	if entry.sess == nil {
 		src, err := p.sherlockSource()
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		res, sess, err := waa.SherlockStart(ctx, waa.SherlockOptions{
 			SherlockJS:  src,
@@ -229,11 +236,11 @@ func (p *Pool) arpValue(ctx context.Context, rt AccountRuntime) (*waa.SherlockRe
 			Proxy:       rt.Proxy,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("ARP 会话铸造失败: %w", err)
+			return nil, "", fmt.Errorf("ARP 会话铸造失败: %w", err)
 		}
 		if res == nil || strings.TrimSpace(res.Token) == "" {
 			sess.Close()
-			return nil, errors.New("ARP 会话铸造未产出 token")
+			return nil, "", errors.New("ARP 会话铸造未产出 token")
 		}
 		entry.sess = sess
 		fresh = true
@@ -250,25 +257,25 @@ func (p *Pool) arpValue(ctx context.Context, rt AccountRuntime) (*waa.SherlockRe
 		if err != nil {
 			entry.sess.Close()
 			entry.sess = nil
-			return nil, fmt.Errorf("ARP extract 失败: %w", err)
+			return nil, "", fmt.Errorf("ARP extract 失败: %w", err)
 		}
 		if strings.TrimSpace(res.Token) != "" {
 			last = res
 			// forter 的 pow 没解出来时 ftr 会停在 "..._31ck__tt"（pow 段空）。
 			// 这种 ARP 提交必 408，必须等到 pow 段落地再放行。
 			if !fresh || (res.Arkose != "" && res.BFP != "" && arpHasPow(res.Token)) {
-				return res, nil
+				return res, "vm", nil
 			}
 		}
 		if time.Now().After(deadline) {
 			if last != nil && arpHasPow(last.Token) {
-				return last, nil
+				return last, "vm", nil
 			}
-			return nil, errors.New("ARP 会话暖机超时（ark/bfp/pow 未齐）")
+			return nil, "", errors.New("ARP 会话暖机超时（ark/bfp/pow 未齐）")
 		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, "", ctx.Err()
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
@@ -389,7 +396,7 @@ func (p *Pool) Generate(ctx context.Context, rt AccountRuntime, modelID, prompt,
 	token := tok.token
 
 	// 先铸/取 ARP 会话——上传与提交都要带它的 forter cookie。
-	sres, err := p.arpValue(ctx, rt)
+	sres, arpSrc, err := p.arpValue(ctx, rt)
 	if err != nil {
 		return nil, "", err
 	}
@@ -413,7 +420,7 @@ func (p *Pool) Generate(ctx context.Context, rt AccountRuntime, modelID, prompt,
 	}
 
 	for attempt := 0; attempt < maxARPStrikes; attempt++ {
-		sres, err = p.arpValue(ctx, rt)
+		sres, arpSrc, err = p.arpValue(ctx, rt)
 		if err != nil {
 			return nil, "", err
 		}
@@ -441,6 +448,11 @@ func (p *Pool) Generate(ctx context.Context, rt AccountRuntime, modelID, prompt,
 			break
 		}
 		if errors.Is(err, ErrSession408) {
+			if arpSrc == "shared" {
+				// 扩展推来的会话已死：作废即可，不把锅算到号头上；等扩展推新的。
+				ClearSharedARP()
+				continue
+			}
 			if p.dropSession(rt.ID) {
 				return nil, "", ErrARPDead
 			}

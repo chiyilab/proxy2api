@@ -256,6 +256,24 @@ func sharedARPValue() string {
 	return sharedARP.arp
 }
 
+// ClearSharedARP 作废当前推送值：提交回 408 说明这条浏览器会话已死，继续用
+// 只会让所有号连坐。扩展下一轮会推新的。
+func ClearSharedARP() {
+	sharedARP.mu.Lock()
+	sharedARP.arp, sharedARP.ts = "", time.Time{}
+	sharedARP.mu.Unlock()
+}
+
+// SharedARPInfo 返回推送值的时间与长度（未设置时 length=0）。
+func SharedARPInfo() (age time.Duration, length int) {
+	sharedARP.mu.Lock()
+	defer sharedARP.mu.Unlock()
+	if sharedARP.arp == "" {
+		return 0, 0
+	}
+	return time.Since(sharedARP.ts), len(sharedARP.arp)
+}
+
 // buildARPSessionID returns the x-arp-session-id value: base64 of
 // {"sid","ark","ftr","bfp"}, shaped to match live firefly.adobe.com traffic:
 //
