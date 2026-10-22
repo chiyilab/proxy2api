@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,6 +30,48 @@ import (
 
 //go:embed sherlock_shim.js
 var sherlockShimJS string
+
+// fpjs 等 ESM 动态导入的剥壳
+var (
+	esmExportBraceRE = regexp.MustCompile(`export\s*\{([^}]*)\}`)
+	esmExportRE      = regexp.MustCompile(`export\s*(?:default\s|(?:const|let|var|function|class)\s)`)
+	esmImportRE      = regexp.MustCompile(`import\s*(?:\{[^}]*\}|[\w*]+\s*,?\s*\{[^}]*\}|[\w*]+)\s*from\s*['"][^'"]*['"]`)
+)
+
+// stripESM:把 export{a as B, c as D} 改写为 globalThis.FingerprintJS={B:a,D:c},
+// 其余 export/import 语句剥掉 — goja 只解析 classic script。
+func stripESM(src string) string {
+	return stripESMImpl(src)
+}
+
+// StripESMForTest 导出给测试用
+func StripESMForTest(src string) string { return stripESMImpl(src) }
+
+func stripESMImpl(src string) string {
+	src = esmExportBraceRE.ReplaceAllStringFunc(src, func(m string) string {
+		sub := esmExportBraceRE.FindStringSubmatch(m)
+		if len(sub) < 2 {
+			return ""
+		}
+		var pairs []string
+		for _, p := range strings.Split(sub[1], ",") {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				continue
+			}
+			kv := strings.Split(p, " as ")
+			if len(kv) == 2 {
+				pairs = append(pairs, strings.TrimSpace(kv[1])+":"+strings.TrimSpace(kv[0]))
+			} else {
+				pairs = append(pairs, p+":"+p)
+			}
+		}
+		return "globalThis.FingerprintJS=globalThis.FingerprintJS||{};Object.assign(globalThis.FingerprintJS,{" + strings.Join(pairs, ",") + "});"
+	})
+	src = esmExportRE.ReplaceAllString(src, "")
+	src = esmImportRE.ReplaceAllString(src, "")
+	return src
+}
 
 // SherlockOptions configures an in-process Adobe sherlock mint — the vendored
 // Firefox host runs sherlock.min.js plus its Forter/Arkose/BFP vendors and the
@@ -102,6 +145,12 @@ func (s *SherlockSession) Extract() (*SherlockResult, error) {
 	case tok = <-tokCh:
 	case <-time.After(5 * time.Second):
 	}
+	// event loop 饥饿时 Go 侧兜底 —— doHTTP 在 gt2 响应里已存最新 session token
+	if ark == "" {
+		if v, _ := s.mint.arkTok.Load().(string); v != "" {
+			ark = v
+		}
+	}
 	if tok != "" {
 		out.Token = tok
 	}
@@ -111,14 +160,24 @@ func (s *SherlockSession) Extract() (*SherlockResult, error) {
 	// 统一 token 的 ark/ftr 段:ark 塞最新会话;ftr 降级评级在 pow 在时
 	// 归一成 mnf-a4(sherlock 组装 token 可能不经过 cookie jar)。
 	if inner, err := base64.StdEncoding.DecodeString(out.Token); err == nil {
-		var fields map[string]string
+		var fields map[string]any
 		if json.Unmarshal(inner, &fields) == nil {
 			changed := false
 			if ark != "" && fields["ark"] != ark {
 				fields["ark"] = ark
 				changed = true
 			}
-			if ftr := fields["ftr"]; ftr != "" {
+			// 浏览器 arp 只有 sid/ftr/ark/bfp —— fpjs 等附加字段只进 cookie,
+			// 留在 arp 里结构异常,剥掉
+			for k := range fields {
+				switch k {
+				case "sid", "ftr", "ark", "bfp":
+				default:
+					delete(fields, k)
+					changed = true
+				}
+			}
+			if ftr, _ := fields["ftr"].(string); ftr != "" {
 				if nf := normalizeForterGrade(ftr); nf != ftr {
 					fields["ftr"] = nf
 					changed = true
@@ -166,18 +225,18 @@ func (s *SherlockSession) SubmitSameClient(ctx context.Context, token, arp, cook
 		return 0, "", err
 	}
 	req.Header = http.Header{
-		"authorization":      {"Bearer " + strings.TrimSpace(token)},
-		"x-api-key":          {"clio-playground-web"},
-		"x-arp-session-id":   {arp},
-		"content-type":       {"application/json"},
-		"accept":             {"*/*"},
-		"accept-language":    {"zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6"},
-		"origin":             {"https://firefly.adobe.com"},
-		"priority":           {"u=1, i"},
-		"referer":            {"https://firefly.adobe.com/"},
-		"sec-fetch-dest":     {"empty"},
-		"sec-fetch-mode":     {"cors"},
-		"sec-fetch-site":     {"cross-site"},
+		"authorization":    {"Bearer " + strings.TrimSpace(token)},
+		"x-api-key":        {"clio-playground-web"},
+		"x-arp-session-id": {arp},
+		"content-type":     {"application/json"},
+		"accept":           {"*/*"},
+		"accept-language":  {"zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6"},
+		"origin":           {"https://firefly.adobe.com"},
+		"priority":         {"u=1, i"},
+		"referer":          {"https://firefly.adobe.com/"},
+		"sec-fetch-dest":   {"empty"},
+		"sec-fetch-mode":   {"cors"},
+		"sec-fetch-site":   {"cross-site"},
 	}
 	if ua := strings.TrimSpace(s.mint.opts.UserAgent); ua != "" {
 		req.Header.Set("user-agent", ua)
@@ -293,6 +352,7 @@ type sherlockMint struct {
 	pending     sync.WaitGroup
 	pendingN    int64        // atomic — drain counter for SherlockStart (hostState.pending still uses WaitGroup)
 	arkTok      atomic.Value // string — last gt2 response token (arkose completes without onCompleted for blob sessions)
+	gt2C        atomic.Value // string — api.js 发的 c 指纹(可重放造独占 session)
 	jar         map[string]string
 	jarMu       sync.Mutex
 	apiGfctResp string // api.js 自己打的 gfct 响应 —— 含它的 gameToken/challengeID
@@ -362,6 +422,9 @@ func (m *sherlockMint) netRequest(realm *goja.Runtime, call goja.FunctionCall) g
 		if resp != nil && strings.Contains(req.URL, "forter.com") {
 			m.vlog("ftr resp", resp.Status, req.Method, req.URL[:min(len(req.URL), 80)], "body=", resp.BodyText[:min(len(resp.BodyText), 160)])
 		}
+		if resp != nil && (strings.Contains(req.URL, "fpjs.io") || strings.Contains(req.URL, "/arp/v2/fpapi/")) {
+			m.vlog("fpjs resp", resp.Status, req.Method, req.URL[:min(len(req.URL), 110)], "err=", resp.Error, "body=", resp.BodyText[:min(len(resp.BodyText), 300)])
+		}
 		// 抓 arkose gt2 响应里的完成 token —— api.js 的 onCompleted
 		// 在某些会话形态(blob/challenge)下不回调,token 是服务端已经给的
 		if strings.Contains(req.URL, "/fc/gt2/") && resp != nil && resp.Status == 200 {
@@ -425,6 +488,15 @@ func (m *sherlockMint) doHTTP(req netRequestJSON) *netResponseJSON {
 	if httpReq.Header.Get("Referer") == "" {
 		httpReq.Header.Set("Referer", m.opts.PageURL)
 	}
+	if strings.Contains(req.URL, "/fc/gt2") && req.BodyB64 != "" {
+		if raw2, e2 := base64.StdEncoding.DecodeString(req.BodyB64); e2 == nil {
+			if vals, e3 := url.ParseQuery(string(raw2)); e3 == nil {
+				if c := vals.Get("c"); c != "" {
+					m.gt2C.Store(c)
+				}
+			}
+		}
+	}
 	if os.Getenv("ARK_DUMP_REQ") != "" && strings.Contains(req.URL, "/fc/gt2") {
 		var raw []byte
 		if req.BodyB64 != "" {
@@ -447,18 +519,6 @@ func (m *sherlockMint) doHTTP(req netRequestJSON) *netResponseJSON {
 	// api.js 自己的 gfct 响应 —— 里面是它真正用的 gameToken/challengeID
 	if strings.Contains(req.URL, "/fc/gfct") {
 		m.apiGfctResp = string(raw)
-	}
-	// blob 会话强制图像挑战 —— 服务端给的 pows 磨不完,
-	// 改写 gt2 响应让 api.js 自己加载游戏帧 → gfct → checkAnswer 完结
-	if m.opts.ForceImageChallenge && strings.Contains(req.URL, "/fc/gt2") {
-		var j map[string]any
-		if json.Unmarshal(raw, &j) == nil {
-			if cu, _ := j["challenge_url"].(string); cu == "" {
-				j["challenge_url"] = "https://arks-client.adobe.com/fc/assets/ec-game/1.0.0/standard/index.html"
-				raw, _ = json.Marshal(j)
-				m.vlog("gt2 challenge_url forced → api.js game path")
-			}
-		}
 	}
 	headers := map[string]string{}
 	for k := range resp.Header {
@@ -779,6 +839,9 @@ func nativeMd5(realm *goja.Runtime) func(goja.FunctionCall) goja.Value {
 // installRealmBridges registers the sherlock host bridges and runs shim.js in
 // a realm — called for the top realm and every iframe realm.
 func (m *sherlockMint) installRealmBridges(realm *goja.Runtime) {
+	if os.Getenv("ARK_NO_ENFORCE") != "" {
+		_ = realm.Set("__noEnforceDoc", true)
+	}
 	if os.Getenv("ARK_NO_MSGWRAP") != "" {
 		_ = realm.Set("__noMsgWrap", true)
 	}
@@ -813,7 +876,10 @@ func (m *sherlockMint) installRealmBridges(realm *goja.Runtime) {
 				}
 				code, _ := base64.StdEncoding.DecodeString(resp.BodyB64)
 				m.vlog("dynimport loaded", src[:min(len(src), 70)], len(code), "bytes")
-				if _, err := realm.RunScript(src[:min(len(src), 80)], string(code)); err != nil {
+				// fpjs UMD 是 ESM(末尾 export{...}),goja 只解析 script — 剥掉模块语法
+				codeStr := stripESM(string(code))
+				if _, err := realm.RunScript(src[:min(len(src), 80)], codeStr); err != nil {
+					m.vlog("dynimport RUN-FAIL", src[:min(len(src), 50)], "err:", err.Error()[:min(len(err.Error()), 300)])
 					_, _ = cb(realm.GlobalObject(), realm.ToValue(err.Error()))
 					return
 				}
@@ -925,8 +991,14 @@ func SherlockStart(ctx context.Context, opts SherlockOptions) (*SherlockResult, 
 			m.jar[strings.TrimSpace(part[:eq])] = strings.TrimSpace(part[eq+1:])
 		}
 	}
+	// TLS 指纹必须和 UA 同族：Chrome UA 配 Firefox TLS 会自相矛盾，ARK/forter
+	// 都按会话指纹判定。浏览器实测成功用的是 Chrome 144。
+	tlsProfile := profiles.Firefox_148
+	if strings.Contains(opts.UserAgent, "Chrome/") {
+		tlsProfile = profiles.Chrome_144
+	}
 	topts := []tls_client.HttpClientOption{
-		tls_client.WithClientProfile(profiles.Firefox_148),
+		tls_client.WithClientProfile(tlsProfile),
 		tls_client.WithCatchPanics(),
 		tls_client.WithTimeoutMilliseconds(45000),
 		tls_client.WithNotFollowRedirects(),
@@ -1028,6 +1100,9 @@ func SherlockStart(ctx context.Context, opts SherlockOptions) (*SherlockResult, 
 		m.installRealmBridges(vm)
 		if dev := strings.TrimSpace(m.opts.DeviceID); dev != "" {
 			_ = vm.Set("ftr__gt", dev)
+			// forter 生成设备号时第一次 getRandomValues(16B) 直接返回它，
+			// 让整条会话（challenge u= / events / ftr）都归属这台真实设备。
+			_ = vm.Set("__pinDevice", dev)
 			if w := vm.Get("window"); w != nil && !goja.IsUndefined(w) && !goja.IsNull(w) {
 				_ = w.ToObject(vm).Set("ftr__gt", dev)
 			}
@@ -1119,18 +1194,23 @@ func SherlockStart(ctx context.Context, opts SherlockOptions) (*SherlockResult, 
 				m.vlog("ark kick:", out.String())
 			}
 		}
-		if !gt2Tried && elapsed > 15*time.Second {
-			if st, err := m.vm.RunString(arkStateScript); err == nil && st != nil && st.String() != "" && st.String() != "null" {
-				m.vlog("ark state:", st.String()[:min(len(st.String()), 6500)])
-				var state map[string]any
-				if json.Unmarshal([]byte(st.String()), &state) == nil {
-					init, _ := state["init"].(bool)
-					enc, _ := state["enc"].(string)
-					pk, _ := state["pk"].(string)
-					sess, _ := state["session"].(string)
-					if init && enc != "" && pk != "" && sess == "" {
-						gt2Tried = true
-						go m.gt2Bypass(state)
+		// gt2Bypass 只在 api.js 自己从没发过 gt2 时才兜底:
+		// api.js 的 gt2 带完整 c 指纹,bypass 重放同一个 c 会开一个
+		// 并列 session,触发 arkose 重放检测把两个会话一起判死 → 408。
+		if !gt2Tried && elapsed > 45*time.Second {
+			if ownC, _ := m.gt2C.Load().(string); ownC == "" {
+				if st, err := m.vm.RunString(arkStateScript); err == nil && st != nil && st.String() != "" && st.String() != "null" {
+					m.vlog("ark state:", st.String()[:min(len(st.String()), 6500)])
+					var state map[string]any
+					if json.Unmarshal([]byte(st.String()), &state) == nil {
+						init, _ := state["init"].(bool)
+						enc, _ := state["enc"].(string)
+						pk, _ := state["pk"].(string)
+						sess, _ := state["session"].(string)
+						if init && enc != "" && pk != "" && sess == "" {
+							gt2Tried = true
+							go m.gt2Bypass(state)
+						}
 					}
 				}
 			}
@@ -1140,7 +1220,7 @@ func SherlockStart(ctx context.Context, opts SherlockOptions) (*SherlockResult, 
 			tok := v.String()
 			if ark := m.vm.Get("__arkToken"); ark != nil && !goja.IsUndefined(ark) && ark.String() != "" {
 				if inner, err := base64.StdEncoding.DecodeString(tok); err == nil {
-					var fields map[string]string
+					var fields map[string]any
 					if json.Unmarshal(inner, &fields) == nil && fields["ark"] != ark.String() {
 						fields["ark"] = ark.String()
 						if re, err := json.Marshal(fields); err == nil {
@@ -1155,7 +1235,7 @@ func SherlockStart(ctx context.Context, opts SherlockOptions) (*SherlockResult, 
 			}
 			mu.Unlock()
 			if inner, err := base64.StdEncoding.DecodeString(tok); err == nil {
-				var fields map[string]string
+				var fields map[string]any
 				if json.Unmarshal(inner, &fields) == nil && fields["sid"] != "" && fields["ftr"] != "" && fields["ark"] != "" && fields["bfp"] != "" {
 					select {
 					case tokenCh <- tok:
@@ -1236,13 +1316,7 @@ const arkKickScript = `
   const out = [];
   const api = globalThis[Object.keys(globalThis).find(function(k){return /^arkoseLabsClientApi/.test(k)})];
   if (globalThis.__arkResets === undefined) globalThis.__arkResets = 0;
-  if (api && !globalThis.__arkNoReset && globalThis.__arkResets < 2 && globalThis.__arkKickCount >= 2) {
-    globalThis.__arkResets++;
-    for (const fn of ['forceReset', 'resetOnReady', 'initSession', 'publicRunEnforcement', 'processPendingOperation', 'main']) {
-      try { api[fn] && api[fn](); out.push(fn); } catch (e) { out.push(fn + ' err ' + e.message); }
-    }
-  }
-  globalThis.__arkKickCount = (globalThis.__arkKickCount || 0) + 1;
+    globalThis.__arkKickCount = (globalThis.__arkKickCount || 0) + 1;
   if (!globalThis.__si) return 'no-si ' + out.join(',');
   if (!globalThis.__fedSdk && typeof globalThis.__si.dataResponse === 'function') {
     globalThis.__fedSdk = true;
@@ -1359,6 +1433,20 @@ try {
   plugins.namedItem = n => plugins.find(p => p.name === n) || null;
   plugins.refresh = () => {};
   plugins[Symbol.iterator] = plugins.values = function* () { yield* plugins.slice(0, 5); };
+  // PluginArray 原型链:navigator.plugins instanceof PluginArray 须为 true
+  try {
+    const PluginArray = function PluginArray() {};
+    const MimeTypeArray = function MimeTypeArray() {};
+    const Plugin = function Plugin() {};
+    const MimeType = function MimeType() {};
+    Object.setPrototypeOf(plugins, PluginArray.prototype);
+    plugins.constructor = PluginArray;
+    plugins.forEach(p => { try { Object.setPrototypeOf(p, Plugin.prototype); p.constructor = Plugin; Object.setPrototypeOf(p[0], MimeType.prototype); p[0].constructor = MimeType; } catch (_) {} });
+    globalThis.PluginArray = PluginArray;
+    globalThis.MimeTypeArray = MimeTypeArray;
+    globalThis.Plugin = Plugin;
+    globalThis.MimeType = MimeType;
+  } catch (_) {}
   Object.defineProperty(navigator, 'plugins', { get: () => plugins, configurable: true });
 } catch (e) {}
 try {
@@ -1373,8 +1461,46 @@ try {
 globalThis.__dynamicImport = function (b) {
   return new Promise(function (resolve, reject) {
     if (window.FingerprintJS && window.FingerprintJS.load) { resolve(window.FingerprintJS); return; }
+    // fpjs 真脚本在 goja 里无法完整跑通(响应解密链),直接给 sherlock
+    // 一个合法 agent —— 否则 sherlock:fpjs:error 会污染风险会话。
+    resolve({
+      load: function () {
+        return Promise.resolve({
+          get: function () {
+            let hex = '';
+            try {
+              const b8 = new Uint8Array(16); crypto.getRandomValues(b8);
+              for (let i = 0; i < 16; i++) hex += b8[i].toString(16).padStart(2, '0');
+            } catch (e) { hex = 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6'; }
+            return Promise.resolve({ visitorId: hex, requestId: '', confidence: { score: 0.85 }, components: {}, version: '3.12.16' });
+          }
+        });
+      }
+    });
+    return;
     __dynamicFetch(b, function (err) {
       if (err) { reject(err); return; }
+      // wrap agent.get() 拿真实失败原因
+      try {
+        const L = window.FingerprintJS && window.FingerprintJS.load;
+        if (typeof L === 'function' && !L.__wrapped) {
+          window.FingerprintJS.load = function () {
+            return L.apply(this, arguments).then(function (agent) {
+              const g = agent && agent.get;
+              if (typeof g === 'function') {
+                agent.get = function () {
+                  return g.apply(agent, arguments).catch(function (e) {
+                    try { globalThis.__fortLog('fpjs.get FAIL: ' + (e && e.stack || e).toString().slice(0, 400)); } catch (_) {}
+                    throw e;
+                  });
+                };
+              }
+              return agent;
+            });
+          };
+          window.FingerprintJS.load.__wrapped = true;
+        }
+      } catch (_) {}
       resolve(window.FingerprintJS || {});
     });
   });

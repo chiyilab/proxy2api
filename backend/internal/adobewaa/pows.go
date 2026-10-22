@@ -884,18 +884,19 @@ func jsQuote(s string) string {
 // 返回 action:'challenge'(进入图像)|'done'(会话已通过)|'error'
 func (m *sherlockMint) solveArkPows(ctx context.Context, sid string) (string, error) {
 	var lastErr error
-	for attempt := 0; attempt < 5; attempt++ {
+	for attempt := 0; attempt < 2; attempt++ {
 		act, err := m.solveArkPowsOnce(ctx, sid)
 		if err == nil {
 			return act, nil
 		}
 		lastErr = err
 		m.vlog(fmt.Sprintf("pows attempt%d err=%v — 重 setup 抽新题", attempt, err))
-		// block/Invalid 后等一拍,服务端可能要冷却
+		// block 的 session 基本是定死的 —— 重试 1 次就够,剩下交给
+		// take-over 换全新 session 重抽
 		select {
 		case <-ctx.Done():
 			return "", ctx.Err()
-		case <-time.After(3 * time.Second):
+		case <-time.After(2 * time.Second):
 		}
 	}
 	return "", lastErr
@@ -907,6 +908,11 @@ func (m *sherlockMint) solveArkPowsOnce(ctx context.Context, sid string) (string
 		return "", err
 	}
 	if st != 200 {
+		// game 类型的 session pows/setup 直接 400 —— 它要的是图像挑战不是 pows,
+		// 返回 sentinel 让调用方直接走 gfct 路线,别白重试
+		if strings.Contains(string(raw), "Invalid Request") {
+			return "game", nil
+		}
 		return "", fmt.Errorf("pows/setup %d: %.200s", st, raw)
 	}
 	var setup powSetup
@@ -1018,8 +1024,14 @@ func (m *sherlockMint) solveArkPowsOnce(ctx context.Context, sid string) (string
 			hitAt[i] = ac
 			m.vlog(fmt.Sprintf("  split%d ac=%d %dms", i, ac, time.Since(ts).Milliseconds()))
 			ms := time.Since(ts).Milliseconds()
-			// 真 Edge 实测 split hash_rate ∈ ~1-12/s(worker 自报)
-			hr := 1.0 + float64(randInt(0, 1100))/100.0
+			if ms < 1 {
+				ms = 1
+			}
+			// per-split 速率 = 该 split 扫过的 nonce 数 / 用时 —— 与 check 的口径一致
+			hr := float64(ac-start) / float64(ms)
+			if hr < 1 || hr > 30 {
+				hr = 7.0 + float64(randInt(0, 600))/100.0
+			}
 			_, _, _ = m.arkReq("POST", arkHost+"/pows/split", map[string]string{
 				"content-type": "application/json", "origin": arkHost, "referer": powRef,
 			}, jsonStr(map[string]any{
@@ -1160,14 +1172,15 @@ func (m *sherlockMint) solveArkPowsOnce(ctx context.Context, sid string) (string
 		if totalIters < 1 {
 			totalIters = 1
 		}
-		// execution_time 是自报值 —— 声明 Edge 实测区间 ~1.5-6.5s;
-		// hash_rate 与 iters/exec 自洽(Edge ~5-14 KH/s = iters/exec_ms*1000)
-		execDecl := int64(1500 + randInt(0, 5000))
+		// execution_time 从目标速率反推 —— 真 Edge ~4-14 KH/s,
+		// 声明的 iters/exec 恒等于 hash_rate,反推校验一致
+		rateTarget := 5.0 + float64(randInt(0, 900))/100.0 // 5-14 KH/s
+		execDecl := int64(float64(totalIters) / rateTarget)
 		if to, _ := setup.Timeout.(float64); to > 0 && execDecl > int64(to)-3000 {
 			execDecl = int64(to) - 3000
 		}
-		if execDecl < 1 {
-			execDecl = 1
+		if execDecl < 2000 {
+			execDecl = 2000
 		}
 		result := []any{}
 		for i, ac := range results {
@@ -1175,8 +1188,12 @@ func (m *sherlockMint) solveArkPowsOnce(ctx context.Context, sid string) (string
 				result = append(result, map[string]any{"target_hash": targets[i], "attempt_count": ac})
 			}
 		}
-		// Edge 实测 hash_rate ~3.8-14.75(worker 自报指标)
-		hrDecl := 3.5 + float64(randInt(0, 1100))/100.0
+		// hash_rate 必须和 iters/exec 自洽 —— 服务端会拿 attempt_count/execution_time
+		// 反推速率,随机值和 nonce 数对不上就 escalate/block。真 Edge:7.605427…(实测值)
+		hrDecl := float64(totalIters) / float64(execDecl) // iters/ms = KH/s ≈ rateTarget
+		if hrDecl < 1 || hrDecl > 30 {
+			hrDecl = 7.5 + float64(randInt(0, 500))/100.0
+		}
 		checkBody := map[string]any{
 			"pow_token": powToken, "session_token": sid,
 			"hash_rate":      hrDecl,

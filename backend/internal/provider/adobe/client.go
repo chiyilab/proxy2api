@@ -731,9 +731,23 @@ func edgeFingerprint() fingerprint {
 	}
 }
 
+// chrome144Fingerprint:线上实测能出图的组合是 Chrome 144（UA + sec-ch-ua +
+// Chrome TLS）。账号 cookie / ARP 来自 Chrome 时必须说同一套。
+func chrome144Fingerprint() fingerprint {
+	return fingerprint{
+		profile:   profiles.Chrome_144,
+		userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36",
+		secCHUA:   `"Not(A:Brand";v="8", "Chromium";v="144", "Google Chrome";v="144"`,
+		platform:  `"Windows"`,
+	}
+}
+
 func randomFingerprint() fingerprint {
-	if strings.EqualFold(strings.TrimSpace(os.Getenv("ADOBE_FP")), "edge") {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("ADOBE_FP"))) {
+	case "edge":
 		return edgeFingerprint()
+	case "chrome":
+		return chrome144Fingerprint()
 	}
 	return adobeFingerprints[rand.Intn(len(adobeFingerprints))]
 }

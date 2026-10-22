@@ -1060,7 +1060,12 @@
     // ── forter/fingerprinting surface ──
     'MediaDevices.enumerateDevices': () => Promise.resolve([]),
     'ServiceWorkerContainer.getRegistrations': () => Promise.resolve([]),
-    'SpeechSynthesis.getVoices': () => [],
+    'SpeechSynthesis.getVoices': () => [
+      { name: 'Microsoft Xiaoxiao - Chinese (China)', lang: 'zh-CN', localService: true, default: true, voiceURI: 'urn:tts-ivo:9d16dc4a-a6b7-45cc-a0b4-9f0d04b4d9fd:Microsoft Xiaoxiao' },
+      { name: 'Microsoft Huihui - Chinese (China)', lang: 'zh-CN', localService: true, default: false, voiceURI: 'urn:tts-ivo:9d16dc4a-a6b7-45cc-a0b4-9f0d04b4d9fd:Microsoft Huihui' },
+      { name: 'Microsoft Zira - English (United States)', lang: 'en-US', localService: true, default: false, voiceURI: 'urn:tts-ivo:9d16dc4a-a6b7-45cc-a0b4-9f0d04b4d9fd:Microsoft Zira' },
+      { name: 'Microsoft David - English (United States)', lang: 'en-US', localService: true, default: false, voiceURI: 'urn:tts-ivo:9d16dc4a-a6b7-45cc-a0b4-9f0d04b4d9fd:Microsoft David' },
+    ],
     'Performance.setResourceTimingBufferSize': () => {},
     'Performance.clearResourceTimings': () => {},
     'Performance.mark': () => {},
@@ -1517,6 +1522,30 @@
     'TrustedScriptURL.toJSON': brand => brand.text,
     'Window.focus': () => {},
     'Window.blur': () => {},
+    // URL 实例方法 — fpjs 用 new URL().toString() 拼 endpoint
+    'URL.toString': brand => String((brand.over && brand.over.href) || ''),
+    'URL.toJSON': brand => String((brand.over && brand.over.href) || ''),
+    'URL.canParse': (brand, [u, b]) => { try { return !!parseURLParts(u, b); } catch (_) { return false; } },
+    'URL.parse': (brand, [u, b]) => { try { const o = create('URL'); Object.assign(brandFor(o).over, parseURLParts(u, b)); return o; } catch (_) { return null; } },
+    // fpjs 用 importNode 克隆 iframe 文档做请求容器
+    'Document.importNode': function (brand, [node, deep]) {
+      try {
+        const nb = brandFor(node);
+        if (!nb) return node;
+        const clone = create(nb.iface, nb.values);
+        Object.assign(brandFor(clone), { tag: nb.tag, document: this, attrs: nb.attrs ? new Map(nb.attrs) : null });
+        if (deep) { for (const ch of childrenOf(nb)) { try { const cc = methods['Document.importNode'].call(this, brand, [ch, true]); if (cc) insert(clone, cc, null); } catch (_) {} } }
+        return clone;
+      } catch (_) { return node; }
+    },
+    'DocumentFragment.append': function (brand, nodes) { for (const node of nodes) insert(this, typeof node === 'string' ? api.singleton('document').createTextNode(node) : node, null); },
+    'Document.adoptNode': (brand, [node]) => node,
+    'StorageManager.estimate': () => Promise.resolve({ quota: 2147483648, usage: 0 }),
+    'PublicKeyCredential.getClientCapabilities': () => Promise.resolve({}),
+    // iframe realm 里 window.fetch/XMLHttpRequest 走 shape 方法表 — 委托到 shim 装的全局实现
+    'Window.fetch': (brand, args) => globalThis.fetch.apply(globalThis, args || []),
+    'Window.XMLHttpRequest': (brand, args) => { const X = globalThis.XMLHttpRequest; return X ? new X() : undefined; },
+    'Window.open': () => null,
   });
   // URL 解析:支持绝对 URL 和相对 URL(相对时用 base 或 document 地址)
   const parseURLParts = (raw, base) => {
@@ -1624,7 +1653,7 @@
       });
       const buf = () => {
         const b = mk('AudioBuffer');
-        b.getChannelData = (c) => { const d = new Float32Array(len || 0); for (let i = 0; i < d.length; i++) d[i] = Math.sin(i / 7.3) * 0.00001; return d; };
+        b.getChannelData = (c) => { const d = new Float32Array(len || 0); const r = rate || 44100; for (let i = 0; i < d.length; i++) { const t = i / r, ph = (t * 10000) % 1, tri = ph < 0.25 ? ph * 4 : ph < 0.75 ? 2 - ph * 4 : ph * 4 - 4; d[i] = Math.tanh(1.6 * tri * Math.exp(-t * 1.35)) * 0.82; } return d; };
         b.copyFromChannel = () => {}; b.copyToChannel = () => {};
         b.duration = (len || 0) / (rate || 44100); b.length = len || 0; b.numberOfChannels = ch || 1; b.sampleRate = rate || 44100;
         return b;

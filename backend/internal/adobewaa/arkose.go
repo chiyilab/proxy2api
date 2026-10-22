@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	tls_client "github.com/bogdanfinn/tls-client"
@@ -201,7 +204,8 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 					api.setConfig({
 						publicKey: %s,
 						site: %s,
-						mode: 'inline',
+						mode: 'lightbox',
+						language: 'currentLanguage',
 						selector: '#arkose-detection-button',
 						data: %s,
 						onCompleted: function(t){ try{globalThis.__arkToken=(t&&(t.token||t))||'';globalThis.__fortLog('arkose onCompleted tok='+String(globalThis.__arkToken).slice(0,60));}catch(_){}},
@@ -256,7 +260,8 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 				api.publicSetConfig({
 					publicKey: %s,
 					site: %s,
-					mode: 'inline',
+					mode: 'lightbox',
+						language: 'currentLanguage',
 					selector: '#arkose-detection-button',
 					data: %s,
 					onCompleted: function(t){ try{globalThis.__arkToken=(t&&(t.token||t))||'';globalThis.__fortLog('arkose onCompleted tok='+String(globalThis.__arkToken).slice(0,60));}catch(_){}},
@@ -285,7 +290,11 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 		suppressGrace = 100 * time.Second // frame 要跑 pows+图像,别抢跑发未答 token
 	}
 	firstTokAt := time.Time{}
-	powRes := make(chan bool, 1)
+	lastOwnAt := time.Now()
+	// powRes 传 solved 的 session token(api.js 不停 roll 新 session,
+	// 解开的未必是 m.arkTok 里最新那个,直接带 token 回来才不会发错)
+	powRes := make(chan string, 1)
+	var solving int32 // take-over 正在解题 —— suppressGrace 到期也别发未答 token
 	var poll func()
 	pollN := 0
 	poll = func() {
@@ -330,7 +339,7 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 				return
 			}
 		}
-		if !firstTokAt.IsZero() && time.Since(firstTokAt) > suppressGrace {
+		if !firstTokAt.IsZero() && time.Since(firstTokAt) > suppressGrace && atomic.LoadInt32(&solving) == 0 {
 			if tok, _ := m.arkTok.Load().(string); tok != "" {
 				select {
 				case arkCh <- tok:
@@ -355,42 +364,92 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 				// 把答案通过 window.checkAnswer 喂给它,让它亲手完结会话
 				gameAttempts++
 				lastGameAt = time.Now()
-				sess := ""
+				sessFull := ""
 				if tok, _ := m.arkTok.Load().(string); tok != "" {
-					sess = strings.SplitN(tok, "|", 2)[0]
+					sessFull = tok
 				}
-				if sess != "" {
+				if sessFull != "" {
+					sess := strings.SplitN(sessFull, "|", 2)[0]
 					m.vlog("api-solve take-over session=" + sess[:min(len(sess), 30)])
-					ok, gerr := m.SolveViaApiCheck(sess, opts.YCKey)
+					ok, gerr := m.SolveViaApiCheck(sessFull, opts.YCKey)
 					m.vlog(fmt.Sprintf("apiSolve done ok=%v err=%v", ok, gerr))
-					powRes <- ok
+					if ok {
+						powRes <- sessFull
+					} else {
+						powRes <- ""
+					}
 				}
 			}
-			if os.Getenv("ARK_NO_POW") == "" && !m.opts.ForceImageChallenge && !gameSolved && gameAttempts < 8 && time.Since(lastGameAt) > 12*time.Second && (opts.Blob != "" || opts.YCKey != "") {
+			// 独占 session 线:api.js 的 c 指纹重放 gt2 → 只有我们碰的 session
+			// (api.js 自己的 pows/game 不会踩它,session 历史干净)
+			if os.Getenv("ARK_NO_OWN") == "" && !gameSolved && gameAttempts < 40 && time.Since(lastOwnAt) > 10*time.Second && opts.Blob != "" {
+				if c, _ := m.gt2C.Load().(string); c != "" {
+					gameAttempts++
+					lastOwnAt = time.Now()
+					atomic.AddInt32(&solving, 1)
+					go func() {
+						defer atomic.AddInt32(&solving, -1)
+						tok, gerr := m.ownGt2(opts.PublicKey, opts.Site, opts.Blob, c)
+						if gerr != nil || tok == "" {
+							m.vlog(fmt.Sprintf("ownGt2 err=%v tok=%.40s", gerr, tok))
+							powRes <- ""
+							return
+						}
+						sess := strings.SplitN(tok, "|", 2)[0]
+						m.vlog("own session=" + sess[:min(len(sess), 30)])
+						act, perr := m.solveArkPows(ctx, sess)
+						m.vlog(fmt.Sprintf("own solvePows act=%s err=%v", act, perr))
+						solved := act == "done"
+						if (act == "challenge" || act == "game") && opts.YCKey != "" {
+							ok, gerr := m.SolveArkGame(tok, opts.YCKey)
+							m.vlog(fmt.Sprintf("own solveGame ok=%v err=%v", ok, gerr))
+							solved = ok
+						}
+						if solved {
+							powRes <- tok
+						} else {
+							powRes <- ""
+						}
+					}()
+				}
+			}
+			if os.Getenv("ARK_NO_POW") == "" && !m.opts.ForceImageChallenge && !gameSolved && gameAttempts < 40 && time.Since(lastGameAt) > 6*time.Second && (opts.Blob != "" || opts.YCKey != "") {
 				if tok, _ := m.arkTok.Load().(string); tok != "" {
 					gameAttempts++
 					lastGameAt = time.Now()
 					sess := strings.SplitN(tok, "|", 2)[0]
+					// 记下这个 token 的完整串 —— 解完要发它,不是最新 roll 的
+					sessFull := tok
 					if opts.Blob != "" {
 						m.vlog("pow take-over session=" + sess[:min(len(sess), 30)])
+						atomic.AddInt32(&solving, 1)
 						go func() {
+							defer atomic.AddInt32(&solving, -1)
 							act, perr := m.solveArkPows(ctx, sess)
 							m.vlog(fmt.Sprintf("solvePows act=%s err=%v", act, perr))
 							solved := act == "done"
-							if act == "challenge" && opts.YCKey != "" {
-								ok, gerr := m.SolveArkGame(sess, opts.YCKey)
+							if (act == "challenge" || act == "game") && opts.YCKey != "" {
+								ok, gerr := m.SolveArkGame(sessFull, opts.YCKey)
 								m.vlog(fmt.Sprintf("solveGame done ok=%v err=%v", ok, gerr))
 								solved = ok
 							}
-							powRes <- solved
+							if solved {
+								powRes <- sessFull
+							} else {
+								powRes <- ""
+							}
 						}()
 					} else {
 						// 无 blob 的会话直接走 challenge 模式 —— /fc/gfct 拉图像题
 						m.vlog("game take-over session=" + sess[:min(len(sess), 30)])
 						go func() {
-							ok, gerr := m.SolveArkGame(sess, opts.YCKey)
+							ok, gerr := m.SolveArkGame(sessFull, opts.YCKey)
 							m.vlog(fmt.Sprintf("solveGame done ok=%v err=%v", ok, gerr))
-							powRes <- ok
+							if ok {
+								powRes <- sessFull
+							} else {
+								powRes <- ""
+							}
 						}()
 					}
 					// 不关 VM —— api.js 在协议层解完后还要自己完结会话
@@ -442,14 +501,22 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 				return "", errors.New("arkose timeout")
 			}
 			return tok, nil
-		case solved := <-powRes:
-			// pows/图像链结果 —— VM 还活着,api.js 可能检测到 session 完结
-			// 并通过 onCompleted 发自家的完整 token —— 优先用它的
-			if !solved {
-				if tok, _ := m.arkTok.Load().(string); tok != "" {
-					m.vlog("emit unsolved session token (pows failed)")
-					return tok, nil
-				}
+		case solvedSess := <-powRes:
+			// 一次失败只是这一张 session 没解成 —— api.js 会继续 roll
+			// 新 session,take-over 还能打;别急着 emit unsolved
+			if solvedSess == "" {
+				m.vlog("take-over failed — roll a fresh session")
+				// 抽到下一张 session:api.js 卡在 bootstrap 不自己 roll,
+				// forceReset + publicRunEnforcement 逼它发新 gt2
+				m.loop.post(func() {
+					_, _ = m.vm.RunString(`(function(){try{
+						const api = globalThis[Object.keys(globalThis).find(function(k){return /^arkoseLabsClientApi/.test(k)})];
+						if (api) {
+							try { api.forceReset && api.forceReset(); } catch(_){}
+							try { api.publicRunEnforcement && api.publicRunEnforcement(); } catch(_){}
+						}
+					}catch(_){}})()`)
+				})
 				continue
 			}
 			// solved:先等 api.js 完结会话(~25s),发它的 __arkToken
@@ -462,11 +529,9 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 				}
 				time.Sleep(600 * time.Millisecond)
 			}
-			if tok, _ := m.arkTok.Load().(string); tok != "" {
-				m.vlog("api.js no completion — emit solved session token")
-				return tok, nil
-			}
-			continue
+			// 发实际解开的那个 token(api.js 可能已 roll 到新 session)
+			m.vlog("api.js no completion — emit solved session token")
+			return solvedSess, nil
 		case <-ctx.Done():
 			m.loop.close()
 			return "", ctx.Err()
@@ -475,3 +540,42 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 }
 
 func pkSlice(b []byte) string { return string(b) }
+
+// ownGt2 用 api.js 的 c 指纹直接发 /fc/gt2 —— 独占 session,
+// 服务端只见我们一条客户端轨迹,不被 api.js 的 pows/game 污染
+func (m *sherlockMint) ownGt2(pk, site, blob, c string) (string, error) {
+	vals := url.Values{
+		"c":            {c},
+		"public_key":   {pk},
+		"site":         {site},
+		"userbrowser":  {m.opts.UserAgent},
+		"capi_version": {"4.6.1"},
+		"capi_mode":    {"lightbox"},
+		"style_theme":  {"default"},
+		"language":     {"currentLanguage"},
+		"rnd":          {fmt.Sprint(0.5 + float64(time.Now().UnixNano()%499999)/1000000)},
+	}
+	if blob != "" {
+		vals.Set("data[blob]", blob)
+	}
+	st, raw, err := m.arkReq(http.MethodPost,
+		arkHost+"/fc/gt2/public_key/"+pk,
+		map[string]string{
+			"content-type": "application/x-www-form-urlencoded; charset=UTF-8",
+			"origin":       arkHost,
+			"referer":      "https://arks-client.adobe.com/",
+		}, vals.Encode())
+	if err != nil {
+		return "", err
+	}
+	var j map[string]any
+	if json.Unmarshal(raw, &j) != nil {
+		return "", fmt.Errorf("gt2 %d: %.160s", st, raw)
+	}
+	tok, _ := j["token"].(string)
+	if tok == "" {
+		return "", fmt.Errorf("gt2 %d no token: %.160s", st, raw)
+	}
+	m.vlog(fmt.Sprintf("own gt2 %d sess=%.30s", st, tok))
+	return tok, nil
+}

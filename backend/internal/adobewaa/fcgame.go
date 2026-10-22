@@ -173,20 +173,34 @@ func classifyYes(ycKey string, imgRaw []byte, instr string, log func(args ...any
 }
 
 // SolveArkGame drives /fc/gfct/ + /fc/ca/ until the session is answered.
-// Returns true when the arkose session is solved server-side.
+// session 参数可传完整 token —— 裸 id 用于 session_token 字段,
+// |r=<region> 用于 sid(跨区 session 用错 sid 会判答题无效)
 func (m *sherlockMint) SolveArkGame(session, ycKey string) (bool, error) {
+	// 真 Edge:sid = token 里 r=<region> —— 裸 id 没有 |r=,先抽 region
+	sid := "us-west-2"
+	if mm := regexp.MustCompile(`\|r=([a-z-0-9]+)\|`).FindStringSubmatch(session); mm != nil {
+		sid = mm[1]
+	}
+	session = strings.SplitN(session, "|", 2)[0]
 	// 真浏览器游戏启动链:bootstrap 先 GET /fc/init-load/?session_token=
 	// (会话标记 challenge 开始),再 createNewGame→gfct —— 跳过 init-load
 	// 的话 ca 答题不绑定 session 完结,Susi 那边永远是 captcha_required
-	il, _ := http.NewRequest(http.MethodGet, arkHost+"/fc/init-load/?session_token="+url.QueryEscape(session), nil)
-	if m.opts.UserAgent != "" {
-		il.Header.Set("User-Agent", m.opts.UserAgent)
-	}
-	il.Header.Set("Referer", "https://arks-client.adobe.com/")
-	if resp, err := m.client.Do(il); err == nil {
-		io.ReadAll(resp.Body)
-		resp.Body.Close()
-		m.vlog(fmt.Sprintf("init-load %d", resp.StatusCode))
+	// 真浏览器:游戏 iframe 先 GET index.html?session=…(注册 session 的
+	// game 态),再 init-load → gfct。不先拉页面,game 型 session 直接 DENIED
+	for _, u := range []string{
+		arkHost + "/cdn/fc/assets/ec-game-core/1.40.0/standard/index.html?session=" + url.QueryEscape(session),
+		arkHost + "/fc/init-load/?session_token=" + url.QueryEscape(session),
+	} {
+		g, _ := http.NewRequest(http.MethodGet, u, nil)
+		if m.opts.UserAgent != "" {
+			g.Header.Set("User-Agent", m.opts.UserAgent)
+		}
+		g.Header.Set("Referer", "https://arks-client.adobe.com/")
+		if resp, err := m.client.Do(g); err == nil {
+			io.ReadAll(resp.Body)
+			resp.Body.Close()
+			m.vlog(fmt.Sprintf("pre-gfct GET %d %s", resp.StatusCode, u[:min(len(u), 80)]))
+		}
 	}
 	// 真 Edge 实测 gfct/ca headers:ARID+timestamp cookie、x-requested-with、
 	// x-newrelic-timestamp(=timestamp cookie 值)、cache-control:no-cache、
@@ -216,11 +230,6 @@ func (m *sherlockMint) SolveArkGame(session, ycKey string) (bool, error) {
 			r.Header.Set("Cookie", ck)
 		}
 		return m.client.Do(r)
-	}
-	// 真 Edge 实测:sid = token 里 r=<region> 的分区(不是 us-west-2 硬编码)
-	sid := "us-west-2"
-	if m := regexp.MustCompile(`\|r=([a-z-0-9]+)\|`).FindStringSubmatch(session); m != nil {
-		sid = m[1]
 	}
 	form := url.Values{
 		"token": {session}, "sid": {sid}, "render_type": {"canvas"},
@@ -252,6 +261,10 @@ func (m *sherlockMint) SolveArkGame(session, ycKey string) (bool, error) {
 	if q, ok := gfj.StringTable["4.instructions-"+instr]; ok && q != "" {
 		instr = q
 	}
+	// 题干带 <b> 等 HTML —— YC 的 FunCaptchaClassification 按纯文本题型
+	// 匹配,带标签直接报 错误的问题ID。剥掉再发
+	instr = regexp.MustCompile(`<[^>]+>`).ReplaceAllString(instr, "")
+	instr = strings.TrimSpace(regexp.MustCompile(`\s+`).ReplaceAllString(instr, " "))
 	m.vlog(fmt.Sprintf("gfct ok instr=%q waves=%d", instr, gfj.GameData.Waves))
 	waves := gfj.GameData.Waves
 	if waves <= 0 || waves > 12 {
@@ -356,6 +369,11 @@ func (m *sherlockMint) SolveArkGame(session, ycKey string) (bool, error) {
 // api.js 亲手打 /fc/ca、亲手完结会话、亲手 onCompleted,
 // 服务端留下的 session 状态和真实浏览器完全一致。
 func (m *sherlockMint) SolveViaApiCheck(session, ycKey string) (bool, error) {
+	sidRegion := "us-west-2"
+	if mm := regexp.MustCompile(`\|r=([a-z-0-9]+)`).FindStringSubmatch(session); mm != nil {
+		sidRegion = mm[1]
+	}
+	session = strings.SplitN(session, "|", 2)[0]
 	runJS := func(js string) (goja.Value, error) {
 		ch := make(chan goja.Value, 1)
 		ech := make(chan error, 1)
@@ -416,6 +434,8 @@ func (m *sherlockMint) SolveViaApiCheck(session, ycKey string) (bool, error) {
 	if q, ok := gfj.StringTable["4.instructions-"+instr]; ok && q != "" {
 		instr = q
 	}
+	instr = strings.TrimSpace(regexp.MustCompile(`\s+`).ReplaceAllString(
+		regexp.MustCompile(`<[^>]+>`).ReplaceAllString(instr, ""), " "))
 	waves := gfj.GameData.Waves
 	if waves <= 0 || waves > 12 {
 		waves = 6
@@ -457,12 +477,12 @@ func (m *sherlockMint) SolveViaApiCheck(session, ycKey string) (bool, error) {
 		callJS := fmt.Sprintf(`(function(){
 			try {
 				globalThis.__caResp = null;
-				window.checkAnswer("us-west-2", %q, %q, %q, function(resp){
+				window.checkAnswer(%q, %q, %q, %q, function(resp){
 					try { globalThis.__caResp = String(resp); } catch(e){}
 				});
 				return "called";
 			} catch(e){ return "ERR "+String(e); }
-		})()`, session, gfj.ChallengeID, guess)
+		})()`, sidRegion, session, gfj.ChallengeID, guess)
 		if _, err := runJS(callJS); err != nil {
 			return false, err
 		}

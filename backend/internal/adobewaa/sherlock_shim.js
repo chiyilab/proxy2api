@@ -1,4 +1,18 @@
 
+  // console — goja 无内置,fpjs 的 YO() 用 console.error 吞错误,
+  // 缺了它错误处理链自己会抛 ReferenceError。
+  try {
+    if (typeof globalThis.console !== 'object' || !globalThis.console) {
+      const cl = (lvl) => function () {
+        try {
+          const parts = [];
+          for (const a of arguments) parts.push(a && a.stack ? a.stack : typeof a === 'object' ? JSON.stringify(a).slice(0, 200) : String(a));
+          globalThis.__fortLog('console.' + lvl + ' ' + parts.join(' ').slice(0, 400));
+        } catch (_) {}
+      };
+      globalThis.console = { log: cl('log'), info: cl('info'), warn: cl('warn'), error: cl('error'), debug: cl('debug'), trace: cl('trace'), dir: cl('dir'), group: function () {}, groupEnd: function () {}, time: function () {}, timeEnd: function () {}, count: function () {}, table: cl('table'), assert: function () {}, clear: function () {} };
+    }
+  } catch (_) {}
   // capture all errors with stacks
   try {
     globalThis.addEventListener('error', e => {
@@ -11,18 +25,40 @@
       try { globalThis.__fortLog('VMERR2: ' + (err && err.stack || m)); } catch (_) {}
     };
   } catch (e) {}
+  // fpjs 反篡改会 window.Object=s / window.Function=g 把跨 realm 值写回全局,
+  // goja 下直接毁掉整个 realm —— 全局内置对象赋值一律静默忽略。
+  try {
+    for (const k of ['Object','Function','Array','String','Number','Promise','RegExp','JSON','Math','Error','Symbol','Map','Set','Reflect','Proxy','Intl','Date','Boolean','WeakMap','WeakSet','ArrayBuffer','Uint8Array','Uint8ClampedArray','Int8Array','Int16Array','Int32Array','Uint16Array','Uint32Array','Float32Array','Float64Array','BigInt64Array','BigUint64Array','DataView','Atomics','SharedArrayBuffer','BigInt','WebAssembly']) {
+      try {
+        const cur = globalThis[k];
+        Object.defineProperty(globalThis, k, { get: () => cur, set: () => {}, configurable: false, enumerable: false });
+      } catch (_) {}
+    }
+  } catch (_) {}
+
 // crypto.getRandomValues 必须是真随机：forter 用它生成设备号。低熵/位图实现
 // 会产出 6700000004004000b000000045000000 这种"一眼假"的 32hex，真人浏览器
 // 是 abc6ab035a9441a8bc6d280b155771a0 这种均匀随机值。
 try {
   const __crypto = globalThis.crypto || (globalThis.crypto = {});
+  let __pinUsed = false;
   const __grv = function (arr) {
     try {
       if (arr && arr.length) {
         const bpe = arr.BYTES_PER_ELEMENT || 1;
         const view = new Uint8Array(arr.buffer || arr, arr.byteOffset || 0, arr.length * bpe);
-        if (globalThis.__randFill) globalThis.__randFill(view);
-        else for (let i = 0; i < view.length; i++) view[i] = Math.floor(Math.random() * 256);
+        // forter 用第一次 16 字节 getRandomValues 生成设备号。把它钉成种子
+        // cookie 里的真实设备，后续 challenge(u=)、/events、ftr 就都属于这台
+        // "有服务端历史"的设备，而不是每次新铸一个陌生设备。
+        const pin = globalThis.__pinDevice;
+        if (!__pinUsed && typeof pin === 'string' && /^[0-9a-fA-F]{32}$/.test(pin) && view.length === 16) {
+          __pinUsed = true;
+          for (let i = 0; i < 16; i++) view[i] = parseInt(pin.substr(i * 2, 2), 16);
+        } else if (globalThis.__randFill) {
+          globalThis.__randFill(view);
+        } else {
+          for (let i = 0; i < view.length; i++) view[i] = Math.floor(Math.random() * 256);
+        }
       }
     } catch (_) {}
     return arr;
@@ -249,7 +285,18 @@ try {
     try {
       const o = JSON.parse(body);
       for (const k of Object.keys(__BFP_TPL)) { if (o[k] === undefined || k === 'fontPreferences' || k === 'screenFrame' || k === 'openDatabase' || k === 'architecture') o[k] = JSON.parse(JSON.stringify(__BFP_TPL[k])); }
-      if (o.headless && o.headless.chromium === false) o.headless.chromium = true;
+      // UA 是 Firefox,所有 Chromium 矛盾信号压平
+      if (o.headless) {
+        o.headless.chromium = false;
+        if (o.headless.likeHeadless) o.headless.likeHeadless.hasVvpScreenRes = false;
+      }
+      if (o.prototypeIntegrity) {
+        o.prototypeIntegrity.errorStackEngineTrace = 'spidermonkey';
+        o.prototypeIntegrity.pluginArrayPrototypeIntact = true;
+      }
+      o.webGlBasics = { version: 'WebGL 1.0', vendor: 'Mozilla', vendorUnmasked: 'Google Inc. (Intel)', renderer: 'Mozilla', rendererUnmasked: 'ANGLE (Intel, Intel(R) Iris(R) Plus Graphics 655 (0x00003EA5) Direct3D11 vs_5_0 ps_5_0, D3D11)', shadingLanguageVersion: 'WebGL GLSL ES 1.0' };
+      if (o.speech) o.speech.numVoices = 4;
+      if (o.browserDetails) { o.browserDetails.name = 'Firefox'; o.browserDetails.detailedName = 'Firefox ' + (o.browserDetails.version || '152.0'); }
       return JSON.stringify(o);
     } catch (e) { return body; }
   };
@@ -262,10 +309,10 @@ try {
       const fromB64 = (s) => { const bs = atob(s); const a = new Uint8Array(bs.length); for (let i = 0; i < bs.length; i++) a[i] = bs.charCodeAt(i); return a.buffer; };
       const nm = (a) => String(typeof a === 'string' ? a : (a && a.name) || '');
       const hn = (a) => { const h = a && a.hash; return String(typeof h === 'string' ? h : (h && h.name) || ''); };
-      const call = (req) => { const r = __subtle(JSON.stringify(req)); if (r && r.error) throw new Error(r.error); return fromB64(r.b64); };
+      const call = (req) => { const r = __subtle(JSON.stringify(req)); try { if (r && r.error) globalThis.__fortLog('subtle-op ERR ' + req.op + '/' + req.name + ' ' + r.error.slice(0, 120)); } catch (_) {} if (r && r.error) throw new Error(r.error); return fromB64(r.b64); };
       const mkKey = (type, algorithm, raw, extractable, usages) => ({ type, extractable: !!extractable, algorithm, usages: Array.from(usages || []), __raw: raw });
-      const define = (n, f) => { try { Object.defineProperty(sub, n, { value: f, configurable: true, writable: true, enumerable: true }); } catch (_) { sub[n] = f; } };
-      const wrap = (f) => function () { try { return Promise.resolve(f.apply(this, arguments)); } catch (e) { return Promise.reject(e); } };
+      const define = (n, f) => { const g = function () { try { globalThis.__fortLog('subtle-call ' + n); } catch (_) {} return f.apply(this, arguments); }; try { Object.defineProperty(sub, n, { value: g, configurable: true, writable: true, enumerable: true }); } catch (_) { sub[n] = g; } };
+      const wrap = (f) => function () { try { return Promise.resolve(f.apply(this, arguments)).then(v => v, e => { try { globalThis.__fortLog('subtle-op REJ ' + String(e && e.message || e).slice(0, 150)); } catch (_) {} throw e; }); } catch (e) { try { globalThis.__fortLog('subtle-op THROW ' + String(e && e.message || e).slice(0, 150)); } catch (_) {} return Promise.reject(e); } };
       define('digest', wrap((algo, data) => call({ op: 'digest', hash: nm(algo), data: toB64(data) })));
       define('importKey', wrap((format, keyData, algo, extractable, usages) => {
         const name = nm(algo);
@@ -290,6 +337,19 @@ try {
     }
   } catch (e) { try { globalThis.__fortLog('subtle shim err ' + e.message); } catch (_) {} }
 
+  // URL 构造器日志 — fpjs 用它校验 endpoint,非 TypeError 会整断请求链
+  try {
+    const _U = globalThis.URL;
+    if (typeof _U === 'function') {
+      const W = function (u, b) {
+        try { return Reflect.construct(_U, Array.from(arguments)); }
+        catch (e) { try { globalThis.__fortLog('URL-CTOR-ERR ' + String(e && e.name) + ' ' + String(e && e.message).slice(0, 150) + ' args=' + String(u).slice(0, 80) + ' base=' + String(b).slice(0, 80)); } catch (_) {} throw e; }
+      };
+      W.prototype = _U.prototype;
+      for (const k of Object.getOwnPropertyNames(_U)) { if (k !== 'prototype' && k !== 'length' && k !== 'name') { try { W[k] = _U[k]; } catch (_) {} } }
+      globalThis.URL = W;
+    }
+  } catch (_) {}
   // fetch shim
   globalThis.fetch = function (url, opts) {
     opts = opts || {};
@@ -351,7 +411,7 @@ try {
       this._respHeaders = {};
       this.upload = { addEventListener(){}, removeEventListener(){}, dispatchEvent(){return true} };
     }
-    open(m, u, a) { this._method = String(m); this._url = String(u); this.readyState = 1; this._fire('readystatechange'); }
+    open(m, u, a) { this._method = String(m).toUpperCase(); this._url = String(u); this.readyState = 1; try { globalThis.__fortLog && globalThis.__fortLog('XHR-OPEN ' + this._method + ' ' + String(u).slice(0, 140)); } catch (_) {} this._fire('readystatechange'); }
     setRequestHeader(k, v) { this._headers[String(k).toLowerCase()] = v; }
     getResponseHeader(k) { return this._respHeaders[String(k).toLowerCase()] ?? null; }
     getAllResponseHeaders() { return Object.entries(this._respHeaders).map(([k, v]) => k + ': ' + v).join('\\r\\n') + '\\r\\n'; }
@@ -376,8 +436,7 @@ try {
         else self.response = self.responseText;
         self.readyState = 4;
         self._fire('readystatechange');
-        if (self.status >= 200 && self.status < 400) self._fire('load');
-        else self._fire('error');
+        self._fire('load');
         self._fire('loadend');
         } catch (e) { globalThis.__fortLog('XHR-CB-ERR ' + String(e.stack || e).slice(0, 400) + ' url=' + self._url); }
       });
@@ -465,7 +524,13 @@ try {
   // Fetch the doc, point the frame's location at it, run its scripts. Forter's
   // cdn123 iframe page (events/wpt/token upgrades) depends on this.
   globalThis.__loadFrameDoc = function (url, ref) {
-    try { globalThis.__fortLog('frameDoc load ' + String(url).slice(0, 120)); } catch (_) {}
+    try { globalThis.__fortLog('frameDoc load ' + String(url).slice(0, 120) + ' noEnf=' + String(globalThis.__noEnforceDoc)); } catch (_) {}
+    // ARK_NO_ENFORCE:api.js 的 enforcement/game flow 和我们协议层 pows
+    // 在同一会话上双开 → 服务端 block。禁掉它的 doc,让 session 归我们独占
+    if (globalThis.__noEnforceDoc && /enforcement/i.test(String(url))) {
+      globalThis.__fortLog('frameDoc SKIP enforcement (noEnforce)');
+      return;
+    }
     netRequestW(JSON.stringify({ method: 'GET', url: String(url) }), (r) => {
       try {
         const resp = JSON.parse(r);
@@ -580,6 +645,12 @@ try {
                     .replace('(a=document.getElementsByTagName("script")[0]).parentNode.insertBefore(o,a)', '(a=document.getElementsByTagName("script")[0])?(a.parentNode.insertBefore(o,a),globalThis.__fortLog("fc-script inserted")):globalThis.__fortLog("fc-script no-script0")');
                   if (patched === txt) globalThis.__fortLog('Bt patch no-match');
                   eval(patched);
+                  // 后加载的脚本(游戏 bootstrap 等)可能注册了 window.load —— 补发
+                  try {
+                    const lv2 = document.createEvent ? document.createEvent('Event') : { type: 'load' };
+                    lv2.initEvent && lv2.initEvent('load', false, false);
+                    (window.dispatchEvent || globalThis.dispatchEvent).call(typeof window !== 'undefined' ? window : globalThis, lv2);
+                  } catch (_) {}
                 } catch (e) { globalThis.__fortLog('frameDoc ext eval err ' + String(e.stack || e).slice(0, 300)); }
               } catch (e) {}
               run(i + 1);
@@ -1053,7 +1124,18 @@ try {
         constructor(ch, len, rate) { super(); this._ch = ch; this._len = len; this.sampleRate = rate || 44100; }
         startRendering() {
           const self = this;
-          return Promise.resolve({ numberOfChannels: self._ch, length: self._len, sampleRate: self.sampleRate, duration: self._len / self.sampleRate, getChannelData() { return new Float32Array(self._len); } });
+          const pcm = new Float32Array(self._len);
+          // 三角波 10kHz → DynamicsCompressor 形态的确定性渲染——非零、非周期整数倍、
+          // 幅度与真实渲染同量级,forter 的音频指纹模块才认账。
+          for (let i = 0; i < self._len; i++) {
+            const t = i / self.sampleRate;
+            const ph = (t * 10000) % 1;
+            const tri = ph < 0.25 ? ph * 4 : ph < 0.75 ? 2 - ph * 4 : ph * 4 - 4;
+            pcm[i] = Math.tanh(1.6 * tri * Math.exp(-t * 1.35)) * 0.82;
+          }
+          const chans = [];
+          for (let c = 0; c < self._ch; c++) chans.push(pcm);
+          return Promise.resolve({ numberOfChannels: self._ch, length: self._len, sampleRate: self.sampleRate, duration: self._len / self.sampleRate, getChannelData(i) { return chans[i] || pcm; }, copyFromChannel() {}, copyToChannel() {} });
         }
       }
       globalThis.AudioContext = VMAudioCtx;
