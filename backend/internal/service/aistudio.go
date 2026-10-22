@@ -98,7 +98,18 @@ func RunAIStudioMaintenance(ctx context.Context, q *store.Queries, secret string
 				if err != nil {
 					continue
 				}
-				status, note, name, quota := ProbeAdobe(ctx, cred, proxy)
+				pctx := ctx
+				if strings.HasPrefix(strings.TrimSpace(cred), "susi|") {
+					var cancel2 context.CancelFunc
+					pctx, cancel2 = context.WithTimeout(context.Background(), 4*time.Minute)
+					defer cancel2()
+				}
+				status, note, name, quota, newCred := ProbeAdobe(pctx, cred, proxy)
+				if newCred != "" {
+					if enc, eerr := EncryptKey(secret, newCred); eerr == nil {
+						_, _ = q.SetAccountCredential(ctx, store.SetAccountCredentialParams{Credential: enc, ID: a.ID, Provider: "adobe"})
+					}
+				}
 				if name != "" && strings.HasPrefix(a.Name, "adobe-") {
 					_, _ = q.SetAccountName(ctx, store.SetAccountNameParams{Name: name, ID: a.ID})
 				}

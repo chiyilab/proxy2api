@@ -386,6 +386,7 @@ func (p *Pool) Generate(ctx context.Context, rt AccountRuntime, modelID, prompt,
 	if len(refs) > MaxReferenceImages {
 		return nil, "", fmt.Errorf("参考图最多 %d 张（当前 %d 张）", MaxReferenceImages, len(refs))
 	}
+	rt.Cookie = CredCookie(rt.Cookie)
 	client := p.clientFor(rt.Proxy)
 	tok, err := p.accessToken(ctx, rt, false)
 	if err != nil {

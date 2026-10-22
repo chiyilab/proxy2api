@@ -53,19 +53,38 @@ func NextAdobeReset() time.Time {
 }
 
 // ProbeAdobe 导入/巡检探测:cookie 换 token → 账号资料 → 积分余额。
-// 返回 (状态, 备注, 显示名, 日额度)。日额度 = min(3, 上游剩余) —— 上游报 0
-// 直接 limited,按次日 8 点恢复。
-func ProbeAdobe(ctx context.Context, cookie, proxy string) (status, note, name string, quota int64) {
+// cred 形态:
+//   - cookie 头串(含 ims_sid)—— 直接使用
+//   - susi|email|password|msclient|msrefresh(|cookie)—— 邮箱密码登录,
+//     第六段是上次签出的 cookie;登录/刷新后 newCred 带回写后的新凭据
+//
+// 返回 (状态, 备注, 显示名, 日额度, 新凭据)。日额度 = min(3, 上游剩余)。
+func ProbeAdobe(ctx context.Context, cred, proxy string) (status, note, name string, quota int64, newCred string) {
+	cookie, susi, loginErr := adobeCredCookie(ctx, cred, proxy)
+	if susi != nil && loginErr != nil {
+		return "failed", "susi 登录失败: " + loginErr.Error(), "", 0, ""
+	}
 	res, err := Adobe().Probe(ctx, cookie, proxy)
+	if err != nil && susi != nil && (errors.Is(err, adobe.ErrAuth) || errors.Is(err, adobe.ErrAdobeCookieEmpty) ||
+		strings.Contains(err.Error(), "ims_sid") || strings.Contains(err.Error(), "anonymous")) {
+		// 存量 cookie 失效 → susi 重登换新 cookie
+		var nerr error
+		cookie, nerr = susiSignin(ctx, susi, proxy)
+		if nerr != nil {
+			return "failed", "cookie 失效且 susi 重登失败: " + nerr.Error(), "", 0, ""
+		}
+		newCred = susi.cred(cookie)
+		res, err = Adobe().Probe(ctx, cookie, proxy)
+	}
 	if err != nil {
 		msg := err.Error()
 		switch {
 		case errors.Is(err, adobe.ErrAuth), errors.Is(err, adobe.ErrAdobeCookieEmpty),
 			strings.Contains(msg, "ims_sid"), strings.Contains(msg, "anonymous"),
 			strings.Contains(msg, "upstream 4"):
-			return "failed", "凭据失效(cookie 换 token 被拒)", "", 0
+			return "failed", "凭据失效(cookie 换 token 被拒)", "", 0, newCred
 		default:
-			return "failed", "探测失败: " + msg, "", 0
+			return "failed", "探测失败: " + msg, "", 0, newCred
 		}
 	}
 	name = res.Email
@@ -80,10 +99,59 @@ func ProbeAdobe(ctx context.Context, cookie, proxy string) (status, note, name s
 	if res.Plan != "" {
 		note += " plan=" + res.Plan
 	}
-	if quota <= 0 {
-		return "limited", "上游积分耗尽,次日8点恢复", name, 0
+	if susi != nil && newCred == "" {
+		newCred = susi.cred(cookie)
 	}
-	return "normal", note, name, quota
+	if quota <= 0 {
+		return "limited", "上游积分耗尽,次日8点恢复", name, 0, newCred
+	}
+	return "normal", note, name, quota, newCred
+}
+
+// susiCred susi| 凭据的解析形态。
+type susiCred struct {
+	Email, Password     string
+	MSClient, MSRefresh string
+}
+
+// cred 生成写回后的凭据行:susi|email|pw|client|refresh|cookie
+func (s *susiCred) cred(cookie string) string {
+	return "susi|" + s.Email + "|" + s.Password + "|" + s.MSClient + "|" + s.MSRefresh + "|" + cookie
+}
+
+// adobeCredCookie 解 cred → cookie。返回解析出的 susi 凭据(非 susi 行时 nil)
+// 与直接可用的 cookie(susi 行且第六段已含 ims_sid cookie 时直接复用)。
+func adobeCredCookie(ctx context.Context, cred, proxy string) (cookie string, susi *susiCred, err error) {
+	cred = strings.TrimSpace(cred)
+	if !strings.HasPrefix(cred, "susi|") {
+		return cred, nil, nil
+	}
+	parts := strings.Split(cred, "|")
+	if len(parts) < 5 {
+		return "", nil, errors.New("susi 凭据格式: susi|email|password|msclient|msrefresh(|cookie)")
+	}
+	s := &susiCred{Email: parts[1], Password: parts[2], MSClient: parts[3], MSRefresh: parts[4]}
+	if len(parts) >= 6 && strings.Contains(parts[5], "ims_sid=") {
+		// 上次签出的 cookie 先用 —— 失效了外层会重登
+		return parts[5], s, nil
+	}
+	cookie, err = susiSignin(ctx, s, proxy)
+	if err != nil {
+		return "", s, err
+	}
+	return cookie, s, nil
+}
+
+// susiSignin 跑 susi 登录流 —— 有 ms refresh token 就走 Outlook 拉验证码 MFA。
+func susiSignin(ctx context.Context, s *susiCred, proxy string) (string, error) {
+	opts := adobe.SusiOptions{Email: s.Email, Password: s.Password, Proxy: proxy}
+	if s.MSClient != "" && s.MSRefresh != "" {
+		mail := &adobe.OutlookMail{Email: s.Email, ClientID: s.MSClient, RefreshToken: s.MSRefresh, Proxy: proxy}
+		opts.MailCode = func(cctx context.Context, sentAt time.Time) (string, error) {
+			return mail.PollAdobeCode(cctx, sentAt, 90*time.Second, nil)
+		}
+	}
+	return adobe.SusiSignin(ctx, opts)
 }
 
 // AdobeClassify 解析生成错误:
