@@ -144,11 +144,11 @@ const addProviders = [
 ]
 const credentialPlaceholder = computed(() => ({
   aistudio: '每行一条 Google Cookie（浏览器 F12 复制 aistudio.google.com 的 Cookie 头）',
-  adobe: '每行一条 Adobe Cookie（浏览器 F12 复制 firefly.adobe.com 的 Cookie 头）',
+  adobe: '每行一条：Adobe Cookie（含 ims_sid）或 邮箱----密码----msClient----msRefresh',
 }[addForm.value.provider] || '每行一个 OpenAI JWT'))
 const credentialHint = computed(() => ({
   aistudio: '每行一条完整 Cookie 头（需含 SAPISID）；导入后自动探测权益层，凭据密文存储不回显。',
-  adobe: '每行一条完整 Cookie 头（必须含 ims_sid）；导入后自动探测邮箱/积分，日额度 3 张、次日 8 点重置，凭据密文存储不回显。',
+  adobe: '每行一条完整 Cookie 头（必须含 ims_sid）或邮箱密码行 email----password----msclient----msrefresh（MFA 需 Outlook refresh_token）；导入后自动登录探测，凭据密文存储不回显。',
 }[addForm.value.provider] || '每行一个 JWT；不符合规则的行不会提交。导入时自动校验会话并同步额度，凭据密文存储不回显。'))
 const provider = ref('')
 const st = ref("")
@@ -227,9 +227,14 @@ function validAIStudioCredential(line) {
   return s.includes('SAPISID=') || s.includes('__Secure-1PAPISID=')
 }
 
-// Adobe 凭据：一行一条 Adobe Cookie 头串，必须含 ims_sid（缺它只能铸匿名 token）
+// Adobe 凭据：Cookie 头串(必须含 ims_sid)或邮箱密码行
+// email----password----msclient----msrefresh(ms 两段可选,给了才走 MFA)
 function validAdobeCredential(line) {
-  return String(line || '').includes('ims_sid=')
+  const s = String(line || '')
+  if (s.includes('ims_sid=')) return true
+  if (s.startsWith('susi|') && s.split('|').length >= 5) return true
+  const parts = s.split('----')
+  return parts.length >= 2 && parts.length <= 4 && parts[0].includes('@') && parts.every(p => p.trim())
 }
 
 function recognitionItems(provider, raw) {
