@@ -113,8 +113,11 @@ func (s *ModelSvc) Test(d dto.ModelTestDto) (dto.ModelTestView, error) {
 		}
 		lastErr = rerr
 		switch {
-		case errors.Is(rerr, adobe.ErrARPDead):
-			_ = s.DB.Q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: "failed", Note: "连续3个ARP会话均被408，判死", ID: a.ID})
+		case errors.Is(rerr, adobe.ErrARPDead), errors.Is(rerr, adobe.ErrSession408):
+			// 408 是上游动态风控，不是号死了：冷却 10 分钟后回池，别判死。
+			resetAt := time.Now().Add(10 * time.Minute).Unix()
+			_, _ = s.DB.Q.MarkAccountLimited(ctx, store.MarkAccountLimitedParams{
+				QuotaResetAt: &resetAt, Note: "ARP 408，冷却 10 分钟后重试", ID: a.ID, Provider: "adobe"})
 		case errors.Is(rerr, chatgpt.ErrAuth), errors.Is(rerr, adobe.ErrAuth):
 			_ = s.DB.Q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: "failed", Note: "凭据失效（401）", ID: a.ID})
 		case errors.Is(rerr, adobe.ErrQuotaExhausted):

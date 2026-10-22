@@ -24,8 +24,9 @@ var sherlockEmbedded string
 // sherlockUA 与 FF152 DOM 形状表一致——realm 内部是按 Firefox 建的，UA 必须说 Firefox。
 const sherlockUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:152.0) Gecko/20100101 Firefox/152.0"
 
-// maxARPStrikes 连续几个新铸 ARP 会话都被 408 后判死号。
-const maxARPStrikes = 3
+// maxARPStrikes 连续几个新铸 ARP 会话都被 408 后停止在本号上耗时间。
+// 每个 VM 会话铸造要几十秒，408 是动态风控，多试无益——2 个就换号。
+const maxARPStrikes = 2
 
 // 同一条 ARP 上 408 的退避重试：真实浏览器实测同一会话先 408 再 200，
 // 一次 408 不代表会话已死。
@@ -34,9 +35,10 @@ const (
 	adobe408Backoff = 8 * time.Second
 )
 
-// ErrARPDead 连续 maxARPStrikes 个新铸 VM ARP 会话都被 408 —— 账号在
-// sherlock 风控里已经烂了，判死。包着 ErrAuth，按 auth 类处置。
-var ErrARPDead = fmt.Errorf("%w: 连续%d个ARP会话均被408", ErrAuth, maxARPStrikes)
+// ErrARPDead 连续 maxARPStrikes 个新铸 VM ARP 会话都被 408。包着
+// ErrSession408（不是 ErrAuth）——408 是风控/负载，不是凭据失效，调用方
+// 应冷却换号而不是判死号。
+var ErrARPDead = fmt.Errorf("%w: 连续%d个ARP会话均被408", ErrSession408, maxARPStrikes)
 
 // AccountRuntime 一次转发需要的账号上下文。
 type AccountRuntime struct {

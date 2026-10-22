@@ -94,13 +94,13 @@ func ProbeAdobe(ctx context.Context, cookie, proxy string) (status, note, name s
 //	"retry" 可换号重试
 func AdobeClassify(err error) (kind string, resetAt int64) {
 	switch {
-	case errors.Is(err, adobe.ErrARPDead), errors.Is(err, adobe.ErrNotEntitled), errors.Is(err, adobe.ErrAuth):
+	case errors.Is(err, adobe.ErrNotEntitled), errors.Is(err, adobe.ErrAuth):
 		return "auth", 0
 	case errors.Is(err, adobe.ErrQuotaExhausted):
 		return "daily", NextAdobeReset().Unix()
 	case errors.Is(err, adobe.ErrContentRejected):
 		return "fatal", 0
-	case errors.Is(err, adobe.ErrRateLimited), errors.Is(err, adobe.ErrTemporaryUpstream),
+	case errors.Is(err, adobe.ErrARPDead), errors.Is(err, adobe.ErrRateLimited), errors.Is(err, adobe.ErrTemporaryUpstream),
 		errors.Is(err, adobe.ErrDeadUpstream), errors.Is(err, adobe.ErrSession408):
 		return "retry", 0
 	}

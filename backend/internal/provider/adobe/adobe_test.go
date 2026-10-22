@@ -146,18 +146,28 @@ func TestResolveModelSpec(t *testing.T) {
 
 func TestBuildImagePayloadCandidates(t *testing.T) {
 	got := BuildImagePayloadCandidates("gpt-image-2.5-flare", "a cat", "16:9", "4K", nil)
-	if len(got) != 2 {
+	if len(got) != 3 {
 		t.Fatalf("candidates=%d", len(got))
 	}
+	// 第一候选必须是浏览器真实出图形态：modelSpecificPayload={"size":"auto"}，无顶层 size
 	first := got[0]
 	if first["modelId"] != "gpt-image" || first["modelVersion"] != "gpt-image-2.5-flare" {
 		t.Errorf("model fields: %v / %v", first["modelId"], first["modelVersion"])
 	}
-	msp, _ := first["modelSpecificPayload"].(map[string]any)
-	if len(msp) != 0 {
-		t.Errorf("modelSpecificPayload should be empty, got %v", msp)
+	msp0, _ := first["modelSpecificPayload"].(map[string]any)
+	if msp0["size"] != "auto" {
+		t.Errorf("first candidate modelSpecificPayload=%v, want size:auto", msp0)
 	}
-	sz, _ := first["size"].(map[string]int)
+	if _, ok := first["size"]; ok {
+		t.Errorf("first candidate must not carry top-level size")
+	}
+	// 第二候选：空 modelSpecificPayload + 顶层像素 size
+	second := got[1]
+	msp, _ := second["modelSpecificPayload"].(map[string]any)
+	if len(msp) != 0 {
+		t.Errorf("second candidate modelSpecificPayload should be empty, got %v", msp)
+	}
+	sz, _ := second["size"].(map[string]int)
 	if sz["width"] != 3840 || sz["height"] != 2160 {
 		t.Errorf("size: %v (want 3840x2160)", sz)
 	}
@@ -185,15 +195,15 @@ func TestGetSizeTiers(t *testing.T) {
 	}
 }
 
-// ---- 408 打击计数:按号隔离,满 3 判死,成功清零 ----
+// ---- 408 打击计数:按号隔离,满 maxARPStrikes 判死,成功清零 ----
 
 func TestARPStrikes(t *testing.T) {
 	p := NewPool("")
-	if p.dropSession(1) || p.dropSession(1) {
-		t.Fatal("first two strikes must not be fatal")
+	if p.dropSession(1) {
+		t.Fatal("first strike must not be fatal")
 	}
 	if !p.dropSession(1) {
-		t.Fatal("third consecutive strike must be fatal")
+		t.Fatalf("strike #%d must be fatal", maxARPStrikes)
 	}
 	// 另一账号不受影响
 	if p.dropSession(2) {

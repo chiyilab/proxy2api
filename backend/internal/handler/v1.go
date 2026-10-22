@@ -610,10 +610,17 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 							a.ID, a.Name, a.Provider, mapping.UpstreamModel, rerr)
 						timedOut := attCtx.Err() == context.DeadlineExceeded
 						switch {
-						case errors.Is(rerr, adobe.ErrARPDead):
+						case errors.Is(rerr, adobe.ErrARPDead), errors.Is(rerr, adobe.ErrSession408):
+							// 408 是上游按会话/IP/时段动态拒，不等于号死了。判死会把
+							// 只是临时被风控的号全部打光；改成冷却 10 分钟后回池，
+							// 本次请求立刻换下一个号。
 							skipped[a.ID] = struct{}{}
 							attempts--
-							_ = v1.Q.SetAccountStatus(bg, store.SetAccountStatusParams{Status: "failed", Note: "连续3个ARP会话均被408，判死", ID: a.ID})
+							next := time.Now().Add(10 * time.Minute).Unix()
+							_, _ = v1.Q.SyncAccountQuota(bg, store.SyncAccountQuotaParams{
+								QuotaRemaining: a.QuotaRemaining, QuotaResetAt: &next, ID: a.ID, Provider: "adobe",
+							})
+							_ = v1.Q.SetAccountStatus(bg, store.SetAccountStatusParams{Status: "limited", Note: "ARP 408，冷却 10 分钟后重试", ID: a.ID})
 						case errors.Is(rerr, aistudio.ErrAuth):
 							// aistudio 401 不直接判死:先协议重放续签 cookie,
 							// 换新鲜凭据重试一次;续签失败或重试仍 401 才判死。
@@ -766,8 +773,8 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 					msg = "上游生成失败"
 				}
 				switch {
-				case errors.Is(out.err, adobe.ErrARPDead):
-					msg = "账号ARP会话连续被408，已判死"
+				case errors.Is(out.err, adobe.ErrARPDead), errors.Is(out.err, adobe.ErrSession408):
+					msg = "账号 ARP 会话连续被 408，已冷却 10 分钟后重试"
 				case errors.Is(out.err, chatgpt.ErrAuth), errors.Is(out.err, adobe.ErrAuth), errors.Is(out.err, aistudio.ErrAuth):
 					msg = "账号凭据失效"
 				case errors.Is(out.err, chatgpt.ErrLimited), errors.Is(out.err, adobe.ErrQuotaExhausted):
