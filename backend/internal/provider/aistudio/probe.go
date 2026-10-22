@@ -2,6 +2,7 @@ package aistudio
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -180,6 +181,36 @@ func Probe(ctx context.Context, storageJSON []byte, proxy string) (*ProbeResult,
 // RefreshCookies 轻量会话重放(参考 flow2api 纯协议刷新):
 // 首页导航 + 若干静态资源预取,触发 Google 侧 Set-Cookie 轮转(PSIDTS/PSIDCC 等),
 // 合并后导出最新 storage state。正常请求流量里 runtime 也会持续合并,这里是
+// rotate1PSIDTS 走 Google 的 RotateCookies 端点，把短命的
+// __Secure-1PSIDTS 轮转出来。真实浏览器由 JS 自动完成；纯 HTTP 导航不会
+// 触发，所以只靠官网导航的"续期"会假成功（cookie 看着更新了，登录态已死）。
+func rotate1PSIDTS(ctx context.Context, client *http.Client, state *StorageState) error {
+	now := time.Now()
+	psid, ok := state.CookieValue("__Secure-1PSID", "https://accounts.google.com/", now)
+	if !ok || strings.TrimSpace(psid) == "" {
+		return nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		"https://accounts.google.com/RotateCookies", strings.NewReader(`[000,"-0000000000000000000"]`))
+	if err != nil {
+		return err
+	}
+	req.Header = http.Header{
+		"content-type": {"application/json"},
+		"cookie":       {"__Secure-1PSID=" + psid},
+		"origin":       {"https://accounts.google.com"},
+		"referer":      {"https://accounts.google.com/"},
+		"user-agent":   {publicDiscoveryUserAgent},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	return state.MergeSetCookieHeaders(resp.Header.Values("Set-Cookie"), "https://accounts.google.com/", now)
+}
+
 // 无流量时的保活/续期。返回 (最新凭据, 账号邮箱, error)。
 func RefreshCookies(ctx context.Context, storageJSON []byte, proxy string) ([]byte, string, error) {
 	var state StorageState
@@ -236,6 +267,8 @@ func RefreshCookies(ctx context.Context, storageJSON []byte, proxy string) ([]by
 	if err := get(aiStudioOrigin+"/", pageHeaders); err != nil {
 		return nil, "", err
 	}
+	// 先轮转 1PSIDTS（浏览器 JS 同款）；失败不阻断，后面验签会给结论。
+	_ = rotate1PSIDTS(ctx, client, &state)
 	// 带凭据的二级导航,多蹭一轮 Set-Cookie
 	subHeaders := http.Header{
 		"User-Agent":     {publicDiscoveryUserAgent},
@@ -251,5 +284,20 @@ func RefreshCookies(ctx context.Context, storageJSON []byte, proxy string) ([]by
 		_ = get("https://www.google.com/", pageHeaders)
 	}
 	fresh, err := state.MarshalJSON()
-	return fresh, email, err
+	if err != nil {
+		return nil, "", err
+	}
+	// 回写前验签：导航能蹭到 Set-Cookie 不等于登录态还活着（Google 会话过期时
+	// 导航照样 200，只是变成匿名）。必须用续期后的 cookie 真打一次 ListModels，
+	// 仍 401/403 就直接返回 ErrAuth——否则会把死凭据当"续期成功"回写库，
+	// 下一次生成 401 才判死，日志里就成了"续期失败"却查不到原因。
+	if res, perr := Probe(ctx, fresh, proxy); perr != nil {
+		if errors.Is(perr, ErrAuth) {
+			return nil, "", fmt.Errorf("%w: 续期后 ListModels 仍 401，登录态已失效", ErrAuth)
+		}
+		return nil, "", perr
+	} else if email == "" {
+		email = res.Email
+	}
+	return fresh, email, nil
 }
