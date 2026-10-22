@@ -179,15 +179,15 @@ func Probe(ctx context.Context, storageJSON []byte, proxy string) (*ProbeResult,
 }
 
 // RefreshCookies 轻量会话重放(参考 flow2api 纯协议刷新):
-// 首页导航 + 若干静态资源预取,触发 Google 侧 Set-Cookie 轮转(PSIDTS/PSIDCC 等),
-// 合并后导出最新 storage state。正常请求流量里 runtime 也会持续合并,这里是
-// rotate1PSIDTS 走 Google 的 RotateCookies 端点，把短命的
-// __Secure-1PSIDTS 轮转出来。真实浏览器由 JS 自动完成；纯 HTTP 导航不会
-// 触发，所以只靠官网导航的"续期"会假成功（cookie 看着更新了，登录态已死）。
+// 首页导航 + 静态资源预取触发 Set-Cookie 轮转,并调 RotateCookies 把短命的
+// __Secure-1PSIDTS 轮转出来。浏览器由 JS 自动完成，纯 HTTP 导航不会触发。
 func rotate1PSIDTS(ctx context.Context, client *http.Client, state *StorageState) error {
 	now := time.Now()
-	psid, ok := state.CookieValue("__Secure-1PSID", "https://accounts.google.com/", now)
-	if !ok || strings.TrimSpace(psid) == "" {
+	// 必须带 accounts.google.com 的完整 cookie jar。实测只带 __Secure-1PSID
+	// 单条时 RotateCookies 永远回 403；带全量 cookie 才会按真实会话返回
+	// 200(+新 PSIDTS) 或 401(会话已死)。
+	cookieHeader, err := state.CookieHeader("https://accounts.google.com/", now)
+	if err != nil || strings.TrimSpace(cookieHeader) == "" {
 		return nil
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
@@ -196,11 +196,16 @@ func rotate1PSIDTS(ctx context.Context, client *http.Client, state *StorageState
 		return err
 	}
 	req.Header = http.Header{
-		"content-type": {"application/json"},
-		"cookie":       {"__Secure-1PSID=" + psid},
-		"origin":       {"https://accounts.google.com"},
-		"referer":      {"https://accounts.google.com/"},
-		"user-agent":   {publicDiscoveryUserAgent},
+		"accept":          {"*/*"},
+		"accept-language": {"en-US,en;q=0.9"},
+		"content-type":    {"application/json"},
+		"cookie":          {cookieHeader},
+		"origin":          {"https://accounts.google.com"},
+		"referer":         {"https://accounts.google.com/"},
+		"sec-fetch-dest":  {"empty"},
+		"sec-fetch-mode":  {"cors"},
+		"sec-fetch-site":  {"same-origin"},
+		"user-agent":      {publicDiscoveryUserAgent},
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -208,6 +213,9 @@ func rotate1PSIDTS(ctx context.Context, client *http.Client, state *StorageState
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("RotateCookies HTTP %d", resp.StatusCode)
+	}
 	return state.MergeSetCookieHeaders(resp.Header.Values("Set-Cookie"), "https://accounts.google.com/", now)
 }
 
@@ -267,8 +275,9 @@ func RefreshCookies(ctx context.Context, storageJSON []byte, proxy string) ([]by
 	if err := get(aiStudioOrigin+"/", pageHeaders); err != nil {
 		return nil, "", err
 	}
-	// 先轮转 1PSIDTS（浏览器 JS 同款）；失败不阻断，后面验签会给结论。
-	_ = rotate1PSIDTS(ctx, client, &state)
+	// 先轮转 1PSIDTS（浏览器 JS 同款）。rotate 失败不阻断导航，但验签失败时
+	// 会把 rotate 的真实状态一起带出来，便于定位是 403 还是会话已死。
+	rotErr := rotate1PSIDTS(ctx, client, &state)
 	// 带凭据的二级导航,多蹭一轮 Set-Cookie
 	subHeaders := http.Header{
 		"User-Agent":     {publicDiscoveryUserAgent},
@@ -293,6 +302,9 @@ func RefreshCookies(ctx context.Context, storageJSON []byte, proxy string) ([]by
 	// 下一次生成 401 才判死，日志里就成了"续期失败"却查不到原因。
 	if res, perr := Probe(ctx, fresh, proxy); perr != nil {
 		if errors.Is(perr, ErrAuth) {
+			if rotErr != nil {
+				return nil, "", fmt.Errorf("%w: 续期后 ListModels 仍 401（RotateCookies: %v）", ErrAuth, rotErr)
+			}
 			return nil, "", fmt.Errorf("%w: 续期后 ListModels 仍 401，登录态已失效", ErrAuth)
 		}
 		return nil, "", perr
