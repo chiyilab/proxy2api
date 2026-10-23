@@ -462,7 +462,7 @@ func (c *Client) submitImage(ctx context.Context, sess *tlsSession, token, arp, 
 		"x-arp-session-id": {c.arpSessionID(token, arp)},
 		"content-type":     {"application/json"},
 		"accept":           {"*/*"},
-		"accept-language":  {"zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6"},
+		"accept-language":  {acceptLang()},
 		"origin":           {submitOrigin},
 		"priority":         {"u=1, i"},
 		"referer":          {submitOrigin + "/"},
@@ -752,6 +752,13 @@ func chrome144Fingerprint() fingerprint {
 	}
 }
 
+func acceptLang() string {
+	if v := strings.TrimSpace(os.Getenv("ADOBE_ACCEPT_LANG")); v != "" {
+		return v
+	}
+	return "zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6"
+}
+
 func randomFingerprint() fingerprint {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("ADOBE_FP"))) {
 	case "edge":
@@ -812,6 +819,12 @@ func exchangeCookieWithTLSClient(ctx context.Context, sess *tlsSession, cookie s
 			return nil, fmt.Errorf("adobe cookie exchange missing access_token: %s", clip(b, 300))
 		}
 		return nil, errors.New("adobe cookie exchange missing access_token")
+	}
+	// 关键：把 cookie 里自带的 sherlockToken（注册/登录时浏览器铸出的真
+	// ARP，带真实 Arkose payload）按 token 缓存下来。3p 端点只认这种真 ARP；
+	// 合成的一律 408。之前 CacheARP 只定义没调用，等于每次都走合成。
+	if arp := ARPFromCookie(cookie); arp != "" {
+		CacheARP(token, arp)
 	}
 	// Express token(projectx_webapp)覆盖图像模型；再按 user_id 铸一枚
 	// clio-playground-web token（带 creative_production scope，Firefly 原生
