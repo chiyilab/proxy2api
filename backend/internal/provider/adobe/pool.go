@@ -81,6 +81,26 @@ type arpEntry struct {
 	mu            sync.Mutex
 	sess          *waa.SherlockSession
 	cookieStrikes int // cookie 自带 sherlockToken 被 408 的次数
+	// 最近一条铸好的 ARP + 产出时间：一条活 ARP 在寿命内能连出多张图，
+	// 复用可把 25–30s 的铸造降到 0；408 时立即失效重铸。
+	last   *waa.SherlockResult
+	lastAt time.Time
+}
+
+// arpReuseTTL 复用窗口（保守：ARP 实测分钟级有效）。
+const arpReuseTTL = 150 * time.Second
+
+// clearWarmARP 作废该号缓存的热 ARP。
+func (p *Pool) clearWarmARP(id int64) {
+	p.mu.Lock()
+	entry := p.arps[id]
+	p.mu.Unlock()
+	if entry == nil {
+		return
+	}
+	entry.mu.Lock()
+	entry.last, entry.lastAt = nil, time.Time{}
+	entry.mu.Unlock()
 }
 
 type cachedToken struct {
@@ -207,7 +227,12 @@ func (p *Pool) arpValue(ctx context.Context, rt AccountRuntime) (*waa.SherlockRe
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
 
-	// 纯协议优先:cookie 自带 sherlockToken(真实浏览器会话)直接用,零暖机;
+	// 复用手上的热 ARP：寿命内直接返回，省掉整轮铸造。
+	if entry.last != nil && strings.TrimSpace(entry.last.Token) != "" && time.Since(entry.lastAt) < arpReuseTTL {
+		return entry.last, "warm", nil
+	}
+
+	// 纯协议优先:cookie 自带 sherlockToken(真实浏览器会话)直接用,零暖机；
 	// 被 408 两次以上才退化。
 	if entry.sess == nil && entry.cookieStrikes < 2 {
 		if arp := ARPFromCookie(rt.Cookie); arp != "" {
@@ -264,11 +289,13 @@ func (p *Pool) arpValue(ctx context.Context, rt AccountRuntime) (*waa.SherlockRe
 			// forter 的 pow 没解出来时 ftr 会停在 "..._31ck__tt"（pow 段空）。
 			// 这种 ARP 提交必 408，必须等到 pow 段落地再放行。
 			if !fresh || (res.Arkose != "" && res.BFP != "" && arpHasPow(res.Token)) {
+				entry.last, entry.lastAt = res, time.Now()
 				return res, "vm", nil
 			}
 		}
 		if time.Now().After(deadline) {
 			if last != nil && arpHasPow(last.Token) {
+				entry.last, entry.lastAt = last, time.Now()
 				return last, "vm", nil
 			}
 			return nil, "", errors.New("ARP 会话暖机超时（ark/bfp/pow 未齐）")
@@ -454,6 +481,8 @@ func (p *Pool) Generate(ctx context.Context, rt AccountRuntime, modelID, prompt,
 				ClearSharedARP()
 				continue
 			}
+			// 缓存的热 ARP 被拒：立即失效，下一轮重铸（否则会一直复用死 token）。
+			p.clearWarmARP(rt.ID)
 			if p.dropSession(rt.ID) {
 				return nil, "", ErrARPDead
 			}
