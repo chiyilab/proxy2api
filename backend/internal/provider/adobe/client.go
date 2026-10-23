@@ -84,9 +84,12 @@ func NewClient(apiKey, proxy string) *Client {
 
 // arpSessionID 选择本次提交的 x-arp-session-id：优先调用方传入的 VM 新铸值
 // （携带真实 Arkose 段），没有时退回按 token 稳定的合成形态。
+// 注意：传入的 ARP 必须**原样**提交。之前这里会无条件改写 ftr 时间戳并重排
+// JSON 字段，等于篡改了会话签名（pow 与时间戳是一体的），这是 3p 判 408 的
+// 一个来源。缓存/合成的值才需要刷新。
 func (c *Client) arpSessionID(token, arp string) string {
 	if strings.TrimSpace(arp) != "" {
-		return refreshARPTimestamp(arp)
+		return arp
 	}
 	if id := arpIdentity(token); strings.TrimSpace(id.arp) != "" {
 		return refreshARPTimestamp(id.arp)
