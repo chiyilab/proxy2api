@@ -213,6 +213,9 @@ func normalizeForterGrade(ftr string) string {
 	if len(parts) < 6 || !strings.HasSuffix(parts[5], "-v2") {
 		return ftr
 	}
+	// pow 已解出（-v2）说明会话风险项已过：把降级评级归一成浏览器满信号的
+	// UDF43-mnf-a4。之前这里只 Join 没改 parts[3]，归一化等于空操作。
+	parts[3] = "UDF43-mnf-a4"
 	return strings.Join(parts, "_")
 }
 
@@ -356,6 +359,7 @@ type sherlockMint struct {
 	jar         map[string]string
 	jarMu       sync.Mutex
 	apiGfctResp string // api.js 自己打的 gfct 响应 —— 含它的 gameToken/challengeID
+	enfURL      string // api.js 加载的 enforcement 页 URL(版本随部署变化,ca 的 Referer 要同款)
 	client      httpDoer
 	opts        SherlockOptions
 	log         func(string)
@@ -451,7 +455,7 @@ func (m *sherlockMint) doHTTP(req netRequestJSON) *netResponseJSON {
 	}
 	// 堵死 api.js 自己的 pow frame —— pows 由 Go 协议层单独跑,
 	// 两条流并发打同一 session 的 /pows/* 会被服务端判异常
-	if m.opts.BlockPowFrame && strings.Contains(req.URL, "/pows/") {
+	if m.opts.BlockPowFrame && os.Getenv("ARK_ALLOW_API_POW") == "" && strings.Contains(req.URL, "/pows/") {
 		return &netResponseJSON{Status: 404, BodyText: ""}
 	}
 	var body io.Reader
@@ -519,6 +523,9 @@ func (m *sherlockMint) doHTTP(req netRequestJSON) *netResponseJSON {
 	// api.js 自己的 gfct 响应 —— 里面是它真正用的 gameToken/challengeID
 	if strings.Contains(req.URL, "/fc/gfct") {
 		m.apiGfctResp = string(raw)
+	}
+	if strings.Contains(req.URL, "enforcement.") && strings.HasSuffix(req.URL, ".html") {
+		m.enfURL = req.URL // gfct/ca 的 Referer 必须跟会话自己的 enforcement 版本一致,错版 DENIED
 	}
 	headers := map[string]string{}
 	for k := range resp.Header {

@@ -227,6 +227,11 @@ func (c *Client) uploadImageOnce(ctx context.Context, token, cookie string, cont
 // GenerateImage 提交 → 轮询 → 下载。arp 由调用方按账号注入（VM 新铸的
 // sherlockToken）；提交走代理，轮询/下载走本机。返回图片字节 + meta。
 func (c *Client) GenerateImage(ctx context.Context, token, arp, cookie, modelID, prompt, aspectRatio, resolution string, blobIDs []string, downloadResult bool) ([]byte, map[string]any, error) {
+	// 有该账号的热 ARP（浏览器扩展推上来的 arp+nonce）就直接用：实测一条
+	// 活会话能出任意多张图，比 VM 合成的可靠得多。
+	if sArp, _ := SharedARPForToken(token); sArp != "" {
+		arp = sArp
+	}
 	submitSess, err := c.newTLSClient()
 	if err != nil {
 		return nil, nil, err
@@ -498,7 +503,9 @@ func (c *Client) submitImage(ctx context.Context, sess *tlsSession, token, arp, 
 		req.Header.Set("sec-ch-ua-mobile", "?0")
 		req.Header.Set("sec-ch-ua-platform", sess.fp.platform)
 	}
-	if nonce := buildSubmitNonce(token, prompt); nonce != "" {
+	if nonce := SharedARPNonce(arp); nonce != "" {
+		req.Header.Set("x-nonce", nonce)
+	} else if nonce := buildSubmitNonce(token, prompt); nonce != "" {
 		req.Header.Set("x-nonce", nonce)
 	}
 

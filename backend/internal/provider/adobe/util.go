@@ -225,9 +225,46 @@ func CacheARP(token, arp string) {
 // is the only arp that reliably passes the 3p risk gate. Token-keyed
 // CacheARP entries take precedence; this is the fallback.
 var sharedARP struct {
-	mu  sync.Mutex
-	arp string
-	ts  time.Time
+	mu    sync.Mutex
+	arp   string
+	nonce string
+	uid   string
+	ts    time.Time
+}
+
+// SetSharedARPFull 记录“热 ARP + 它的 x-nonce + 账号 uid”。实测 nonce 绑定在
+// ARP 会话上、与 prompt 无关：同一对 (arp,nonce) 可以出任意多张图，直到 ARP
+// 过期（分钟级）。所以 feeder 必须把 nonce 一起推上来。
+func SetSharedARPFull(arp, nonce, uid string) {
+	sharedARP.mu.Lock()
+	sharedARP.arp, sharedARP.nonce, sharedARP.uid = strings.TrimSpace(arp), strings.TrimSpace(nonce), strings.TrimSpace(uid)
+	sharedARP.ts = time.Now()
+	sharedARP.mu.Unlock()
+}
+
+// SharedARPForToken 取该 token 对应账号的热 ARP；账号不匹配时返回空，
+// 避免拿 A 号的会话去跑 B 号的 token（3p 会 403）。
+func SharedARPForToken(token string) (arp, nonce string) {
+	uid := ExtractAccountID(token)
+	sharedARP.mu.Lock()
+	defer sharedARP.mu.Unlock()
+	if sharedARP.arp == "" || time.Since(sharedARP.ts) > sharedARPAge {
+		return "", ""
+	}
+	if uid != "" && sharedARP.uid != "" && !strings.EqualFold(uid, sharedARP.uid) {
+		return "", ""
+	}
+	return sharedARP.arp, sharedARP.nonce
+}
+
+// SharedARPNonce 返回与 arp 配套的 nonce（用于覆盖本地重算的 nonce）。
+func SharedARPNonce(arp string) string {
+	sharedARP.mu.Lock()
+	defer sharedARP.mu.Unlock()
+	if strings.TrimSpace(arp) != "" && arp == sharedARP.arp {
+		return sharedARP.nonce
+	}
+	return ""
 }
 
 // sharedARPAge is how long a pushed arp stays usable before it reads as a

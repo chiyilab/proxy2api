@@ -244,6 +244,42 @@ try {
     };
   } catch (e) {}
 
+  // 补齐 forter 设备的真实信标链（HAR 实测浏览器会打，VM 之前一条都没有）：
+  // cdn123 设备探测 → prop.json → wpt.json（页面计时）→ cdn3 events。
+  // forter 的 m 项评级依赖这些服务端可见的信号，缺了就是 mnf。
+  try {
+    const __fsite = '8a81eebba889';
+    const __forterBeacon = () => {
+      try {
+        let dev = '';
+        try { dev = (window.ftr__gt || (window.ftr__ && window.ftr__gt) || ''); } catch (_) {}
+        if (!/^[0-9a-f]{32}$/.test(String(dev))) {
+          const m = String(document.cookie || '').match(/forterToken=([0-9a-f]{32})/);
+          if (m) dev = m[1];
+        }
+        if (!/^[0-9a-f]{32}$/.test(String(dev))) return;
+        const base = 'https://cdn0.forter.com/' + __fsite + '/' + dev;
+        const wait = 280 + Math.random() * 220;
+        fetch('https://cdn123.forter.com/?u=' + dev + '&v=2').catch(() => {});
+        setTimeout(() => {
+          fetch(base + '/prop.json?_=' + Date.now()).catch(() => {});
+          setTimeout(() => {
+            fetch(base + '/wpt.json', {
+              method: 'POST', headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ wpt: Math.round(wait * 1000) / 1000, sct: 0, dlt: 0 }),
+            }).catch(() => {});
+            fetch('https://cdn3.forter.com/events', {
+              method: 'POST', headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ t: 'wpt', d: dev, s: __fsite, wpt: Math.round(wait), sct: 0, dlt: 0 }),
+            }).catch(() => {});
+          }, 700);
+        }, 400);
+      } catch (_) {}
+    };
+    setTimeout(__forterBeacon, 2500);
+    setTimeout(__forterBeacon, 9000);
+  } catch (_) {}
+
   // atob/btoa — used all over arkose/forter/sherlock; Node's vm context
   // does NOT provide them, and missing atob makes Mn() hang silently.
   // Pure-JS (no Buffer — Buffer is a host global, absent inside the vm).
@@ -1434,6 +1470,34 @@ try {
     globalThis.__capturedToken = e.detail || e;
     log('tokenReady detail len=' + String(globalThis.__capturedToken).length);
   });
+  // 合成指针行为：真实页面铸造 ftr 时有人类鼠标轨迹（评级里的 m 项）。VM
+  // 零事件时 m=nf，服务端判成非真人会话。铸造期间持续发低幅度指针事件。
+  try {
+    let __mx = 420, __my = 380, __tick = 0;
+    const __mk = (t) => new MouseEvent(t, { clientX: __mx, clientY: __my, screenX: __mx, screenY: __my, bubbles: true, cancelable: true, movementX: 1, movementY: 0 });
+    const __fire = () => {
+      try {
+        __tick++;
+        __mx += Math.round(Math.sin(__tick / 6) * 9 + (Math.random() * 11 - 5));
+        __my += Math.round(Math.cos(__tick / 8) * 7 + (Math.random() * 9 - 4));
+        if (__mx < 60) __mx = 60;
+        if (__my < 60) __my = 60;
+        if (__mx > 1500) __mx = 1500;
+        if (__my > 800) __my = 800;
+        for (const t of ['pointermove', 'mousemove', 'pointerover', 'mouseover']) {
+          try { document.dispatchEvent(__mk(t)); } catch (_) {}
+          try { globalThis.dispatchEvent(__mk(t)); } catch (_) {}
+        }
+        if (__tick % 25 === 0) { try { globalThis.dispatchEvent(new Event('scroll')); } catch (_) {} }
+        if (__tick % 40 === 0) {
+          try { document.dispatchEvent(__mk('mousedown')); document.dispatchEvent(__mk('mouseup')); } catch (_) {}
+        }
+      } catch (_) {}
+    };
+    const __iv = setInterval(__fire, 400);
+    __fire();
+    setTimeout(() => { try { clearInterval(__iv); } catch (_) {} }, 180000);
+  } catch (_) {}
 })();
 
 
