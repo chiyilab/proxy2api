@@ -87,8 +87,6 @@ type arpEntry struct {
 	lastAt time.Time
 }
 
-// arpReuseTTL 复用窗口（保守：ARP 实测分钟级有效）。
-const arpReuseTTL = 150 * time.Second
 
 // clearWarmARP 作废该号缓存的热 ARP。
 func (p *Pool) clearWarmARP(id int64) {
@@ -227,8 +225,9 @@ func (p *Pool) arpValue(ctx context.Context, rt AccountRuntime) (*waa.SherlockRe
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
 
-	// 复用手上的热 ARP：寿命内直接返回，省掉整轮铸造。
-	if entry.last != nil && strings.TrimSpace(entry.last.Token) != "" && time.Since(entry.lastAt) < arpReuseTTL {
+	// 复用手上的热 ARP：一直用到被上游拒（408）为止，不做时间窗口。
+	// 上游 408 时 clearWarmARP + 重铸；403 是额度/权限，不动缓存。
+	if entry.last != nil && strings.TrimSpace(entry.last.Token) != "" {
 		return entry.last, "warm", nil
 	}
 
