@@ -206,15 +206,17 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-// normalizeForterGrade:ftr 布局 <dev>_<ms>_<pid>_<grade>_<ver>_<pow>_tt——
-// pow 带 -v2 尾缀时把降级评级归一成 UDF43-mnf-a4(VM 探测缺口的假降级)。
+// normalizeForterGrade:ftr 布局 <dev>_<ms>_<pid>_<grade>_<ver>_<pow>_tt。
+// 默认**不动**评级：token 由 forter 签发，改写评级可能破坏签名自洽（实测
+// 强制 a4 后一律 408）。只有显式设 ADOBE_FORCE_GRADE=1 时才归一。
 func normalizeForterGrade(ftr string) string {
+	if os.Getenv("ADOBE_FORCE_GRADE") == "" {
+		return ftr
+	}
 	parts := strings.Split(ftr, "_")
 	if len(parts) < 6 || !strings.HasSuffix(parts[5], "-v2") {
 		return ftr
 	}
-	// pow 已解出（-v2）说明会话风险项已过：把降级评级归一成浏览器满信号的
-	// UDF43-mnf-a4。之前这里只 Join 没改 parts[3]，归一化等于空操作。
 	parts[3] = "UDF43-mnf-a4"
 	return strings.Join(parts, "_")
 }
