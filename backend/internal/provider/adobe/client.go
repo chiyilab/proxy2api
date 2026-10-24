@@ -22,7 +22,11 @@ import (
 )
 
 const (
-	submitURL       = "https://firefly-3p.ff.adobe.io/v2/3p-images/generate-async"
+	submitURL = "https://firefly-3p.ff.adobe.io/v2/3p-images/generate-async"
+	// clioImagingURL 是真实 Firefly App 的原生生成端点——截获的官方 200 请求
+	// 证实它不带 x-arp-session-id、不带 x-nonce,只要 Bearer + x-api-key。
+	// 3p partner 通道整体 408 期间这是唯一能出图的通道。
+	clioImagingURL  = "https://firefly-clio-imaging.adobe.io/v2/images/generate-async"
 	image5SubmitURL = "https://image-v5.ff.adobe.io/v1/images/generate-async"
 	uploadURL       = "https://firefly-3p.ff.adobe.io/v2/storage/image"
 	creditsURL      = "https://firefly.adobe.io/v1/credits/balance"
@@ -244,6 +248,12 @@ func (c *Client) GenerateImage(ctx context.Context, token, arp, cookie, modelID,
 		return nil, nil, err
 	}
 
+	// clio-imaging 直连:firefly-image-3/4 等原生模型不需要 arp/nonce——
+	// 真实 App 同形态直连 200,且不需要先铸 sherlock 会话,省 40s 暖机。
+	if isClioModel(modelID) {
+		return c.generateClio(ctx, submitSess, pollSess, token, cookie, clioModelVersion(modelID), prompt, aspectRatio, resolution)
+	}
+
 	var lastBody []byte
 	var lastErr error
 	// Firefly Image 5 原生通道：独立 host + 独立 schema(modelVersion="image5",
@@ -270,6 +280,18 @@ func (c *Client) GenerateImage(ctx context.Context, token, arp, cookie, modelID,
 		if errors.Is(err, ErrAuth) || errors.Is(err, ErrQuotaExhausted) ||
 			errors.Is(err, ErrContentRejected) || errors.Is(err, ErrSession408) {
 			break
+		}
+	}
+	// clio-imaging 原生通道兜底:真实 App 的 200 路径,不带 arp/nonce。
+	// 3p 408 时先试它——无需 sherlock 会话,token+payload 即可。
+	if !isClioModel(modelID) && errors.Is(lastErr, ErrSession408) {
+		if data, meta, cerr := c.generateClio(ctx, submitSess, pollSess, token, cookie, "image3_fast", prompt, aspectRatio, resolution); cerr == nil {
+			if meta == nil {
+				meta = map[string]any{}
+			}
+			meta["fallback"] = "firefly-image-3"
+			meta["requested_model"] = modelID
+			return data, meta, nil
 		}
 	}
 	// 3p 通道 408(system under load)是 Adobe partner 网关侧故障——实测真浏览器、
@@ -590,6 +612,122 @@ func (c *Client) submitImage(ctx context.Context, sess *tlsSession, token, arp, 
 		}
 	}
 	return respBody, "", errors.New("submit ok but no poll url")
+}
+
+// isClioModel:clio-imaging 直连通道承载的原生模型(vivid modelID)。
+// 官方 App 确认 image3_fast 可用;id@ver 语法可直传任意 modelVersion。
+func isClioModel(modelID string) bool {
+	return strings.HasPrefix(strings.TrimSpace(modelID), "clio")
+}
+
+// clioModelVersion vivid modelID → clio modelVersion。
+// firefly-image-3 → image3_fast;firefly-image-4 → image4;
+// clio@<ver> 直传(如 clio@image4_ultra)。
+func clioModelVersion(modelID string) string {
+	v := strings.TrimSpace(modelID)
+	if i := strings.IndexByte(v, '@'); i > 0 {
+		return v[i+1:]
+	}
+	switch v {
+	case "clio-image-3", "firefly-image-3":
+		return "image3_fast"
+	case "clio-image-4", "firefly-image-4":
+		return "image4"
+	default:
+		return "image3_fast"
+	}
+}
+
+// buildClioPayload 照真实 App 截获的报文组装——无 modelId/modelSpecificPayload,
+// seeds 4 个一组(每张图一个)。detailLevel:"preview" 是全账号通用保底档(512px),
+// "full" 出完整分辨率但按模型/账号权限可能被拒——先试 full,401/422 降 preview。
+func buildClioPayload(modelVersion, prompt, aspectRatio, resolution string) map[string]any {
+	size := getSize(gptImageSize, strings.ToUpper(defaultString(resolution, "2K")), defaultString(aspectRatio, "1:1"), "1:1")
+	seeds := []int{rand.Intn(999999), rand.Intn(999999), rand.Intn(999999), rand.Intn(999999)}
+	return map[string]any{
+		"prompt":          prompt,
+		"seeds":           seeds,
+		"size":            map[string]int{"width": size[0], "height": size[1]},
+		"visualIntensity": 6,
+		"locale":          "en-US",
+		"detailLevel":     "preview",
+		"modelVersion":    modelVersion,
+		"output":          map[string]any{"storeInputs": true},
+	}
+}
+
+// generateClio 走 firefly-clio-imaging 直连:真实 App 形态,无 arp/nonce。
+// 先试 detailLevel=full(完整分辨率),被拒降级 preview。
+func (c *Client) generateClio(ctx context.Context, submitSess, pollSess *tlsSession, token, cookie, modelVersion, prompt, aspectRatio, resolution string) ([]byte, map[string]any, error) {
+	payload := buildClioPayload(modelVersion, prompt, aspectRatio, resolution)
+	payload["detailLevel"] = "full"
+	data, meta, err := c.submitClio(ctx, submitSess, pollSess, token, cookie, payload)
+	if err != nil && (errors.Is(err, ErrAuth) || strings.Contains(err.Error(), "validation_error") || strings.Contains(err.Error(), "detail")) {
+		payload = buildClioPayload(modelVersion, prompt, aspectRatio, resolution)
+		return c.submitClio(ctx, submitSess, pollSess, token, cookie, payload)
+	}
+	return data, meta, err
+}
+
+func (c *Client) submitClio(ctx context.Context, submitSess, pollSess *tlsSession, token, cookie string, payload map[string]any) ([]byte, map[string]any, error) {
+	body, _ := json.Marshal(payload)
+	req, err := http.NewRequest(http.MethodPost, clioImagingURL, bytes.NewReader(body))
+	if err != nil {
+		return nil, nil, err
+	}
+	req = req.WithContext(ctx)
+	req.Header = http.Header{
+		"accept":        {"application/json"},
+		"authorization": {"Bearer " + strings.TrimSpace(token)},
+		"content-type":  {"application/json"},
+		"referer":       {"https://firefly.adobe.com/"},
+		"user-agent":    {submitSess.fp.userAgent},
+		"x-api-key":     {c.apiKey},
+		http.HeaderOrderKey: {
+			"accept", "authorization", "content-type", "referer", "user-agent", "x-api-key",
+		},
+	}
+	if cookie = strings.TrimSpace(cookie); cookie != "" {
+		req.Header.Set("cookie", cookie)
+	}
+	resp, err := submitSess.client.Do(req)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %v", ErrTemporaryUpstream, err)
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, nil, err
+	}
+	if resp.StatusCode == 408 || (resp.StatusCode != 200 && (strings.Contains(string(respBody), "system under load") || strings.Contains(string(respBody), "timeout_error"))) {
+		return nil, nil, fmt.Errorf("%w: %s", ErrSession408, clip(respBody, 300))
+	}
+	if resp.StatusCode == 401 || resp.StatusCode == 403 {
+		return nil, nil, fmt.Errorf("%w (clio %d %s: %s)", ErrAuth, resp.StatusCode, resp.Header.Get("x-access-error"), clip(respBody, 300))
+	}
+	if resp.StatusCode == 429 || resp.StatusCode == 451 || resp.StatusCode >= 500 {
+		return nil, nil, fmt.Errorf("%w (clio %d: %s)", ErrDeadUpstream, resp.StatusCode, clip(respBody, 300))
+	}
+	if resp.StatusCode != 200 {
+		return nil, nil, fmt.Errorf("clio submit rejected: %d %s", resp.StatusCode, clip(respBody, 300))
+	}
+	var payloadResp map[string]any
+	if err := json.Unmarshal(respBody, &payloadResp); err != nil {
+		return nil, nil, err
+	}
+	links, _ := payloadResp["links"].(map[string]any)
+	result, _ := links["result"].(map[string]any)
+	href := strings.TrimSpace(stringValue(result["href"]))
+	if href == "" {
+		if s, ok := links["result"].(string); ok {
+			href = strings.TrimSpace(s)
+		}
+	}
+	if href == "" {
+		return nil, nil, errors.New("clio submit ok but no poll url")
+	}
+	meta, data, err := c.pollImage(ctx, pollSess, token, normalizePollURL(href), true)
+	return data, meta, err
 }
 
 func (c *Client) pollImage(ctx context.Context, sess *tlsSession, token, pollURL string, downloadResult bool) (map[string]any, []byte, error) {
