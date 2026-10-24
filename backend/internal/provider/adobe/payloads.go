@@ -79,7 +79,10 @@ func BuildImagePayloadCandidates(modelID, prompt, aspectRatio, outputResolution 
 	auto := cloneMap(base)
 	auto["seeds"] = []int{rand.Intn(999999)}
 	if len(blobIDs) == 0 {
-		return []map[string]any{autoSize, base, auto}
+		// 指定了尺寸就用显式 size{width,height} + modelSpecificPayload:{}，
+		// 不再带 size:"auto"（两者同时给等于让上游自己定档，尺寸请求会被忽略）。
+		// auto 只作为最后回退。
+		return []map[string]any{base, autoSize, auto}
 	}
 	subjectAutoSize := cloneMap(autoSize)
 	subjectAutoSize["referenceBlobs"] = blobRefs(blobIDs, "subject")

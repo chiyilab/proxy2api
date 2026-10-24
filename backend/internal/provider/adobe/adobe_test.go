@@ -149,27 +149,27 @@ func TestBuildImagePayloadCandidates(t *testing.T) {
 	if len(got) != 3 {
 		t.Fatalf("candidates=%d", len(got))
 	}
-	// 第一候选必须是浏览器真实出图形态：modelSpecificPayload={"size":"auto"}，无顶层 size
+	// 第一候选：显式尺寸（modelSpecificPayload 空 + 顶层 size），指定了尺寸就不再带 auto
 	first := got[0]
 	if first["modelId"] != "gpt-image" || first["modelVersion"] != "gpt-image-2.5-flare" {
 		t.Errorf("model fields: %v / %v", first["modelId"], first["modelVersion"])
 	}
 	msp0, _ := first["modelSpecificPayload"].(map[string]any)
-	if msp0["size"] != "auto" {
-		t.Errorf("first candidate modelSpecificPayload=%v, want size:auto", msp0)
+	if len(msp0) != 0 {
+		t.Errorf("first candidate modelSpecificPayload should be empty, got %v", msp0)
 	}
-	if _, ok := first["size"]; ok {
-		t.Errorf("first candidate must not carry top-level size")
+	sz0, _ := first["size"].(map[string]int)
+	if sz0["width"] != 3840 || sz0["height"] != 2160 {
+		t.Errorf("first size: %v (want 3840x2160)", sz0)
 	}
-	// 第二候选：空 modelSpecificPayload + 顶层像素 size
+	// 第二候选：auto 形态（modelSpecificPayload={"size":"auto"}，无顶层 size）
 	second := got[1]
 	msp, _ := second["modelSpecificPayload"].(map[string]any)
-	if len(msp) != 0 {
-		t.Errorf("second candidate modelSpecificPayload should be empty, got %v", msp)
+	if msp["size"] != "auto" {
+		t.Errorf("second candidate modelSpecificPayload=%v, want size:auto", msp)
 	}
-	sz, _ := second["size"].(map[string]int)
-	if sz["width"] != 3840 || sz["height"] != 2160 {
-		t.Errorf("size: %v (want 3840x2160)", sz)
+	if _, ok := second["size"]; ok {
+		t.Errorf("second candidate must not carry top-level size")
 	}
 
 	withRefs := BuildImagePayloadCandidates("gpt-image-2", "p", "1:1", "1K", []string{"b1", "b2"})
