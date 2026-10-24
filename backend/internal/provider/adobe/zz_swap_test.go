@@ -50,9 +50,13 @@ func TestLiveSwapFtr(t *testing.T) {
 			dev = swap[:32]
 		}
 	}
+	ua := sherlockUA
+	if v := os.Getenv("ADOBE_TEST_UA"); v != "" {
+		ua = v
+	}
 	_, sess, err := waa.SherlockStart(ctx, waa.SherlockOptions{
 		SherlockJS: src, SeedCookies: seed, PageURL: "https://firefly.adobe.com/",
-		ClientID: clioClientID, UserAgent: sherlockUA, Proxy: proxy,
+		ClientID: clioClientID, UserAgent: ua, Proxy: proxy,
 		DeviceID: dev, PowDevice: dev,
 		Log: func(m string) { t.Logf("[vm %3ds] %s", int(time.Since(t0).Seconds()), m) },
 	})
@@ -61,18 +65,29 @@ func TestLiveSwapFtr(t *testing.T) {
 	}
 	defer sess.Close()
 	var arp, cookies string
-	for i := 0; i < 60; i++ {
-		e, _ := sess.Extract()
-		if e != nil && e.Token != "" {
-			if b, derr := base64.StdEncoding.DecodeString(e.Token); derr == nil {
-				var o map[string]any
-				if json.Unmarshal(b, &o) == nil && o["ark"] != "" && o["bfp"] != nil {
-					arp, cookies = e.Token, e.Cookies
-					break
+	// ADOBE_TEST_ARP_FROM: 从外部 warm cookie 文件直接取 sherlockToken 与
+	// 会话 cookie(浏览器 m4 铸),跳过 VM 铸——验证 a4 arp 提交通道。
+	if warm := os.Getenv("ADOBE_TEST_ARP_FROM"); warm != "" {
+		wb, _ := os.ReadFile(warm)
+		arp = ARPFromCookie(string(wb))
+		cookies = string(wb)
+		if arp == "" {
+			t.Fatal("warm file has no sherlockToken")
+		}
+	} else {
+		for i := 0; i < 60; i++ {
+			e, _ := sess.Extract()
+			if e != nil && e.Token != "" {
+				if b, derr := base64.StdEncoding.DecodeString(e.Token); derr == nil {
+					var o map[string]any
+					if json.Unmarshal(b, &o) == nil && o["ark"] != "" && o["bfp"] != nil {
+						arp, cookies = e.Token, e.Cookies
+						break
+					}
 				}
 			}
+			time.Sleep(3 * time.Second)
 		}
-		time.Sleep(3 * time.Second)
 	}
 	if arp == "" {
 		t.Fatal("no arp")

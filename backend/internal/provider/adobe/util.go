@@ -225,11 +225,12 @@ func CacheARP(token, arp string) {
 // is the only arp that reliably passes the 3p risk gate. Token-keyed
 // CacheARP entries take precedence; this is the fallback.
 var sharedARP struct {
-	mu    sync.Mutex
-	arp   string
-	nonce string
-	uid   string
-	ts    time.Time
+	mu      sync.Mutex
+	arp     string
+	nonce   string
+	uid     string
+	cookies string // 推送方浏览器会话的全量 adobe cookie(forterToken 与 arp.ftr 同设备,提交必须带)
+	ts      time.Time
 }
 
 // SetSharedARPFull 记录“热 ARP + 它的 x-nonce + 账号 uid”。实测 nonce 绑定在
@@ -239,6 +240,14 @@ func SetSharedARPFull(arp, nonce, uid string) {
 	sharedARP.mu.Lock()
 	sharedARP.arp, sharedARP.nonce, sharedARP.uid = strings.TrimSpace(arp), strings.TrimSpace(nonce), strings.TrimSpace(uid)
 	sharedARP.ts = time.Now()
+	sharedARP.mu.Unlock()
+}
+
+// SetSharedARPCookies 把推送方浏览器会话的全量 cookie 一并记下——3p 提交时
+// forterToken/forter 必须和 arp.ftr 同设备,用账号旧 cookie 会直接被判无归属 408。
+func SetSharedARPCookies(cookies string) {
+	sharedARP.mu.Lock()
+	sharedARP.cookies = strings.TrimSpace(cookies)
 	sharedARP.mu.Unlock()
 }
 
@@ -291,6 +300,16 @@ func sharedARPValue() string {
 		return ""
 	}
 	return sharedARP.arp
+}
+
+// sharedARPCookies 推送方浏览器会话 cookie;没有时退回账号 cookie。
+func sharedARPCookies(fallback string) string {
+	sharedARP.mu.Lock()
+	defer sharedARP.mu.Unlock()
+	if sharedARP.cookies != "" && time.Since(sharedARP.ts) <= sharedARPAge {
+		return sharedARP.cookies
+	}
+	return fallback
 }
 
 // ClearSharedARP 作废当前推送值：提交回 408 说明这条浏览器会话已死，继续用

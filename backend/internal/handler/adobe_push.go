@@ -24,7 +24,7 @@ func AdobeARPPush(c *fun.RouteCtx) error {
 		c.RequestCtx.WriteString(`{"error":"forbidden"}`) //nolint:errcheck
 		return nil
 	}
-	arp, nonce, uid := arpFromPushBody(c)
+	arp, nonce, uid, warmCookie := arpFromPushBody(c)
 	if arp == "" {
 		c.RequestCtx.SetStatusCode(400)
 		c.RequestCtx.SetContentType("application/json; charset=utf-8")
@@ -32,6 +32,7 @@ func AdobeARPPush(c *fun.RouteCtx) error {
 		return nil
 	}
 	adobe.SetSharedARPFull(arp, nonce, uid)
+	adobe.SetSharedARPCookies(warmCookie)
 	c.RequestCtx.SetContentType("application/json; charset=utf-8")
 	c.RequestCtx.WriteString(`{"ok":true,"len":` + itoa(len(arp)) + `,"nonce":` + itoa(len(nonce)) + `}`) //nolint:errcheck
 	return nil
@@ -60,10 +61,10 @@ func arpPushAllowed(c *fun.RouteCtx) bool {
 	return string(c.RequestCtx.Request.Header.Peek("X-Arp-Secret")) == secret
 }
 
-func arpFromPushBody(c *fun.RouteCtx) (arp, nonce, uid string) {
+func arpFromPushBody(c *fun.RouteCtx) (arp, nonce, uid, warmCookie string) {
 	raw := strings.TrimSpace(string(c.RequestCtx.PostBody()))
 	if raw == "" {
-		return arpString(string(c.RequestCtx.PostArgs().Peek("arp"))), "", ""
+		return arpString(string(c.RequestCtx.PostArgs().Peek("arp"))), "", "", ""
 	}
 	var body struct {
 		ARP    string `json:"arp"`
@@ -76,9 +77,9 @@ func arpFromPushBody(c *fun.RouteCtx) (arp, nonce, uid string) {
 		if arp == "" {
 			arp = adobe.ARPFromCookie(body.Cookie)
 		}
-		return arp, strings.TrimSpace(body.Nonce), adobe.ExtractAccountID(strings.TrimSpace(body.Token))
+		return arp, strings.TrimSpace(body.Nonce), adobe.ExtractAccountID(strings.TrimSpace(body.Token)), strings.TrimSpace(body.Cookie)
 	}
-	return arpString(raw), "", ""
+	return arpString(raw), "", "", ""
 }
 
 func arpString(s string) string {

@@ -319,6 +319,21 @@ try {
   try { window.btoa = globalThis.btoa; window.atob = globalThis.atob; } catch (_) {}
   try { if (typeof self === 'object' && self) { self.btoa = globalThis.btoa; self.atob = globalThis.atob; } } catch (_) {}
 
+  // 调试:JSON.stringify 探针 —— forter 把采集结果序列化后加密发往 events。
+  // 打开 __dumpJson 后,所有 stringify 调用打到 host 端 diff 浏览器明文。
+  if (globalThis.__dumpJson) {
+    const __origStringify = JSON.stringify;
+    JSON.stringify = function (v, r, sp) {
+      const out = __origStringify.call(JSON, v, r, sp);
+      try {
+        if (typeof v === 'object' && v !== null && out && out.length > 200) {
+          globalThis.__fortLog && globalThis.__fortLog('JSONDUMP ' + out.slice(0, 4000));
+        }
+      } catch (_) {}
+      return out;
+    };
+  }
+
   // bfp_capture: fill components that the VM cannot compute (undefined -> dropped -> server 400)
   const __BFP_TPL = {"fonts":["Arial","Arial Narrow","Calibri","Calibri Light","Cambria","Cambria Math","Candara","Comic Sans MS","Consolas","Constantia","Corbel","Courier","Courier New","Franklin Gothic Medium","Gabriola","Georgia","Helvetica","Impact","Lucida Console","Lucida Sans Unicode","Marlett","Microsoft Himalaya","Microsoft Sans Serif","Microsoft Tai Le","Microsoft Yi Baiti","MingLiU-ExtB","Mongolian Baiti","MS Gothic","MS PGothic","MT Extra","Palatino Linotype","PMingLiU-ExtB","SimHei","SimSun","SimSun-ExtB","Symbol","Tahoma","Times New Roman","Trebuchet MS","Verdana","Webdings","Wingdings","Franklin Gothic","MS UI Gothic","Segoe UI Light","Gadugi","Myanmar Text","Nirmala UI","Leelawadee UI","Javanese Text","Segoe UI Emoji","Segoe MDL2 Assets","Bahnschrift","Ink Free","Segoe Fluent Icons"],"audio":124.04347527516074,"deviceMemory":8,"vendorFlavors":["mozilla"],"monochrome":0,"reducedTransparency":false,"mathml":{"x":8.0001220703125,"y":8.000015258789062,"width":2084.3125,"height":329.8125,"top":8.000015258789062,"right":2092.3126220703125,"bottom":337.81251525878906,"left":8.0001220703125,"font":"math"},"clientRect":{"selection":{"x":22.546859741210938,"y":-342.5471496582031,"width":168,"height":23,"top":-342.5471496582031,"right":190.54685974121094,"bottom":-319.5471496582031,"left":22.546859741210938},"progress":{"x":262.5472106933594,"y":441.3905029296875,"width":164,"height":20,"top":441.3905029296875,"right":426.5472106933594,"bottom":461.3905029296875,"left":262.5472106933594},"summary":{"x":262.5467834472656,"y":63.45306396484375,"width":71.609375,"height":82,"top":63.45306396484375,"right":334.1561584472656,"bottom":145.45306396484375,"left":262.5467834472656},"button":{"x":262.54705810546875,"y":-101.54696655273438,"width":20,"height":10,"top":-101.54696655273438,"right":282.54705810546875,"bottom":-91.54696655273438,"left":262.54705810546875},"table":{"x":64.51565551757812,"y":8.000068664550781,"width":96.375,"height":206,"top":8.000068664550781,"right":160.89065551757812,"bottom":214.00006866455078,"left":64.51565551757812},"simpletext":{"x":20.10943603515625,"y":513.999755859375,"width":264.890625,"height":37.9375,"top":513.999755859375,"right":285.00006103515625,"bottom":551.937255859375,"left":20.10943603515625},"transformedText":{"x":7.999969482421875,"y":354.7091369628906,"width":277,"height":218.58114624023438,"top":354.7091369628906,"right":284.9999694824219,"bottom":573.290283203125,"left":7.999969482421875}},"browserDetails":{"private":false,"name":"Firefox","version":"152.0","platform":"win","detailedName":"firefox"},"speech":{"numVoices":23,"voices":["Microsoft Ayumi - Japanese (Japan) ja-JP","Microsoft Haruka - Japanese (Japan) ja-JP","Microsoft Ichiro - Japanese (Japan) ja-JP","Microsoft Sayaka - Japanese (Japan) ja-JP","Google Deutsch de-DE","Google US English en-US","Google UK English Female en-GB","Google UK English Male en-GB","Google español es-ES","Google español de Estados Unidos es-US","Google français fr-FR","Google हिन्दी hi-IN","Google Bahasa Indonesia id-ID","Google italiano it-IT","Google 日本語 ja-JP","Google 한국의 ko-KR","Google Nederlands nl-NL","Google polski pl-PL","Google português do Brasil pt-BR","Google русский ru-RU","Google 普通话（中国大陆） zh-CN","Google 粤語（香港） zh-HK","Google 國語（臺灣） zh-TW"]},"fontPreferences":{"default":152.609375,"apple":152.609375,"serif":152.609375,"sans":152.609375,"mono":119,"min":9.546875,"system":161.296875},"screenFrame":[0,0,50,0],"openDatabase":false,"architecture":255};
   const __bfpFix = (body) => {
@@ -1211,6 +1226,80 @@ try {
     if (!document.fonts) document.fonts = { size: 0, status: 'loaded', ready: Promise.resolve(), check: (f) => !/nonexistent/i.test(String(f)), load: () => Promise.resolve([]), forEach() {}, entries() { return [][Symbol.iterator](); }, values() { return [][Symbol.iterator](); }, keys() { return [][Symbol.iterator](); }, [Symbol.iterator]: function* () {}, add() {}, delete() {}, clear() {} };
     if (!navigator.mediaDevices) navigator.mediaDevices = { enumerateDevices: () => Promise.resolve([]), getSupportedConstraints: () => ({}), getUserMedia: () => Promise.reject(new DOMException ? new DOMException('denied', 'NotAllowedError') : new Error('denied')), getDisplayMedia: () => Promise.reject(new Error('denied')), addEventListener() {}, removeEventListener() {} };
     if (!navigator.permissions) navigator.permissions = { query: (d) => Promise.resolve({ state: 'prompt', name: d && d.name, onchange: null, addEventListener() {}, removeEventListener() {} }) };
+    // forter 四项探测实测值回填(Edge headless):空列表/缺失 API → 评级 nf。
+    // enumerateDevices 无权限时浏览器返回 [audioin,audioout] 两条空壳设备,不是 []。
+    try {
+      const __dev = (kind) => ({ deviceId: '', kind, label: '', groupId: '', getCapabilities: () => ({}), toJSON() { return { deviceId: '', kind, label: '', groupId: '' }; } });
+      navigator.mediaDevices.enumerateDevices = () => Promise.resolve([__dev('audioinput'), __dev('audiooutput')]);
+      navigator.mediaDevices.getSupportedConstraints = () => ({ aspectRatio: true, autoGainControl: true, brightness: true, channelCount: true, colorTemperature: true, contrast: true, deviceId: true, displaySurface: true, echoCancellation: true, exposureCompensation: true, exposureMode: true, exposureTime: true, facingMode: true, focusDistance: true, focusMode: true, frameRate: true, groupId: true, height: true, iso: true, latency: true, noiseSuppression: true, pan: true, pointsOfInterest: true, resizeMode: true, restrictOwnAudio: true, sampleRate: true, sampleSize: true, saturation: true, sharpness: true, suppressLocalAudioPlayback: true, tilt: true, torch: true, voiceIsolation: true, whiteBalanceMode: true, width: true, zoom: true });
+      if (typeof globalThis.MediaStreamTrack !== 'function') globalThis.MediaStreamTrack = function MediaStreamTrack() {};
+      if (typeof globalThis.MediaStream !== 'function') globalThis.MediaStream = function MediaStream() {};
+      if (typeof globalThis.MediaDeviceInfo !== 'function') globalThis.MediaDeviceInfo = function MediaDeviceInfo() {};
+    } catch (_) {}
+    try {
+      if (!globalThis.speechSynthesis) {
+        const __voice = (name, lang, def) => ({ name, lang, default: !!def, localService: true, voiceURI: name });
+        const __voices = [
+          __voice('Microsoft Huihui - Chinese (Simplified, PRC)', 'zh-CN', true),
+          __voice('Microsoft Kangkang - Chinese (Simplified, PRC)', 'zh-CN', false),
+          __voice('Microsoft Yaoyao - Chinese (Simplified, PRC)', 'zh-CN', false),
+          __voice('Microsoft Zira - English (United States)', 'en-US', false),
+          __voice('Microsoft David - English (United States)', 'en-US', false),
+        ];
+        globalThis.speechSynthesis = {
+          getVoices: () => __voices.slice(),
+          speak() {}, cancel() {}, pause() {}, resume() {},
+          paused: false, pending: false, speaking: false,
+          onvoiceschanged: null, addEventListener() {}, removeEventListener() {},
+        };
+        if (typeof globalThis.SpeechSynthesisUtterance !== 'function') globalThis.SpeechSynthesisUtterance = function SpeechSynthesisUtterance(t) { this.text = t; };
+        if (typeof globalThis.SpeechSynthesisVoice !== 'function') globalThis.SpeechSynthesisVoice = function SpeechSynthesisVoice() {};
+      }
+    } catch (_) {}
+    try {
+      if (!navigator.connection) navigator.connection = { downlink: 1.4, rtt: 750, effectiveType: '3g', saveData: false, type: 'unknown', onchange: null, addEventListener() {}, removeEventListener() {} };
+      if (typeof globalThis.Permissions !== 'function') globalThis.Permissions = function Permissions() {};
+      if (typeof globalThis.PermissionStatus !== 'function') globalThis.PermissionStatus = function PermissionStatus() {};
+    } catch (_) {}
+    try {
+      if (typeof globalThis.PaymentRequest !== 'function') globalThis.PaymentRequest = function PaymentRequest() {};
+      if (typeof globalThis.WritableStream !== 'function') globalThis.WritableStream = function WritableStream() {};
+      if (typeof globalThis.ReadableStream !== 'function') globalThis.ReadableStream = function ReadableStream() {};
+      if (typeof globalThis.TransformStream !== 'function') globalThis.TransformStream = function TransformStream() {};
+      if (typeof globalThis.PushManager !== 'function') globalThis.PushManager = function PushManager() {};
+      if (typeof globalThis.ServiceWorker !== 'function') globalThis.ServiceWorker = function ServiceWorker() {};
+      if (typeof globalThis.ServiceWorkerContainer !== 'function') globalThis.ServiceWorkerContainer = function ServiceWorkerContainer() {};
+      if (!navigator.serviceWorker) navigator.serviceWorker = {
+        ready: Promise.resolve({ pushManager: { getSubscription: () => Promise.resolve(null), subscribe: () => Promise.reject(new Error('denied')) }, active: null, showNotification: () => Promise.resolve() }),
+        register: () => Promise.reject(new Error('denied')), getRegistration: () => Promise.resolve(undefined), getRegistrations: () => Promise.resolve([]),
+        controller: null, addEventListener() {}, removeEventListener() {},
+      };
+    } catch (_) {}
+    // forter 特征检查:eye_dropper / navigator_ua / usb 必须存在(真实 Edge 全 true)。
+    // navigator_ua = navigator.userAgentData —— Chrome 专属,Firefox realm 不该有,
+    // 但 forter 按 Chrome 计分,缺了就判 false。
+    try {
+      if (typeof globalThis.EyeDropper !== 'function') {
+        globalThis.EyeDropper = function EyeDropper() { this.open = () => Promise.resolve({ sRGBHex: '#000000' }); };
+      }
+      if (true) {
+        const __uad = {
+          brands: [{ brand: 'Chromium', version: '144' }, { brand: 'Microsoft Edge', version: '144' }, { brand: 'Not(A:Brand', version: '24' }],
+          mobile: false, platform: 'Windows',
+          getHighEntropyValues: (hints) => Promise.resolve({
+            architecture: 'x86', bitness: '64', brands: [{ brand: 'Chromium', version: '144' }, { brand: 'Microsoft Edge', version: '144' }, { brand: 'Not(A:Brand', version: '24' }],
+            fullVersionList: [{ brand: 'Chromium', version: '144.0.0.0' }, { brand: 'Microsoft Edge', version: '144.0.0.0' }, { brand: 'Not(A:Brand', version: '24.0.0.0' }],
+            mobile: false, model: '', platform: 'Windows', platformVersion: '15.0.0', uaFullVersion: '144.0.0.0', wow64: false,
+          }),
+          toJSON() { return { brands: this.brands, mobile: this.mobile, platform: this.platform }; },
+        };
+        try { Object.defineProperty(navigator, 'userAgentData', { get: () => __uad, configurable: true }); } catch (_) {
+          try { if (globalThis.Navigator && globalThis.Navigator.prototype) Object.defineProperty(globalThis.Navigator.prototype, 'userAgentData', { get: () => __uad, configurable: true }); } catch (_) {}
+        }
+      }
+      if (!navigator.usb) navigator.usb = { getDevices: () => Promise.resolve([]), requestDevice: () => Promise.reject(new Error('denied')), onconnect: null, ondisconnect: null, addEventListener() {}, removeEventListener() {} };
+      if (typeof globalThis.USB !== 'function') globalThis.USB = function USB() {};
+    } catch (_) {}
   } catch (e) {}
   try {
     if (true) {

@@ -87,7 +87,6 @@ type arpEntry struct {
 	lastAt time.Time
 }
 
-
 // clearWarmARP 作废该号缓存的热 ARP。
 func (p *Pool) clearWarmARP(id int64) {
 	p.mu.Lock()
@@ -239,10 +238,11 @@ func (p *Pool) arpValue(ctx context.Context, rt AccountRuntime) (*waa.SherlockRe
 		}
 	}
 	// 其次用浏览器扩展推来的热 ARP——它是登录着的 Edge 现场签发的，3p 端点
-	// 只认这种；VM 合成的一律 408。
+	// 只认这种；VM 合成的一律 408。提交要配推送方的全量 forter 会话 cookie
+	// (与 arp.ftr 同设备),账号旧 cookie 会被判无归属。
 	if entry.sess == nil {
 		if arp := sharedARPValue(); arp != "" {
-			return &waa.SherlockResult{Token: refreshARPTimestamp(arp), Cookies: rt.Cookie}, "shared", nil
+			return &waa.SherlockResult{Token: refreshARPTimestamp(arp), Cookies: sharedARPCookies(rt.Cookie)}, "shared", nil
 		}
 	}
 	fresh := false

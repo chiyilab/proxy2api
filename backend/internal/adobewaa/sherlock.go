@@ -431,6 +431,14 @@ func (m *sherlockMint) netRequest(realm *goja.Runtime, call goja.FunctionCall) g
 		if os.Getenv("ARK_TRACE_REQ") != "" {
 			m.vlog("REQ", req.Method, req.URL[:min(len(req.URL), 140)])
 		}
+		if os.Getenv("ARK_DUMP_REQ") != "" && (strings.Contains(req.URL, "prop.json") || strings.Contains(req.URL, "/events")) {
+			hdr, _ := json.Marshal(req.Headers)
+			_ = os.WriteFile(fmt.Sprintf(`F:\_prop_vm_%d.txt`, time.Now().UnixNano()%1e6),
+				[]byte("URL: "+req.URL+"\nHEADERS: "+string(hdr)+"\nBODY(b64):\n"+req.BodyB64+"\nBODY:\n"+func() string {
+					b, _ := base64.StdEncoding.DecodeString(req.BodyB64)
+					return string(b)
+				}()), 0o644)
+		}
 		resp := m.doHTTP(req)
 		if resp != nil && strings.Contains(req.URL, "forter.com") {
 			m.vlog("ftr resp", resp.Status, req.Method, req.URL[:min(len(req.URL), 80)], "body=", resp.BodyText[:min(len(resp.BodyText), 160)])
@@ -967,6 +975,9 @@ func (m *sherlockMint) installRealmBridges(realm *goja.Runtime) {
 		if s := strings.TrimSpace(string(b)); s != "" {
 			_ = realm.Set("__aridSeed", s)
 		}
+	}
+	if os.Getenv("ARK_DUMP_JSON") != "" {
+		_ = realm.Set("__dumpJson", true)
 	}
 	if dev := strings.TrimSpace(m.opts.PowDevice); dev != "" {
 		_ = realm.Set("__powDevPin", dev)
