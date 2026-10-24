@@ -117,7 +117,10 @@ func TestLiveTokenSubmit(t *testing.T) {
 		SherlockJS: src, SeedCookies: os.Getenv("ADOBE_TEST_SEED"), PageURL: "https://firefly.adobe.com/",
 		ClientID: clioClientID, UserAgent: ua, Proxy: proxy,
 		Log: func(m string) {
-			if strings.Contains(m, "mmdiag") || strings.Contains(m, "BFP") || strings.Contains(m, "FC-RESP") {
+			low := strings.ToLower(m)
+			if strings.Contains(m, "mmdiag") || strings.Contains(m, "BFP") || strings.Contains(m, "FC-RESP") ||
+				strings.Contains(low, "err") || strings.Contains(low, "fail") || strings.Contains(low, "missing") ||
+				strings.Contains(low, "undefined") || strings.Contains(low, "exception") || strings.Contains(low, "undefined") {
 				t.Logf("[vm %3ds] %s", int(time.Since(t0).Seconds()), m)
 			}
 		},
@@ -145,8 +148,12 @@ func TestLiveTokenSubmit(t *testing.T) {
 	_ = os.WriteFile(`F:\_vm_arp.txt`, []byte(arp), 0o644)
 	t.Logf("arp ready after %s len=%d", time.Since(t0).Round(time.Second), len(arp))
 	c := NewClient("", proxy)
+	subModel := defaultString(os.Getenv("ADOBE_TEST_MODEL"), "gpt-image-2.5-flare")
+	subPrompt := defaultString(os.Getenv("ADOBE_TEST_PROMPT"), "a red apple")
+	subRatio := defaultString(os.Getenv("ADOBE_TEST_RATIO"), "1:1")
+	subRes := defaultString(os.Getenv("ADOBE_TEST_RESOLUTION"), "1K")
 	for att := 0; att < 3; att++ {
-		data, meta, gerr := c.GenerateImage(ctx, token, arp, "", "gpt-image-2.5-flare", "a red apple", "1:1", "1K", nil, true)
+		data, meta, gerr := c.GenerateImage(ctx, token, arp, "", subModel, subPrompt, subRatio, subRes, nil, true)
 		t.Logf("token-submit attempt %d: err=%v bytes=%d meta=%v", att, gerr, len(data), meta)
 		if gerr == nil {
 			_ = os.WriteFile(filepath.Join(os.Getenv("TEMP"), "adobe_tok.png"), data, 0o644)

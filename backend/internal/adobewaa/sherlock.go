@@ -225,7 +225,11 @@ func normalizeForterGrade(ftr string) string {
 // 直接 POST 3p 生图。浏览器就是在铸 sherlock 的那条连接上提交的；如果服务端
 // 把 ARP 绑在 TLS 会话上，换新连接提交就会 408。
 func (s *SherlockSession) SubmitSameClient(ctx context.Context, token, arp, cookie, nonce string, body []byte) (int, string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://firefly-3p.ff.adobe.io/v2/3p-images/generate-async", bytes.NewReader(body))
+	endpoint := os.Getenv("ADOBE_SUBMIT_URL")
+	if endpoint == "" {
+		endpoint = "https://firefly-3p.ff.adobe.io/v2/3p-images/generate-async"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return 0, "", err
 	}
@@ -424,6 +428,9 @@ func (m *sherlockMint) netRequest(realm *goja.Runtime, call goja.FunctionCall) g
 	go func() {
 		var req netRequestJSON
 		_ = json.Unmarshal([]byte(reqJSON), &req)
+		if os.Getenv("ARK_TRACE_REQ") != "" {
+			m.vlog("REQ", req.Method, req.URL[:min(len(req.URL), 140)])
+		}
 		resp := m.doHTTP(req)
 		if resp != nil && strings.Contains(req.URL, "forter.com") {
 			m.vlog("ftr resp", resp.Status, req.Method, req.URL[:min(len(req.URL), 80)], "body=", resp.BodyText[:min(len(resp.BodyText), 160)])

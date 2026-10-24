@@ -21,6 +21,8 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -98,6 +100,9 @@ func pickSolutionIdx(sol map[string]any, log func(string)) (int, bool) {
 }
 
 func classifyImage(client httpDoer, ycKey, imageB64, question string, log func(string)) (int, error) {
+	if os.Getenv("ARK_LOCAL_SOLVE") != "" {
+		return classifyLocal(imageB64, question, log)
+	}
 	create, _ := json.Marshal(map[string]any{
 		"clientKey": ycKey,
 		"task":      map[string]any{"type": "FunCaptchaClassification", "image": imageB64, "question": question},
@@ -172,6 +177,45 @@ func classifyYes(ycKey string, imgRaw []byte, instr string, log func(args ...any
 	return classifyImage(&http.Client{Timeout: 60 * time.Second}, ycKey, base64.StdEncoding.EncodeToString(imgRaw), instr, func(s string) { log(s) })
 }
 
+// classifyLocal 本地待答模式:题图+题面落到 ARK_SOLVE_DIR(默认 F:\_arksolve),
+// 轮询 a_NNN.txt 里的索引(0-8)。给"我来读图"这种无验证码服务的玩法用。
+func classifyLocal(imageB64, question string, log func(string)) (int, error) {
+	dir := os.Getenv("ARK_SOLVE_DIR")
+	if dir == "" {
+		dir = `F:\_arksolve`
+	}
+	_ = os.MkdirAll(dir, 0o755)
+	n := 0
+	for i := 0; ; i++ {
+		if _, err := os.Stat(filepath.Join(dir, fmt.Sprintf("q_%03d.png", i))); os.IsNotExist(err) {
+			n = i
+			break
+		}
+	}
+	img, err := base64.StdEncoding.DecodeString(imageB64)
+	if err != nil {
+		return 0, fmt.Errorf("local solve decode: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("q_%03d.png", n)), img, 0o644); err != nil {
+		return 0, err
+	}
+	_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("q_%03d.txt", n)), []byte(question), 0o644)
+	log(fmt.Sprintf("LOCAL-SOLVE dump q_%03d — 等 a_%03d.txt(索引 0-8)", n, n))
+	ans := filepath.Join(dir, fmt.Sprintf("a_%03d.txt", n))
+	deadline := time.Now().Add(15 * time.Minute)
+	for time.Now().Before(deadline) {
+		if b, err := os.ReadFile(ans); err == nil {
+			if v, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+				return v, nil
+			}
+		}
+		select {
+		case <-time.After(time.Second):
+		}
+	}
+	return 0, fmt.Errorf("local solve timeout q_%03d", n)
+}
+
 // SolveArkGame drives /fc/gfct/ + /fc/ca/ until the session is answered.
 // session 参数可传完整 token —— 裸 id 用于 session_token 字段,
 // |r=<region> 用于 sid(跨区 session 用错 sid 会判答题无效)
@@ -206,6 +250,9 @@ func (m *sherlockMint) SolveArkGame(session, ycKey string) (bool, error) {
 	// x-newrelic-timestamp(=timestamp cookie 值)、cache-control:no-cache、
 	// referer=enforcement frame —— 缺 ARID cookie 答题不绑定 session,服务端不认
 	enfRef := "https://arks-client.adobe.com/v2/4.6.1/enforcement.6d450e22d179b1343143a539d5b90815.html"
+	if m.enfURL != "" {
+		enfRef = m.enfURL // 会话自己的 enforcement 版本 —— 错版 Referer 直接 DENIED
+	}
 	newrelic := strconv.FormatInt(time.Now().UnixMilli(), 10)
 	post := func(u string, form url.Values) (*http.Response, error) {
 		r, _ := http.NewRequest(http.MethodPost, u, strings.NewReader(form.Encode()))
@@ -408,6 +455,9 @@ func (m *sherlockMint) SolveViaApiCheck(session, ycKey string) (bool, error) {
 		} `json:"game_data"`
 	}
 	deadline := time.Now().Add(40 * time.Second)
+	if os.Getenv("ARK_LOCAL_SOLVE") != "" {
+		deadline = time.Now().Add(10 * time.Minute) // api.js 自己的 pows 要磨一阵才到 game
+	}
 	for {
 		if m.apiGfctResp != "" {
 			if json.Unmarshal([]byte(m.apiGfctResp), &gfj) == nil && len(gfj.GameData.CustomGUI.Imgs) > 0 {

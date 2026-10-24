@@ -407,7 +407,12 @@ func TestVMWarmE2E(t *testing.T) {
 	defer cancel()
 
 	c := NewClient("", proxy)
-	res, err := c.ExchangeCookie(ctx, raw)
+	// 换 token 走直连（住宅代理下 Adobe 可能按 IP 返回不同会话），提交仍走代理。
+	exClient := c
+	if os.Getenv("ADOBE_EXCHANGE_DIRECT") != "" {
+		exClient = NewClient("", "")
+	}
+	res, err := exClient.ExchangeCookie(ctx, raw)
 	if err != nil {
 		// cookie 过期时用外部给的 access token 继续跑 VM 铸 ARP 这一半。
 		if tokB, terr := os.ReadFile(`F:\_tok.txt`); terr == nil && strings.TrimSpace(string(tokB)) != "" {
@@ -546,8 +551,20 @@ func TestVMWarmE2E(t *testing.T) {
 			return
 		}
 	}
+	warmPrompt := os.Getenv("ADOBE_TEST_PROMPT")
+	if warmPrompt == "" {
+		warmPrompt = "a red apple on a wooden table"
+	}
+	warmRatio := os.Getenv("ADOBE_TEST_RATIO")
+	if warmRatio == "" {
+		warmRatio = "1:1"
+	}
+	warmRes := os.Getenv("ADOBE_TEST_RESOLUTION")
+	if warmRes == "" {
+		warmRes = "1K"
+	}
 	for att := 0; att < 3; att++ {
-		data, meta, gerr := c.GenerateImage(ctx, res.AccessToken, sres.Token, ck, model, "a red apple on a wooden table", "1:1", "1K", nil, true)
+		data, meta, gerr := c.GenerateImage(ctx, res.AccessToken, sres.Token, ck, model, warmPrompt, warmRatio, warmRes, nil, true)
 		t.Logf("attempt %d: err=%v bytes=%d meta=%v", att, gerr, len(data), meta)
 		if gerr == nil {
 			_ = os.WriteFile(`F:\vivid2api\_vm_warm_ok.png`, data, 0o644)

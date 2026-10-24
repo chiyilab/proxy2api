@@ -269,7 +269,30 @@ func (c *Client) GenerateImage(ctx context.Context, token, arp, cookie, modelID,
 		lastErr = err
 		if errors.Is(err, ErrAuth) || errors.Is(err, ErrQuotaExhausted) ||
 			errors.Is(err, ErrContentRejected) || errors.Is(err, ErrSession408) {
-			return nil, nil, err
+			break
+		}
+	}
+	// 3p 通道 408(system under load)是 Adobe partner 网关侧故障——实测真浏览器、
+	// a4 评级、多 IP、多账号全部同样 408,而 image5 原生通道同会话同 arp 正常出图。
+	// 降级 image5 兜底,meta 里标记 fallback 供调用方感知。
+	if modelID != "firefly-image-5" && errors.Is(lastErr, ErrSession408) {
+		payload := buildImage5Payload(prompt, aspectRatio, resolution, blobIDs)
+		respBody, pollURL, err := c.submitImage(ctx, submitSess, token, arp, cookie, prompt, image5SubmitURL, payload)
+		if err == nil {
+			meta, data, pollErr := c.pollImage(ctx, pollSess, token, pollURL, downloadResult)
+			if pollErr != nil {
+				return nil, nil, pollErr
+			}
+			if meta == nil {
+				meta = map[string]any{}
+			}
+			meta["fallback"] = "firefly-image-5"
+			meta["requested_model"] = modelID
+			return data, meta, nil
+		}
+		if !errors.Is(err, ErrSession408) {
+			lastErr = err
+			lastBody = respBody
 		}
 	}
 	if errors.Is(lastErr, ErrContentRejected) {

@@ -25,7 +25,11 @@ func main() {
 	proxy := flag.String("proxy", "", "http proxy")
 	ua := flag.String("ua", defaultUA, "user agent")
 	yc := flag.String("yc", os.Getenv("YC"), "YesCaptcha clientKey (image challenges only)")
-	timeout := flag.Duration("t", 150*time.Second, "timeout")
+	defT := 150 * time.Second
+	if os.Getenv("ARK_LOCAL_SOLVE") != "" {
+		defT = 25 * time.Minute // 本地读图比验证码服务慢一个量级
+	}
+	timeout := flag.Duration("t", defT, "timeout")
 	flag.Parse()
 	if *pk == "" {
 		fmt.Fprintln(os.Stderr, "need -pk")

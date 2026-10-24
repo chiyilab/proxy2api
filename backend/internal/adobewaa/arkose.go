@@ -59,14 +59,20 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 			m.jar[strings.TrimSpace(part[:eq])] = strings.TrimSpace(part[eq+1:])
 		}
 	}
-	// arkose 全链走 Chrome uTLS —— Go 默认 JA3 一眼假,服务端直接打进 pows。
-	// 真实 Edge/Chrome 指纹 + 会话 fp 才有 suppress/低难度。
-	profileName := os.Getenv("ARK_TLS_PROFILE")
-	if profileName == "" {
-		profileName = "chrome_152"
+	// arkose 全链 uTLS 必须与会话 UA 同族 —— UA 是 Firefox 时用 Firefox 指纹;
+	// Chrome TLS + Firefox UA 的自相矛盾会被 forter 直接判 mnf(降级评级→408)。
+	// ARK_TLS_PROFILE 仍可显式覆盖。
+	tlsProfile := profiles.Firefox_148
+	if strings.Contains(opts.UserAgent, "Chrome/") {
+		tlsProfile = profiles.Chrome_144
+	}
+	if profileName := os.Getenv("ARK_TLS_PROFILE"); profileName != "" {
+		if p, ok := profiles.MappedTLSClients[profileName]; ok {
+			tlsProfile = p
+		}
 	}
 	topts := []tls_client.HttpClientOption{
-		tls_client.WithClientProfile(profiles.MappedTLSClients[profileName]),
+		tls_client.WithClientProfile(tlsProfile),
 		tls_client.WithCatchPanics(),
 		tls_client.WithTimeoutMilliseconds(45000),
 	}
@@ -275,6 +281,9 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 			} catch(e){ return 'cfgerr '+String(e); }
 		})()`, pkJ, siteJ, dataJ, opts.Blob != "")
 	deadline := time.Now().Add(3 * time.Minute)
+	if os.Getenv("ARK_LOCAL_SOLVE") != "" {
+		deadline = time.Now().Add(25 * time.Minute) // 人工/本地读图要慢得多
+	}
 	arkCh := make(chan string, 1)
 	configured := false
 	gt2Tried := false
@@ -382,7 +391,11 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 			}
 			// 独占 session 线:api.js 的 c 指纹重放 gt2 → 只有我们碰的 session
 			// (api.js 自己的 pows/game 不会踩它,session 历史干净)
-			if os.Getenv("ARK_NO_OWN") == "" && !gameSolved && gameAttempts < 40 && time.Since(lastOwnAt) > 10*time.Second && opts.Blob != "" {
+			ownCap := 40
+			if os.Getenv("ARK_LOCAL_SOLVE") != "" {
+				ownCap = 0 // 已答的 own 会话 susi 不认(变体全军覆没)—— blob 只认 api.js 自己的 session
+			}
+			if os.Getenv("ARK_NO_OWN") == "" && ownCap > 0 && !gameSolved && gameAttempts < ownCap && time.Since(lastOwnAt) > 10*time.Second && opts.Blob != "" {
 				if c, _ := m.gt2C.Load().(string); c != "" {
 					gameAttempts++
 					lastOwnAt = time.Now()
@@ -413,7 +426,11 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 					}()
 				}
 			}
-			if os.Getenv("ARK_NO_POW") == "" && !m.opts.ForceImageChallenge && !gameSolved && gameAttempts < 40 && time.Since(lastGameAt) > 6*time.Second && (opts.Blob != "" || opts.YCKey != "") {
+			sharedCap := 40
+			if os.Getenv("ARK_LOCAL_SOLVE") != "" {
+				sharedCap = 4 // api.js 会话:solvePows 翻过 game 后等它自己打 gfct → SolveViaApiCheck
+			}
+			if os.Getenv("ARK_NO_POW") == "" && (!m.opts.ForceImageChallenge || os.Getenv("ARK_LOCAL_SOLVE") != "") && !gameSolved && gameAttempts < sharedCap && atomic.LoadInt32(&solving) == 0 && time.Since(lastGameAt) > 6*time.Second && (opts.Blob != "" || opts.YCKey != "") {
 				if tok, _ := m.arkTok.Load().(string); tok != "" {
 					gameAttempts++
 					lastGameAt = time.Now()
@@ -425,10 +442,13 @@ func ArkoseMint(ctx context.Context, opts ArkoseOptions) (string, error) {
 						atomic.AddInt32(&solving, 1)
 						go func() {
 							defer atomic.AddInt32(&solving, -1)
+							solved := false
 							act, perr := m.solveArkPows(ctx, sess)
 							m.vlog(fmt.Sprintf("solvePows act=%s err=%v", act, perr))
-							solved := act == "done"
+							solved = act == "done"
 							if (act == "challenge" || act == "game") && opts.YCKey != "" {
+								// pows 翻成 game 后服务端已就绪 —— 之前 DENIED 是因为
+								// pows 未过就打 gfct。现在直接打 api.js 的会话。
 								ok, gerr := m.SolveArkGame(sessFull, opts.YCKey)
 								m.vlog(fmt.Sprintf("solveGame done ok=%v err=%v", ok, gerr))
 								solved = ok
@@ -557,6 +577,7 @@ func (m *sherlockMint) ownGt2(pk, site, blob, c string) (string, error) {
 	}
 	if blob != "" {
 		vals.Set("data[blob]", blob)
+		vals.Set("capi_mode", "inline") // susi deeplink 的 api.js 是 inline 模式
 	}
 	st, raw, err := m.arkReq(http.MethodPost,
 		arkHost+"/fc/gt2/public_key/"+pk,

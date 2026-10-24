@@ -47,10 +47,16 @@ func TestLiveArpSubmit(t *testing.T) {
 	if len(models) == 0 {
 		models = []string{"gpt-image-2.5-flare"}
 	}
+	var submitCookies string
+	if cf := os.Getenv("ADOBE_TEST_SUBCOOKIE"); cf != "" {
+		if b, err := os.ReadFile(cf); err == nil {
+			submitCookies = strings.TrimSpace(string(b))
+		}
+	}
 	for att, model := range models {
 		payloads := BuildImagePayloadCandidates(model, "a red apple", "1:1", "1K", nil)
 		body, _ := json.Marshal(payloads[0])
-		code, resp, serr := sess.SubmitSameClient(ctx, token, arp, "", buildSubmitNonce(token, "a red apple"), body)
+		code, resp, serr := sess.SubmitSameClient(ctx, token, arp, submitCookies, buildSubmitNonce(token, "a red apple"), body)
 		t.Logf("attempt %d(%s): %d %s err=%v", att, model, code, clip([]byte(resp), 200), serr)
 		if code == 200 {
 			return
