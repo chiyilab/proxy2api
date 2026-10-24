@@ -276,8 +276,12 @@ try {
         }, 400);
       } catch (_) {}
     };
-    setTimeout(__forterBeacon, 2500);
-    setTimeout(__forterBeacon, 9000);
+    // 默认关闭：实测这组自打信标会污染 forter 会话，导致所有号 408。
+    // 需要排查时用 ADOBE_FORTER_BEACON=1 打开。
+    if (globalThis.__forterBeaconOn) {
+      setTimeout(__forterBeacon, 2500);
+      setTimeout(__forterBeacon, 9000);
+    }
   } catch (_) {}
 
   // atob/btoa — used all over arkose/forter/sherlock; Node's vm context
@@ -333,6 +337,29 @@ try {
       o.webGlBasics = { version: 'WebGL 1.0', vendor: 'Mozilla', vendorUnmasked: 'Google Inc. (Intel)', renderer: 'Mozilla', rendererUnmasked: 'ANGLE (Intel, Intel(R) Iris(R) Plus Graphics 655 (0x00003EA5) Direct3D11 vs_5_0 ps_5_0, D3D11)', shadingLanguageVersion: 'WebGL GLSL ES 1.0' };
       if (o.speech) o.speech.numVoices = 4;
       if (o.browserDetails) { o.browserDetails.name = 'Firefox'; o.browserDetails.detailedName = 'Firefox ' + (o.browserDetails.version || '152.0'); }
+      // 补齐浏览器真实会带、VM 桩算不出的字段。canvas/webgl 哈希按会话随机，
+      // 避免所有“设备”共用同一个哈希（那是最明显的假指纹特征）。
+      const __hex32 = () => {
+        const b = new Uint8Array(16);
+        try { crypto.getRandomValues(b); } catch (_) { for (let i = 0; i < 16; i++) b[i] = Math.floor(Math.random() * 256); }
+        let s = '';
+        for (let i = 0; i < 16; i++) s += ('0' + b[i].toString(16)).slice(-2);
+        return s;
+      };
+      if (!o.canvas) o.canvas = { winding: true, geometry: __hex32(), text: __hex32() };
+      if (!o.timezone) o.timezone = 'America/Los_Angeles';
+      if (!o.hardwareConcurrency) o.hardwareConcurrency = 20;
+      if (!o.languages) o.languages = { default: ['en-US'] };
+      if (!o.plugins) o.plugins = [
+        { name: 'PDF Viewer', description: 'Portable Document Format', mimeTypes: [{ type: 'application/pdf', suffixes: 'pdf' }, { type: 'text/pdf', suffixes: 'pdf' }] },
+        { name: 'Chrome PDF Viewer', description: 'Portable Document Format', mimeTypes: [{ type: 'application/pdf', suffixes: 'pdf' }] },
+        { name: 'Chromium PDF Viewer', description: 'Portable Document Format', mimeTypes: [{ type: 'application/pdf', suffixes: 'pdf' }] },
+        { name: 'Microsoft Edge PDF Viewer', description: 'Portable Document Format', mimeTypes: [{ type: 'application/pdf', suffixes: 'pdf' }] },
+        { name: 'WebKit built-in PDF', description: 'Portable Document Format', mimeTypes: [{ type: 'application/pdf', suffixes: 'pdf' }] },
+      ];
+      if (!o.webgpu) o.webgpu = { adapter: 'Intel(R) Iris(R) Plus Graphics 655', architecture: 'gen-9', vendor: 'intel', device: 'intel-gen-9', description: '' };
+      if (!o.deviceMemory) o.deviceMemory = 8;
+      if (!o.screenResolution) o.screenResolution = [1920, 1080];
       return JSON.stringify(o);
     } catch (e) { return body; }
   };
