@@ -762,6 +762,17 @@ func chrome144Fingerprint() fingerprint {
 	}
 }
 
+// chrome150Fingerprint: tls-client 的默认/最新 Chrome 档，JA3/JA4 更贴近当前
+// 线上 Chrome；用于排查“TLS 指纹被识别”导致的 408。
+func chrome150Fingerprint() fingerprint {
+	return fingerprint{
+		profile:   profiles.Chrome_150,
+		userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
+		secCHUA:   `"Not(A:Brand";v="24", "Chromium";v="150", "Google Chrome";v="150"`,
+		platform:  `"Windows"`,
+	}
+}
+
 func acceptLang() string {
 	if v := strings.TrimSpace(os.Getenv("ADOBE_ACCEPT_LANG")); v != "" {
 		return v
@@ -775,6 +786,8 @@ func randomFingerprint() fingerprint {
 		return edgeFingerprint()
 	case "chrome":
 		return chrome144Fingerprint()
+	case "chrome150":
+		return chrome150Fingerprint()
 	}
 	return adobeFingerprints[rand.Intn(len(adobeFingerprints))]
 }
