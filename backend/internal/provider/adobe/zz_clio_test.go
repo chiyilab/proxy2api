@@ -24,7 +24,7 @@ func TestLiveClioDirect(t *testing.T) {
 	if err != nil {
 		t.Fatalf("exchange: %v", err)
 	}
-	data, meta, err := c.GenerateImage(ctx, ex.AccessToken, "", CredCookie(string(raw)), "firefly-image-3", "a red apple", "1:1", "2K", nil, true)
+	data, meta, err := c.GenerateImage(ctx, ex.AccessToken, "", CredCookie(string(raw)), "gpt-image-2.5-flare", "a red apple", "1:1", "2K", nil, true)
 	if err != nil {
 		t.Fatalf("clio gen: %v", err)
 	}

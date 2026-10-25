@@ -254,6 +254,24 @@ func (c *Client) GenerateImage(ctx context.Context, token, arp, cookie, modelID,
 		return c.generateClio(ctx, submitSess, pollSess, token, cookie, clioModelVersion(modelID), prompt, aspectRatio, resolution)
 	}
 
+	// 3p partner 通道下线:gpt-image 系一律绕行 firefly-3p(网关全量 408,
+	// a4/一致性/配额/IP 全部排除,是 Adobe↔OpenAI 链路侧故障)。直接进
+	// 原生通道,不再铸 arp 白等 40s。要重开:把下面的 disable3P 改 false。
+	const disable3P = true
+	if disable3P && !strings.HasPrefix(modelID, "firefly-image") {
+		// 先试 clio image3(免 arp、最快);不行再 image5(需要 arp 但纯 VM 能铸)。
+		if data, meta, cerr := c.generateClio(ctx, submitSess, pollSess, token, cookie, "image3_fast", prompt, aspectRatio, resolution); cerr == nil {
+			if meta == nil {
+				meta = map[string]any{}
+			}
+			meta["fallback"] = "firefly-image-3"
+			meta["requested_model"] = modelID
+			meta["reason"] = "3p-disabled"
+			return data, meta, nil
+		}
+		modelID = "firefly-image-5" // 复用 image5 通道继续往下走
+	}
+
 	var lastBody []byte
 	var lastErr error
 	// Firefly Image 5 原生通道：独立 host + 独立 schema(modelVersion="image5",

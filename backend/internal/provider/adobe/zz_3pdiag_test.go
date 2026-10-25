@@ -2,7 +2,6 @@ package adobe
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -54,21 +53,46 @@ func TestLive3pEndpoints(t *testing.T) {
 		resp.Body.Close()
 		t.Logf("%s -> %d %s", u, resp.StatusCode, clip(b, 400))
 	}
-	// POST 一个 modelVersion=2(gpt-image-2,昨天 07:16 也出过 200 的形态)
+	// 四档对照:arp × nonce 组合。x-nonce 是我们猜的 sha256(userID-prompt)——
+	// 可能真实请求根本不带这个头,或伪造 nonce 被判篡改。
 	body := `{"n":1,"seeds":[1],"output":{"storeInputs":true},"prompt":"a red apple","size":{"width":1024,"height":1024},"referenceBlobs":[],"caiClaimVersion":2,"modelSpecificPayload":{"size":"auto"},"modelId":"gpt-image","modelVersion":"2","generationMetadata":{"module":"text2image","submodule":"ff-image-generate"},"generationSettings":{"detailLevel":3}}`
-	req, _ := http.NewRequest(http.MethodPost, submitURL, strings.NewReader(body))
-	req = req.WithContext(ctx)
-	req.Header.Set("authorization", "Bearer "+strings.TrimSpace(ex.AccessToken))
-	req.Header.Set("x-api-key", "clio-playground-web")
-	req.Header.Set("content-type", "application/json")
-	req.Header.Set("origin", "https://firefly.adobe.com")
-	req.Header.Set("referer", "https://firefly.adobe.com/")
-	req.Header.Set("user-agent", sess.fp.userAgent)
-	resp, err := sess.client.Do(req)
-	if err != nil {
-		t.Fatalf("post: %v", err)
+	arp := ""
+	if f := os.Getenv("ADOBE_TEST_ARP_FROM"); f != "" {
+		if wb, _ := os.ReadFile(f); len(wb) > 0 {
+			arp = ARPFromCookie(string(wb))
+		}
 	}
-	b, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	fmt.Println("POST gpt-image-2:", resp.StatusCode, clip(b, 400))
+	for _, tc := range []struct {
+		name  string
+		arp   string
+		nonce string
+	}{
+		{"a4-arp+nononce", arp, ""},
+		{"a4-arp+fakenonce", arp, buildSubmitNonce(ex.AccessToken, "a red apple")},
+		{"noarp+nononce", "", ""},
+	} {
+		req, _ := http.NewRequest(http.MethodPost, submitURL, strings.NewReader(body))
+		req = req.WithContext(ctx)
+		req.Header.Set("authorization", "Bearer "+strings.TrimSpace(ex.AccessToken))
+		req.Header.Set("x-api-key", "clio-playground-web")
+		req.Header.Set("content-type", "application/json")
+		req.Header.Set("origin", "https://firefly.adobe.com")
+		req.Header.Set("referer", "https://firefly.adobe.com/")
+		req.Header.Set("user-agent", sess.fp.userAgent)
+		if tc.arp != "" {
+			req.Header.Set("x-arp-session-id", tc.arp)
+		}
+		if tc.nonce != "" {
+			req.Header.Set("x-nonce", tc.nonce)
+		}
+		resp, err := sess.client.Do(req)
+		if err != nil {
+			t.Logf("%s -> ERR %v", tc.name, err)
+			continue
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		t.Logf("%s -> %d %s", tc.name, resp.StatusCode, clip(b, 300))
+		time.Sleep(3 * time.Second)
+	}
 }
