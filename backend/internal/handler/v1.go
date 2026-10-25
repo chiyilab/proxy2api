@@ -847,31 +847,9 @@ func (v1 *V1) runAccount(ctx context.Context, c *fun.RouteCtx, account *store.Pr
 		return "", false, errors.New("上游未返回产物")
 	}
 	if account.Provider == "adobe" {
-		blobs := make([]adobe.Blob, 0, len(refs))
-		for _, r := range refs {
-			blobs = append(blobs, adobe.Blob{MIME: r.MIME, Data: r.Data})
-		}
-		ratio := ""
-		if d.Ratio != nil {
-			ratio = *d.Ratio
-		}
-		data, mime, err := service.Adobe().Generate(ctx, adobe.AccountRuntime{
-			ID: account.ID, Cookie: cred, Proxy: proxy,
-			WorkDir: service.AdobeWorkDir(v1.Cfg),
-		}, model, d.Prompt, ratio, d.Quality, blobs)
-		if err != nil {
-			kind_, _ := service.AdobeClassify(err)
-			return "", kind_ == "retry", err
-		}
-		ext := "png"
-		for e, m := range extMime {
-			if m == mime {
-				ext = e
-				break
-			}
-		}
-		res, serr := v1.storeResult(ctx, c, string(data), ext, mime)
-		return res, false, serr
+		// adobe 渠道已下线（3p partner 网关全量 408,免费号 UI 已不显示
+		// 合作模型)。保留代码,调度层直接拒,等上游恢复再开。
+		return "", false, errors.New("adobe 渠道已停用")
 	}
 	p := &chatgpt.Client{}
 	switch kind {

@@ -140,7 +140,6 @@ const providerTabs = [
 const addProviders = [
   { value: 'openai', label: 'OpenAI（ChatGPT）' },
   { value: 'aistudio', label: 'AI Studio（Google Cookie）' },
-  { value: 'adobe', label: 'Adobe（Firefly Cookie）' },
 ]
 const credentialPlaceholder = computed(() => ({
   aistudio: '每行一条 Google Cookie（浏览器 F12 复制 aistudio.google.com 的 Cookie 头）',
