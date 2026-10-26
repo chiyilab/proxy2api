@@ -779,7 +779,7 @@ func (v1 *V1) runAccount(ctx context.Context, c *fun.RouteCtx, account *store.Pr
 		if d.Ratio != nil {
 			ratio = *d.Ratio
 		}
-		data, mime, err := service.FlowVideo(ctx, v1.Q, cred, account.Name, model, d.Prompt, duration, ratio, refs)
+		data, mime, err := service.FlowVideo(ctx, v1.Q, account.ID, cred, account.Name, model, d.Prompt, duration, ratio, refs)
 		if err != nil {
 			return "", true, err
 		}

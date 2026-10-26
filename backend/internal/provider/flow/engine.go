@@ -179,6 +179,37 @@ func (e *Engine) ensureToken(ctx context.Context, cookie, email string) (int64, 
 	return created.Token.ID, nil
 }
 
+// Credits 读取引擎侧该账号的 Flow 积分（VideoFX credits），用于额度列展示。
+func (e *Engine) Credits(ctx context.Context, email string) (int, error) {
+	if strings.TrimSpace(email) == "" {
+		return 0, errors.New("flow: email 为空")
+	}
+	session, err := e.adminLogin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, e.BaseURL+"/api/tokens", nil)
+	req.AddCookie(&http.Cookie{Name: "admin_session", Value: session})
+	resp, err := e.HTTP.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	var tokens []map[string]any
+	if err := json.Unmarshal(raw, &tokens); err != nil {
+		return 0, err
+	}
+	for _, t := range tokens {
+		if strings.EqualFold(fmt.Sprint(t["email"]), email) {
+			if c, ok := t["credits"].(float64); ok {
+				return int(c), nil
+			}
+		}
+	}
+	return 0, errors.New("flow: 引擎侧没有该账号")
+}
+
 func (e *Engine) adminLogin(ctx context.Context) (string, error) {
 	body, _ := json.Marshal(map[string]string{"username": e.Admin, "password": e.Password})
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, e.BaseURL+"/api/admin/login", bytes.NewReader(body))

@@ -153,7 +153,8 @@ func pushCaptchaConfig(ctx context.Context, baseURL, admin, passwd, key string) 
 }
 
 // FlowVideo 用账号池里的 Google cookie 生成视频，返回 mp4 数据。
-func FlowVideo(ctx context.Context, q *store.Queries, cookie, email, model, prompt string, duration int64, ratio string, refs []dto.RefData) ([]byte, string, error) {
+// accountID 用于生成后把引擎里的 Flow 积分回写到账号额度列。
+func FlowVideo(ctx context.Context, q *store.Queries, accountID int64, cookie, email, model, prompt string, duration int64, ratio string, refs []dto.RefData) ([]byte, string, error) {
 	engineURL, engineKey, _, admin, passwd := flowConfig(ctx, q)
 	engine := flow.NewEngine(engineURL, engineKey, admin, passwd)
 	opts := flow.Options{AspectRatio: ratio}
@@ -176,6 +177,11 @@ func FlowVideo(ctx context.Context, q *store.Queries, cookie, email, model, prom
 	})
 	if err != nil {
 		return nil, "", err
+	}
+	// 生成成功后刷新 Flow 积分（额度列展示的就是它）
+	if credits, cerr := engine.Credits(ctx, email); cerr == nil {
+		c := int64(credits)
+		_, _ = q.SyncAccountQuota(ctx, store.SyncAccountQuotaParams{ID: accountID, QuotaRemaining: &c})
 	}
 	data, mime, err := downloadFlowVideo(ctx, res.VideoURL)
 	if err != nil {
