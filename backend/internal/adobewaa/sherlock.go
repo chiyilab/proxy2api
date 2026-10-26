@@ -224,16 +224,18 @@ func firstNonEmpty(values ...string) string {
 
 // normalizeForterGrade:ftr 布局 <dev>_<ms>_<pid>_<grade>_<ver>_<pow>_tt。
 // 默认**不动**评级：token 由 forter 签发，改写评级可能破坏签名自洽（实测
-// 强制 a4 后一律 408）。只有显式设 ADOBE_FORCE_GRADE=1 时才归一。
+// 强制 a4 后一律 408）。ADOBE_FORCE_GRADE 可指定要写入的字面评级
+// （例如线上成功 ARP 的 "UDF43-m4"），用于对齐实验。
 func normalizeForterGrade(ftr string) string {
-	if os.Getenv("ADOBE_FORCE_GRADE") == "" {
+	want := os.Getenv("ADOBE_FORCE_GRADE")
+	if want == "" {
 		return ftr
 	}
 	parts := strings.Split(ftr, "_")
-	if len(parts) < 6 || !strings.HasSuffix(parts[5], "-v2") {
+	if len(parts) < 6 {
 		return ftr
 	}
-	parts[3] = "UDF43-mnf-a4"
+	parts[3] = want
 	return strings.Join(parts, "_")
 }
 
