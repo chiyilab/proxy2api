@@ -268,7 +268,11 @@ func flowDirectVideo(ctx context.Context, q *store.Queries, accountID int64, coo
 	if captchaKey == "" {
 		return nil, "", errors.New("flow: 未配置 CapMonster key")
 	}
+	// 打码与提交必须同一出口 IP：reCAPTCHA token 与求解 IP 绑定，
+	// 提交走 upstream_proxy，打码也经同一代理取 token，否则判 UNUSUAL_ACTIVITY。
+	proxy, _ := ResolveUpstreamProxy(ctx, q)
 	captcha := flow.NewCapMonster(captchaKey, "")
+	captcha.Proxy = proxy
 	aspect := "LANDSCAPE"
 	if strings.TrimSpace(ratio) == "9:16" {
 		aspect = "PORTRAIT"
@@ -276,7 +280,7 @@ func flowDirectVideo(ctx context.Context, q *store.Queries, accountID int64, coo
 	data, mime, err := flow.Generate(ctx, flow.DirectRequest{
 		Cookie: flowCookieHeader(cookie, "https://flow.google.com/"),
 		Email:  email, Model: model, Prompt: prompt,
-		Aspect: aspect, Duration: int(duration), Captcha: captcha,
+		Aspect: aspect, Duration: int(duration), Captcha: captcha, Proxy: proxy,
 	})
 	if err != nil {
 		return nil, "", err

@@ -29,6 +29,7 @@ type CapMonster struct {
 	PageURL  string
 	MinScore float64
 	Proxy    string // host:port 或 host:port:user:pass
+	UA       string // 要求打码侧使用的 UA，与提交 UA 保持一致
 	HTTP     *http.Client
 }
 
@@ -59,17 +60,19 @@ func (c *CapMonster) Solve(ctx context.Context, action string) (string, string, 
 	if strings.TrimSpace(action) == "" {
 		action = "VIDEO_GENERATION"
 	}
-	taskType := "RecaptchaV3TaskProxyless"
+	// Flow 用的是 reCAPTCHA Enterprise：普通 v3 token 会被判 UNUSUAL_ACTIVITY，
+	// isEnterprise=true 走 Enterprise 求解（capmonster 把两类型合并处理）。
 	task := map[string]any{
-		"type":       taskType,
-		"websiteURL": c.PageURL,
-		"websiteKey": c.SiteKey,
-		"pageAction": action,
-		"minScore":   c.MinScore,
+		"type":         "RecaptchaV3TaskProxyless",
+		"websiteURL":   c.PageURL,
+		"websiteKey":   c.SiteKey,
+		"pageAction":   action,
+		"isEnterprise": true,
 	}
-	if proxy := strings.TrimSpace(c.Proxy); proxy != "" {
-		task["type"] = "RecaptchaV3Task"
-		task["proxy"] = proxy
+	// 指定求解 UA：token 校验要求打码 UA 与提交 UA 一致，
+	// solution.userAgent 可能缺省，由调用方决定。
+	if c.UA != "" {
+		task["userAgent"] = c.UA
 	}
 	create := map[string]any{
 		"clientKey": c.APIKey,
@@ -79,12 +82,13 @@ func (c *CapMonster) Solve(ctx context.Context, action string) (string, string, 
 		TaskID   int64  `json:"taskId"`
 		ErrorID  int    `json:"errorId"`
 		ErrorMsg string `json:"errorDescription"`
+		ErrCode  string `json:"errorCode"`
 	}
 	if err := c.post(ctx, "/createTask", create, &created); err != nil {
 		return "", "", err
 	}
 	if created.ErrorID != 0 || created.TaskID == 0 {
-		return "", "", fmt.Errorf("capmonster createTask: %s", created.ErrorMsg)
+		return "", "", fmt.Errorf("capmonster createTask: %s %s", created.ErrCode, created.ErrorMsg)
 	}
 	deadline := time.Now().Add(120 * time.Second)
 	for time.Now().Before(deadline) {
@@ -109,7 +113,11 @@ func (c *CapMonster) Solve(ctx context.Context, action string) (string, string, 
 			return "", "", fmt.Errorf("capmonster getTaskResult: %s", res.ErrorMsg)
 		}
 		if strings.EqualFold(res.Status, "ready") && res.Solution.Token != "" {
-			return res.Solution.Token, res.Solution.UA, nil
+			ua := res.Solution.UA
+			if ua == "" {
+				ua = c.UA
+			}
+			return res.Solution.Token, ua, nil
 		}
 	}
 	return "", "", errors.New("capmonster: 打码超时")

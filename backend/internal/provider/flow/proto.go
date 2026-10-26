@@ -3,10 +3,12 @@ package flow
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	fhttp "github.com/bogdanfinn/fhttp"
 	tls_client "github.com/bogdanfinn/tls-client"
@@ -218,11 +220,14 @@ func (c *ProtoClient) SubmitVideoText(ctx context.Context, body map[string]any) 
 	return resp.StatusCode, string(raw), nil
 }
 
-// NewBatchID 生成一个 UUIDv4 形态的 batchId。
+// NewBatchID 生成随机 UUIDv4（上游每次请求都用真随机 uuid，重复值会被风控）。
 func NewBatchID() string {
-	b := make([]byte, 16)
-	for i := range b {
-		b[i] = byte((i*37 + 11) & 0xff)
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		now := time.Now().UnixNano()
+		for i := range b {
+			b[i] = byte(now >> (i % 8 * 8))
+		}
 	}
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80

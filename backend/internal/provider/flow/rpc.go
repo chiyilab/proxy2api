@@ -274,8 +274,8 @@ func BuildVideoTextArgument(projectID, prompt, modelKey, aspect, recaptcha, sess
 	case "SQUARE", "1:1":
 		aspectValue = 0
 	}
-	// 对齐真实抓包：promptMessage = [null, null, [["提示词"]]]
-	promptMessage := []any{nil, nil, []any{[]any{prompt}}}
+	// 对齐真实抓包：promptMessage = [null, null, [[["提示词"]]]]
+	promptMessage := []any{nil, nil, []any{[]any{[]any{prompt}}}}
 	metadata := []any{nil, nil, nil, nil, sessionID, strings.ToUpper(NewBatchID())}
 	request := []any{
 		promptMessage,
@@ -331,6 +331,17 @@ func BatchPayload(frames []any, rpcID string) (any, error) {
 				continue
 			}
 			s, _ := row[2].(string)
+			if s == "" {
+				// wrb.fr 负载为空 + row[5] 带错误详情 = RPC 级拒绝。
+				// 形如 [7,null,[["type.googleapis.com/google.rpc.ErrorInfo",["PUBLIC_ERROR_XXX"]]]]
+				if len(row) > 5 && row[5] != nil {
+					if reason := rpcErrorReason(row[5]); reason != "" {
+						return nil, fmt.Errorf("flow: RPC %s 被拒绝: %s", rpcID, reason)
+					}
+					return nil, fmt.Errorf("flow: RPC %s 被拒绝: code=%v", rpcID, row[5])
+				}
+				return nil, fmt.Errorf("flow: RPC %s 返回空负载", rpcID)
+			}
 			var payload any
 			if err := json.Unmarshal([]byte(s), &payload); err != nil {
 				return nil, errors.New("flow: batchexecute 内层负载不是 JSON")
@@ -339,4 +350,14 @@ func BatchPayload(frames []any, rpcID string) (any, error) {
 		}
 	}
 	return nil, fmt.Errorf("flow: batchexecute 没有 %s 的负载帧", rpcID)
+}
+
+// rpcErrorReason 从 wrb.fr 错误详情里提取 PUBLIC_ERROR_* 原因串。
+func rpcErrorReason(v any) string {
+	re := regexp.MustCompile(`PUBLIC_ERROR_[A-Z_]+`)
+	b, _ := json.Marshal(v)
+	if m := re.Find(b); len(m) > 0 {
+		return string(m)
+	}
+	return ""
 }
