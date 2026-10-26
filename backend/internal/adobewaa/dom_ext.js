@@ -1352,7 +1352,19 @@
       const bytes = data instanceof ArrayBuffer ? new Uint8Array(data)
         : ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
         : new Uint8Array(0);
-      return Promise.resolve(host.subtleDigest(typeof algo === 'string' ? algo : algo && algo.name, bytes));
+      let hex = '';
+      for (let i = 0; i < bytes.length; i++) hex += ('0' + bytes[i].toString(16)).slice(-2);
+      try {
+        const out = host.subtleDigest(String(typeof algo === 'string' ? algo : (algo && algo.name) || 'SHA-256'), hex);
+        if (typeof out === 'string') {
+          const buf = new Uint8Array(out.length / 2);
+          for (let i = 0; i < buf.length; i++) buf[i] = parseInt(out.substr(i * 2, 2), 16);
+          return Promise.resolve(buf.buffer);
+        }
+      } catch (e) {
+        try { globalThis.__fortLog('subtle.digest err ' + String(e).slice(0, 200)); } catch (_) {}
+      }
+      return Promise.resolve(new ArrayBuffer(0));
     },
     'SubtleCrypto.sign': () => Promise.resolve(new ArrayBuffer(32)),
     'SubtleCrypto.verify': () => Promise.resolve(true),

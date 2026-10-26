@@ -3,7 +3,11 @@ package adobewaa
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha1"
+	"crypto/sha256"
+	"crypto/sha512"
 	_ "embed"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -223,6 +227,34 @@ func (state *hostState) installRealmHost(vm *goja.Runtime, realm string, createI
 			state.registry.trusted[object] = call.Argument(1).String()
 		}
 		return goja.Undefined()
+	})
+	// WebCrypto digest：FingerprintJS 用 SHA-256 给请求/响应算哈希，桩返回空
+	// 会让 agent 判响应非法（Client timeout）。入参/出参都用 hex。
+	_ = input.Set("subtleDigest", func(call goja.FunctionCall) goja.Value {
+		algo := strings.ToUpper(call.Argument(0).String())
+		data, err := hex.DecodeString(call.Argument(1).String())
+		if err != nil {
+			panic(vm.ToValue(err.Error()))
+		}
+		var sum []byte
+		switch {
+		case strings.Contains(algo, "SHA-256"):
+			h := sha256.Sum256(data)
+			sum = h[:]
+		case strings.Contains(algo, "SHA-384"):
+			h := sha512.Sum384(data)
+			sum = h[:]
+		case strings.Contains(algo, "SHA-512"):
+			h := sha512.Sum512(data)
+			sum = h[:]
+		case strings.Contains(algo, "SHA-1"):
+			h := sha1.Sum(data)
+			sum = h[:]
+		default:
+			h := sha256.Sum256(data)
+			sum = h[:]
+		}
+		return vm.ToValue(hex.EncodeToString(sum))
 	})
 	// WebCrypto AES-GCM：goja 没有实现，FingerprintJS 的 /arp/v2/fpapi 响应
 	// 是 AES-GCM 密文，必须真解密才能拿到 visitorId。入参/出参都用 hex 字符串。
