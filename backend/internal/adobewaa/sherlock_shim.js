@@ -918,22 +918,59 @@ try {
         } catch (_) {}
       }
     };
+    // 拟人鼠标轨迹：贝塞尔路径 + 加减速 + 停顿 + 微抖动。
+    // 之前是正弦+均匀随机，采样间隔固定、方向变化过于平滑，forter 的
+    // motion 项会判成脚本（m=nf）。真手轨迹有冲刺段、减速段和停顿。
+    const __bez = (p0, p1, p2, p3, t) => {
+      const u = 1 - t;
+      return u * u * u * p0 + 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t * p3;
+    };
+    const __ease = (t) => 0.5 - Math.cos(Math.PI * t) / 2;
+    let __path = null, __pi = 0, __pause = 0;
+    const __newPath = () => {
+      const x0 = __mx, y0 = __my;
+      const x3 = 120 + Math.random() * 1700, y3 = 80 + Math.random() * 800;
+      const cx1 = x0 + (x3 - x0) * (0.2 + Math.random() * 0.3) + (Math.random() * 200 - 100);
+      const cy1 = y0 + (y3 - y0) * (0.2 + Math.random() * 0.3) + (Math.random() * 160 - 80);
+      const cx2 = x0 + (x3 - x0) * (0.6 + Math.random() * 0.3) + (Math.random() * 200 - 100);
+      const cy2 = y0 + (y3 - y0) * (0.6 + Math.random() * 0.3) + (Math.random() * 160 - 80);
+      const n = 12 + Math.floor(Math.random() * 22);
+      __path = { x0, y0, cx1, cy1, cx2, cy2, x3, y3, n };
+      __pi = 0;
+    };
     const __tick = () => {
       try {
         __step++;
-        __mx += (Math.random() * 60 - 30) | 0; __my += (Math.random() * 50 - 25) | 0;
-        __mx = Math.max(0, Math.min(2560, __mx)); __my = Math.max(0, Math.min(1400, __my));
-        __fireUI('mousemove', { clientX: __mx, clientY: __my, screenX: __mx, screenY: __my, pageX: __mx, pageY: __my, movementX: (Math.random() * 20 - 10) | 0, movementY: (Math.random() * 20 - 10) | 0, buttons: 0 });
-        __fireUI('pointermove', { clientX: __mx, clientY: __my, pointerType: 'mouse', isPrimary: true });
-        if (__step % 9 === 0) { __fireUI('mousedown', { clientX: __mx, clientY: __my, button: 0, buttons: 1 }); __fireUI('mouseup', { clientX: __mx, clientY: __my, button: 0, buttons: 0 }); __fireUI('click', { clientX: __mx, clientY: __my, button: 0 }); }
-        if (__step % 7 === 0) __fireUI('wheel', { clientX: __mx, clientY: __my, deltaY: 120, deltaMode: 0 });
-        if (__step % 11 === 0) __fireUI('scroll', {});
-        if (__step % 13 === 0) __fireUI('keydown', { key: 'a', code: 'KeyA', keyCode: 65, which: 65 }) || __fireUI('keyup', { key: 'a', code: 'KeyA', keyCode: 65, which: 65 });
-        if (__step % 5 === 0) __fireUI('focus', {}) || __fireUI('blur', {});
+        let delay = 14 + Math.random() * 26;
+        if (__pause > 0) {
+          __pause--;
+          delay = 120 + Math.random() * 380;
+        } else {
+          if (!__path || __pi >= __path.n) { __newPath(); if (Math.random() < 0.18) __pause = 1 + Math.floor(Math.random() * 3); }
+          const p = __path;
+          const t = __ease(__pi / p.n);
+          const nx = __bez(p.x0, p.cx1, p.cx2, p.x3, t) + (Math.random() * 2.4 - 1.2);
+          const ny = __bez(p.y0, p.cy1, p.cy2, p.y3, t) + (Math.random() * 2.4 - 1.2);
+          const dx = Math.round(nx - __mx), dy = Math.round(ny - __my);
+          __mx = Math.round(nx); __my = Math.round(ny);
+          __pi++;
+          __fireUI('mousemove', { clientX: __mx, clientY: __my, screenX: __mx, screenY: __my, pageX: __mx, pageY: __my, movementX: dx, movementY: dy, buttons: 0 });
+          __fireUI('pointermove', { clientX: __mx, clientY: __my, pointerType: 'mouse', isPrimary: true });
+          // 偶尔悬停后点击（不是每次都点）
+          if (__pi === p.n && Math.random() < 0.22) {
+            __fireUI('mousedown', { clientX: __mx, clientY: __my, button: 0, buttons: 1 });
+            setTimeout(() => { try { __fireUI('mouseup', { clientX: __mx, clientY: __my, button: 0, buttons: 0 }); __fireUI('click', { clientX: __mx, clientY: __my, button: 0 }); } catch (_) {} }, 40 + Math.random() * 90);
+          }
+        }
+        if (__step % 17 === 0) __fireUI('wheel', { clientX: __mx, clientY: __my, deltaY: 80 + Math.round(Math.random() * 200), deltaMode: 0 });
+        if (__step % 23 === 0) __fireUI('scroll', {});
+        if (__step % 31 === 0) { __fireUI('keydown', { key: 'a', code: 'KeyA', keyCode: 65, which: 65 }); setTimeout(() => __fireUI('keyup', { key: 'a', code: 'KeyA', keyCode: 65, which: 65 }), 60 + Math.random() * 120); }
+        setTimeout(__tick, delay);
+        return;
       } catch (_) {}
       setTimeout(__tick, 700 + Math.random() * 900);
     };
-    setTimeout(__tick, 800);
+    setTimeout(__tick, 500);
     // forter flushes its event buffer on page lifecycle transitions — fire
     // visibilitychange/pagehide/beforeunload repeatedly so cdn3/events posts
     const __flush = () => {
