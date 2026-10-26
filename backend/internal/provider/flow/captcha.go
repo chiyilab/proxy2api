@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
@@ -67,13 +68,12 @@ func (c *CapMonster) Solve(ctx context.Context, action string) (string, string, 
 		"websiteURL":   c.PageURL,
 		"websiteKey":   c.SiteKey,
 		"pageAction":   action,
-		"isEnterprise": true,
+		"isEnterprise": os.Getenv("CAPMONSTER_ENTERPRISE") == "1",
 	}
 	// 指定求解 UA：token 校验要求打码 UA 与提交 UA 一致，
 	// solution.userAgent 可能缺省，由调用方决定。
 	if c.UA != "" {
-		task["userAgent"] = c.UA
-	}
+		task["userAgent"] = c.UA	}
 	create := map[string]any{
 		"clientKey": c.APIKey,
 		"task":      task,
@@ -144,3 +144,6 @@ func (c *CapMonster) post(ctx context.Context, path string, payload any, out any
 	}
 	return json.Unmarshal(raw, out)
 }
+
+// SetPageURL 由调用方注入当前项目页地址（reCAPTCHA 绑定 URL）。
+func (x *CapMonster) SetPageURL(u string) { x.PageURL = u }

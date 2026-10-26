@@ -107,7 +107,7 @@ func (c *ProtoClient) bootstrapOnce(ctx context.Context, path string) (*bootstra
 	req.Header.Set("Referer", flowAPIBase+"/")
 	req.Header.Set("User-Agent", ua)
 	req.Header.Set("Cookie", c.cookie)
-	resp, err := c.http.Do(req)
+	resp, err := c.doWithCookies(req)
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +166,7 @@ func (c *ProtoClient) MintSession(ctx context.Context, info *bootstrapInfo) erro
 		req.Header.Set("Referer", flowAPIBase+"/")
 		req.Header.Set("User-Agent", ua)
 		req.Header.Set("Cookie", c.cookie)
-		resp, err := c.http.Do(req)
+		resp, err := c.doWithCookies(req)
 		if err != nil {
 			return err
 		}
@@ -234,7 +234,7 @@ func (c *ProtoClient) CallRPC(ctx context.Context, info *bootstrapInfo, sourcePa
 		c.decorate(req)
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
 		req.Header.Set("x-same-domain", "1")
-		resp, err := c.http.Do(req)
+		resp, err := c.doWithCookies(req)
 		if err != nil {
 			return "", 0, err
 		}
@@ -275,7 +275,7 @@ func BuildVideoTextArgument(projectID, prompt, modelKey, aspect, recaptcha, sess
 	case "SQUARE", "1:1":
 		aspectValue = 0
 	}
-	// 对齐真实抓包：promptMessage = [null, null, [[["提示词"]]]]
+	// 真实抓包：promptMessage = [null, null, [[["提示词"]]]]
 	promptMessage := []any{nil, nil, []any{[]any{[]any{prompt}}}}
 	metadata := []any{nil, nil, nil, nil, sessionID, strings.ToUpper(NewBatchID())}
 	request := []any{

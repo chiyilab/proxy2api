@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"time"
 
@@ -41,25 +42,118 @@ type ProtoClient struct {
 	// ua 必须与打码返回的 UA 一致：reCAPTCHA v3 会校验 UA，不一致直接判异常。
 	ua      string
 	rotated []RotatedCookie
+	// jar 保存可变 cookie（PSIDTS/PSIDCC 会随响应轮转），nil 时懒加载自 c.cookie
+	jar map[string]string
 }
 
 // SetUserAgent 设置本次会话使用的 UA（打码后调用）。
+// TLS 指纹必须跟 UA 同版本：UA=Chrome/149 而 TLS=Chrome_144 会被 reCAPTCHA
+// 判成异常（UNUSUAL_ACTIVITY），所以这里按大版本重建客户端。
 func (c *ProtoClient) SetUserAgent(ua string) {
-	if strings.TrimSpace(ua) != "" {
-		c.ua = ua
+	if strings.TrimSpace(ua) == "" {
+		return
+	}
+	c.ua = ua
+	if h, err := newTLSClient(c.proxy, profileForUA(ua)); err == nil {
+		c.http = h
 	}
 }
 
-// NewProtoClient 用账号 cookie 构造协议客户端。
-func NewProtoClient(cookie, email, proxy string) (*ProtoClient, error) {
+// cookieMap 把 cookie 头解析成 map，便于随响应轮转更新。
+func (c *ProtoClient) cookieMap() map[string]string {
+	if c.jar == nil {
+		c.jar = map[string]string{}
+		for _, part := range strings.Split(c.cookie, ";") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			if k, v, ok := strings.Cut(part, "="); ok {
+				c.jar[strings.TrimSpace(k)] = v
+			}
+		}
+	}
+	return c.jar
+}
+
+// cookieHeader 把 jar 还原成 Cookie 头（按 key 排序，保持稳定）。
+func (c *ProtoClient) cookieHeader() string {
+	jar := c.cookieMap()
+	keys := make([]string, 0, len(jar))
+	for k := range jar {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, k+"="+jar[k])
+	}
+	return strings.Join(parts, "; ")
+}
+
+// syncCookies 把响应里下发的 cookie（PSIDTS/PSIDCC/SIDCC 会轮转）合并回 jar。
+// 不合并的话每次请求都带着过期快照，Flow 会一直判 UNUSUAL_ACTIVITY。
+func (c *ProtoClient) syncCookies(resp *fhttp.Response) {
+	if resp == nil {
+		return
+	}
+	jar := c.cookieMap()
+	changed := false
+	for _, ck := range resp.Cookies() {
+		if ck.Name == "" || ck.Value == "" {
+			continue
+		}
+		if jar[ck.Name] != ck.Value {
+			jar[ck.Name] = ck.Value
+			changed = true
+		}
+	}
+	if changed {
+		c.cookie = c.cookieHeader()
+	}
+}
+
+// profileForUA 选不超过 UA 大版本、且最接近的 tls-client 档案。
+func profileForUA(ua string) profiles.ClientProfile {
+	major := 0
+	for _, r := range chromeMajor(ua) {
+		if r < '0' || r > '9' {
+			break
+		}
+		major = major*10 + int(r-'0')
+	}
+	switch {
+	case major >= 150:
+		return profiles.Chrome_150
+	case major >= 146:
+		return profiles.Chrome_146
+	case major >= 144:
+		return profiles.Chrome_144
+	case major >= 133:
+		return profiles.Chrome_133
+	case major >= 131:
+		return profiles.Chrome_131
+	case major >= 124:
+		return profiles.Chrome_124
+	default:
+		return profiles.Chrome_120
+	}
+}
+
+func newTLSClient(proxy string, profile profiles.ClientProfile) (tls_client.HttpClient, error) {
 	opts := []tls_client.HttpClientOption{
 		tls_client.WithTimeoutSeconds(120),
-		tls_client.WithClientProfile(profiles.Chrome_144),
+		tls_client.WithClientProfile(profile),
 	}
 	if proxy != "" {
 		opts = append(opts, tls_client.WithProxyUrl(proxy))
 	}
-	h, err := tls_client.NewHttpClient(tls_client.NewNoopLogger(), opts...)
+	return tls_client.NewHttpClient(tls_client.NewNoopLogger(), opts...)
+}
+
+// NewProtoClient 用账号 cookie 构造协议客户端。
+func NewProtoClient(cookie, email, proxy string) (*ProtoClient, error) {
+	h, err := newTLSClient(proxy, profiles.Chrome_144)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +269,7 @@ func (c *ProtoClient) CheckSession(ctx context.Context) (int, string, error) {
 		return 0, "", err
 	}
 	c.decorate(req)
-	resp, err := c.http.Do(req)
+	resp, err := c.doWithCookies(req)
 	if err != nil {
 		return 0, "", err
 	}
@@ -231,7 +325,7 @@ func (c *ProtoClient) SubmitVideoText(ctx context.Context, body map[string]any) 
 	}
 	c.decorate(req)
 	req.Header.Set("x-goog-api-key", "AIzaSyBGb5fGAyC-pRcRU6MUHb__b_vKha71HRE")
-	resp, err := c.http.Do(req)
+	resp, err := c.doWithCookies(req)
 	if err != nil {
 		return 0, "", err
 	}
@@ -255,3 +349,13 @@ func NewBatchID() string {
 }
 
 var _ = strings.TrimSpace
+
+// doWithCookies 发请求并把响应下发的 cookie 合并回 jar（PSIDTS 会轮转）。
+func (c *ProtoClient) doWithCookies(req *fhttp.Request) (*fhttp.Response, error) {
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	c.syncCookies(resp)
+	return resp, nil
+}

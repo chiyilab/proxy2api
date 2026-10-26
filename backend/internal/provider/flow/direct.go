@@ -21,7 +21,7 @@ type DirectRequest struct {
 	Aspect    string // LANDSCAPE / PORTRAIT
 	Duration  int
 	ProjectID string // 已有项目可直接传；为空则新建
-	Captcha   *CapMonster
+	Captcha   CaptchaSolver
 	HasImages bool // 参考图模式（调用方需先把图上传成 media，暂未实现）
 }
 
@@ -56,9 +56,8 @@ func Generate(ctx context.Context, req DirectRequest) ([]byte, string, error) {
 	if captcha == nil {
 		return nil, "", errors.New("flow: 缺少打码器")
 	}
-	captcha.PageURL = "https://flow.google.com/project/" + projectID
-	if captcha.UA == "" {
-		captcha.UA = flowUserAgent
+	if ps, ok := captcha.(interface{ SetPageURL(string) }); ok {
+		ps.SetPageURL("https://flow.google.com/project/" + projectID)
 	}
 	token, ua, err := captcha.Solve(ctx, "VIDEO_GENERATION")
 	if err != nil {
