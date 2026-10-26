@@ -169,7 +169,20 @@ func (s *AccountSvc) AdminList(d dto.AccountListDto) (dto.AccountListView, error
 	end := min(start+size, total)
 	out := make([]dto.AccountView, 0, end-start)
 	for _, a := range filtered[start:end] {
-		out = append(out, s.viewOf(a))
+		v := s.viewOf(a)
+		// Google 账号的额度列展示 Flow 积分：列表时直接向引擎读一次，
+		// 不依赖导入探测（引擎未启动时保持“—”）。
+		if a.Provider == "aistudio" && a.QuotaRemaining == nil && a.Name != "" {
+			cctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			credits, cerr := FlowCredits(cctx, s.DB.Q, a.Name)
+			cancel()
+			if cerr == nil {
+				c := int64(credits)
+				v.QuotaRemaining = &c
+				_, _ = s.DB.Q.SyncAccountQuota(context.Background(), store.SyncAccountQuotaParams{ID: a.ID, QuotaRemaining: &c})
+			}
+		}
+		out = append(out, v)
 	}
 	return dto.AccountListView{Total: total, Accounts: out}, nil
 }
