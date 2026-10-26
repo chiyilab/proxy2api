@@ -363,6 +363,20 @@ try {
       };
       if (!o.canvas) o.canvas = { winding: true, geometry: __hex32(), text: __hex32() };
       if (!o.timezone) o.timezone = (globalThis.__vmTZ || 'Asia/Shanghai');
+      // 必须和 realm 里 navigator/screen 的实时值一致：BFP 与 JS 探测两套值
+      // 对不上（例如 BFP 写 20 核/1920×1080，navigator 却是 16 核/2560×1440）
+      // 是最容易被抓的指纹矛盾。
+      try {
+        const nav = globalThis.navigator || {};
+        const scr = globalThis.screen || {};
+        if (!o.hardwareConcurrency && nav.hardwareConcurrency) o.hardwareConcurrency = nav.hardwareConcurrency;
+        if (!o.deviceMemory && nav.deviceMemory) o.deviceMemory = nav.deviceMemory;
+        if (!o.screenResolution && scr.width && scr.height) o.screenResolution = [scr.width, scr.height];
+        if (!o.colorDepth && scr.colorDepth) o.colorDepth = scr.colorDepth;
+        if (!o.languages && nav.languages && nav.languages.length) o.languages = { default: Array.from(nav.languages) };
+        if (!o.platform && nav.platform) o.platform = nav.platform;
+        if (!o.vendor && nav.vendor) o.vendor = nav.vendor;
+      } catch (_) {}
       if (!o.hardwareConcurrency) o.hardwareConcurrency = 20;
       if (!o.languages) o.languages = { default: ['en-US'] };
       if (!o.plugins) o.plugins = [
