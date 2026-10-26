@@ -15,13 +15,14 @@ import (
 )
 
 // Flow 前端 RPC（batchexecute）。生成视频实际走这条路：
-//   GET  /project/{id}                         取 bl=boq_labs-ai-sandbox-frontend_xxx 和 "FdrFJe":"sid"
-//   POST /_/AiSandboxAngularFrontend/data/batchexecute?rpcids=..&source-path=..&bl=..&f.sid=..&_reqid=..&rt=c
-//    body f.req=[[[rpcid, <argument json>, null, "generic"]]]（form-urlencoded）
+//
+//	GET  /project/{id}                         取 bl=boq_labs-ai-sandbox-frontend_xxx 和 "FdrFJe":"sid"
+//	POST /_/AiSandboxAngularFrontend/data/batchexecute?rpcids=..&source-path=..&bl=..&f.sid=..&_reqid=..&rt=c
+//	 body f.req=[[[rpcid, <argument json>, null, "generic"]]]（form-urlencoded）
 const flowBatchExecutePath = "/_/AiSandboxAngularFrontend/data/batchexecute"
 
 var (
-	reBootloader  = regexp.MustCompile(`boq_labs-ai-sandbox-frontend_[A-Za-z0-9_.-]+`)
+	reBootloader   = regexp.MustCompile(`boq_labs-ai-sandbox-frontend_[A-Za-z0-9_.-]+`)
 	reFrontSession = regexp.MustCompile(`"FdrFJe":"(-?[0-9]+)"`)
 	// WIZ_global_data.SNlM0e 就是 batchexecute 的 at（XSRF token）
 	reATToken = regexp.MustCompile(`"SNlM0e"\s*:\s*"((?:\\.|[^"\\])+)"`)
@@ -29,12 +30,18 @@ var (
 	reATToken2 = regexp.MustCompile(`SNlM0e['"]?\s*[:=]\s*['"]([A-Za-z0-9_:.\-]+)['"]`)
 	// batchexecute 首次响应里的 XSRF token：["xsrf","..."]
 	reXSRF = regexp.MustCompile(`\["xsrf"\s*,\s*"((?:\\.|[^"\\])*)"`)
+	// 登出页标记：右上角 Sign in 按钮 / ServiceLogin 链接
+	reSignedOut = regexp.MustCompile(`aria-label="Sign in"|aria-label="登录"`)
+	// 登出页里的 ServiceLogin 地址（含 osid=1，走它能铸 OSID cookie）
+	reServiceLogin = regexp.MustCompile(`href="(https://accounts\.google\.com/ServiceLogin[^"]+)"`)
 )
 
 type bootstrapInfo struct {
 	Bootloader string
 	Session    string
 	AT         string
+	SignedOut  bool
+	LoginURL   string
 }
 
 // Bootstrap 拉一次页面，取出 batchexecute 需要的 bl / f.sid / at。
@@ -104,6 +111,7 @@ func (c *ProtoClient) bootstrapOnce(ctx context.Context, path string) (*bootstra
 		return nil, err
 	}
 	defer resp.Body.Close()
+	c.absorbCookies(resp)
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	text := string(raw)
 	bl := reBootloader.FindString(text)
@@ -121,7 +129,74 @@ func (c *ProtoClient) bootstrapOnce(ctx context.Context, path string) (*bootstra
 	if bl == "" || sid == "" {
 		return nil, fmt.Errorf("flow: bootstrap 缺少 bl/f.sid（status=%d, len=%d）", resp.StatusCode, len(raw))
 	}
-	return &bootstrapInfo{Bootloader: bl, Session: sid, AT: at}, nil
+	info := &bootstrapInfo{Bootloader: bl, Session: sid, AT: at}
+	if reSignedOut.MatchString(text) {
+		info.SignedOut = true
+		if m := reServiceLogin.FindStringSubmatch(text); len(m) > 1 {
+			info.LoginURL = strings.ReplaceAll(m[1], "&amp;", "&")
+		}
+	}
+	return info, nil
+}
+
+// MintSession 用 ServiceLogin 的 osid=1 握手铸 flow.google.com 的 OSID 会话
+// cookie（aistudio 导入的凭据通常没有 OSID，flow 侧 batchexecute 会 401）。
+// 手动跟重定向链，沿途吸收 Set-Cookie；落回 flow.google.com 即成功。
+func (c *ProtoClient) MintSession(ctx context.Context, info *bootstrapInfo) error {
+	loginURL := info.LoginURL
+	if loginURL == "" {
+		cont := url.QueryEscape(flowAPIBase + flowProjectPath)
+		loginURL = "https://accounts.google.com/ServiceLogin?passive=1209600&osid=1&continue=" + cont + "&followup=" + cont
+	}
+	c.http.SetFollowRedirect(false)
+	defer c.http.SetFollowRedirect(true)
+	ua := c.ua
+	if ua == "" {
+		ua = flowUserAgent
+	}
+	target := loginURL
+	for hop := 0; hop < 12; hop++ {
+		req, err := fhttp.NewRequestWithContext(ctx, fhttp.MethodGet, target, nil)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+		req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+		req.Header.Set("Referer", flowAPIBase+"/")
+		req.Header.Set("User-Agent", ua)
+		req.Header.Set("Cookie", c.cookie)
+		resp, err := c.http.Do(req)
+		if err != nil {
+			return err
+		}
+		c.absorbCookies(resp)
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+		loc := resp.Header.Get("Location")
+		if loc == "" {
+			break
+		}
+		u, err := url.Parse(loc)
+		if err != nil {
+			return fmt.Errorf("flow: mint session 重定向地址非法: %w", err)
+		}
+		if u.Host == "" {
+			base, _ := url.Parse(target)
+			u = base.ResolveReference(u)
+		}
+		host := strings.ToLower(u.Hostname())
+		if !strings.HasSuffix(host, ".google.com") && host != "google.com" {
+			return fmt.Errorf("flow: mint session 重定向出 google 域（%s），凭据可能已失效", host)
+		}
+		target = u.String()
+		if host == "flow.google.com" && strings.Contains(c.cookie, "OSID=") {
+			return nil
+		}
+	}
+	if strings.Contains(c.cookie, "OSID=") || strings.Contains(c.cookie, "__Secure-OSID=") {
+		return nil
+	}
+	return errors.New("flow: mint session 未拿到 OSID（凭据可能已失效）")
 }
 
 // CallRPC 调一次 batchexecute，返回响应原文。
@@ -163,6 +238,7 @@ func (c *ProtoClient) CallRPC(ctx context.Context, info *bootstrapInfo, sourcePa
 			return "", 0, err
 		}
 		defer resp.Body.Close()
+		c.absorbCookies(resp)
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 		return string(raw), resp.StatusCode, nil
 	}

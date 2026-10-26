@@ -148,14 +148,14 @@ func (e *Engine) EnsureToken(ctx context.Context, cookie, email string) (int64, 
 		}
 	}
 	add := map[string]any{
-		"st":                     "",
-		"google_cookies":         cookie,
-		"login_account":          email,
-		"protocol_mode":          "protocol",
-		"auto_refresh_enabled":   true,
+		"st":                       "",
+		"google_cookies":           cookie,
+		"login_account":            email,
+		"protocol_mode":            "protocol",
+		"auto_refresh_enabled":     true,
 		"refresh_interval_minutes": 30,
-		"image_enabled":          true,
-		"video_enabled":          true,
+		"image_enabled":            true,
+		"video_enabled":            true,
 	}
 	body, _ := json.Marshal(add)
 	addReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, listURL, bytes.NewReader(body))

@@ -36,9 +36,9 @@ func IsSupportedModel(model string) bool {
 
 // Options 一次请求的可调项。
 type Options struct {
-	Duration       int    // 秒：veo-3.1-fast 8；veo-omni-flash 8 或 10
-	AspectRatio    string // 16:9 / 9:16，其它按 16:9 处理
-	ReferenceImgs  int    // 参考图张数
+	Duration      int    // 秒：veo-3.1-fast 8；veo-omni-flash 8 或 10
+	AspectRatio   string // 16:9 / 9:16，其它按 16:9 处理
+	ReferenceImgs int    // 参考图张数
 }
 
 // ResolveModel 把对外模型名 + 参数映射成 flow2api 的模型串。

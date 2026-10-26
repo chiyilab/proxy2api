@@ -23,8 +23,8 @@ func TestEngineVideo(t *testing.T) {
 		Model:   ModelVeoFast,
 		Options: Options{Duration: 8, AspectRatio: "16:9"},
 		Prompt:  "a red apple rotating on a wooden table, cinematic lighting",
-		Cookie: string(raw),
-		Email:  os.Getenv("FLOW_EMAIL"),
+		Cookie:  string(raw),
+		Email:   os.Getenv("FLOW_EMAIL"),
 	})
 	if err != nil {
 		t.Fatalf("generate: %v", err)

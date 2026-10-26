@@ -17,11 +17,18 @@ import (
 // frontend rpc 对齐）。这里只做纯协议：Google cookie → 建项目 → 提交 → 轮询。
 
 const (
-	flowAPIBase        = "https://flow.google.com"
-	flowProjectPath    = "/projects"
+	flowAPIBase         = "https://flow.google.com"
+	flowProjectPath     = "/projects"
 	flowVideoSubmitPath = "/video:batchAsyncGenerateVideoText"
-	flowUserAgent      = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36"
+	flowUserAgent       = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36"
 )
+
+// RotatedCookie 是服务端 Set-Cookie 轮转的原始记录（含来源 URL，
+// 用于把 OSID 等域绑定 cookie 回写进 storage state）。
+type RotatedCookie struct {
+	Header string
+	URL    string
+}
 
 // ProtoClient 用 Chrome TLS + Google cookie 直连 Flow。
 type ProtoClient struct {
@@ -30,7 +37,8 @@ type ProtoClient struct {
 	email  string
 	proxy  string
 	// ua 必须与打码返回的 UA 一致：reCAPTCHA v3 会校验 UA，不一致直接判异常。
-	ua string
+	ua      string
+	rotated []RotatedCookie
 }
 
 // SetUserAgent 设置本次会话使用的 UA（打码后调用）。
@@ -55,6 +63,71 @@ func NewProtoClient(cookie, email, proxy string) (*ProtoClient, error) {
 	}
 	return &ProtoClient{http: h, cookie: cookie, email: email, proxy: proxy}, nil
 }
+
+// absorbCookies 把响应里的 Set-Cookie 合并进当前 cookie 头。
+// 对齐 flow2api FlowCookieJar：bootstrap 会轮转 __Secure-*PSIDTS/NID 等，
+// 后续 batchexecute 必须带新值，否则 401。
+func (c *ProtoClient) absorbCookies(resp *fhttp.Response) {
+	if resp == nil {
+		return
+	}
+	setCookies := resp.Header.Values("Set-Cookie")
+	if len(setCookies) == 0 {
+		return
+	}
+	src := ""
+	if resp.Request != nil && resp.Request.URL != nil {
+		src = resp.Request.URL.String()
+	}
+	for _, raw := range setCookies {
+		c.rotated = append(c.rotated, RotatedCookie{Header: raw, URL: src})
+	}
+	kv := map[string]string{}
+	var order []string
+	for _, pair := range strings.Split(c.cookie, ";") {
+		pair = strings.TrimSpace(pair)
+		if i := strings.IndexByte(pair, '='); i > 0 {
+			if _, dup := kv[pair[:i]]; !dup {
+				order = append(order, pair[:i])
+			}
+			kv[pair[:i]] = pair[i+1:]
+		}
+	}
+	for _, raw := range setCookies {
+		pair, _, _ := strings.Cut(raw, ";")
+		pair = strings.TrimSpace(pair)
+		name, value, ok := strings.Cut(pair, "=")
+		if !ok || name == "" {
+			continue
+		}
+		if _, exists := kv[name]; !exists {
+			order = append(order, name)
+		}
+		if value == "" {
+			delete(kv, name)
+			continue
+		}
+		kv[name] = value
+	}
+	var b strings.Builder
+	for i, name := range order {
+		if v, ok := kv[name]; ok {
+			if i > 0 && b.Len() > 0 {
+				b.WriteString("; ")
+			}
+			b.WriteString(name)
+			b.WriteByte('=')
+			b.WriteString(v)
+		}
+	}
+	c.cookie = b.String()
+}
+
+// CookieHeader 返回合并过 Set-Cookie 的最新 cookie 头。
+func (c *ProtoClient) CookieHeader() string { return c.cookie }
+
+// RotatedCookies 返回本次会话收到的全部 Set-Cookie 记录。
+func (c *ProtoClient) RotatedCookies() []RotatedCookie { return c.rotated }
 
 func (c *ProtoClient) decorate(req *fhttp.Request) {
 	req.Header.Set("Cookie", c.cookie)

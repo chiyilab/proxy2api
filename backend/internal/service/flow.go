@@ -16,6 +16,7 @@ import (
 
 	"github.com/cyi-cc/vivid2api/backend/internal/dto"
 	"github.com/cyi-cc/vivid2api/backend/internal/platform"
+	"github.com/cyi-cc/vivid2api/backend/internal/provider/aistudio"
 	"github.com/cyi-cc/vivid2api/backend/internal/provider/flow"
 	"github.com/cyi-cc/vivid2api/backend/internal/store"
 )
@@ -133,9 +134,9 @@ func pushCaptchaConfig(ctx context.Context, baseURL, admin, passwd, key string) 
 		return errors.New("engine login: no token")
 	}
 	payload, _ := json.Marshal(map[string]any{
-		"captcha_method":       "capmonster",
-		"capmonster_api_key":   key,
-		"capmonster_base_url":  "https://api.capmonster.cloud",
+		"captcha_method":      "capmonster",
+		"capmonster_api_key":  key,
+		"capmonster_base_url": "https://api.capmonster.cloud",
 	})
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/captcha/config", bytes.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
@@ -155,19 +156,66 @@ func pushCaptchaConfig(ctx context.Context, baseURL, admin, passwd, key string) 
 // FlowCredits 只读引擎侧该账号的 Flow 积分（不生成，用于导入/巡检刷新额度列）。
 // FlowRegister 把账号 cookie 注册进引擎并返回 Flow 积分。
 // 导入/探测时调用：额度列在导入完成时就有值，不用等第一次生成。
-func FlowRegister(ctx context.Context, q *store.Queries, cookie, email string) (int, error) {
+func FlowRegister(ctx context.Context, q *store.Queries, cookie, email string) (int, []byte, error) {
+	if strings.TrimSpace(os.Getenv("FLOW_DIRECT")) == "1" {
+		return flowDirectCredits(ctx, q, cookie)
+	}
 	engineURL, engineKey, _, admin, passwd := flowConfig(ctx, q)
 	engine := flow.NewEngine(engineURL, engineKey, admin, passwd)
 	if _, err := engine.EnsureToken(ctx, cookie, email); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	return engine.Credits(ctx, email)
+	credits, err := engine.Credits(ctx, email)
+	return credits, nil, err
 }
 
-func FlowCredits(ctx context.Context, q *store.Queries, email string) (int, error) {
+func FlowCredits(ctx context.Context, q *store.Queries, cookie, email string) (int, []byte, error) {
+	if strings.TrimSpace(os.Getenv("FLOW_DIRECT")) == "1" {
+		return flowDirectCredits(ctx, q, cookie)
+	}
 	engineURL, engineKey, _, admin, passwd := flowConfig(ctx, q)
 	engine := flow.NewEngine(engineURL, engineKey, admin, passwd)
-	return engine.Credits(ctx, email)
+	credits, err := engine.Credits(ctx, email)
+	return credits, nil, err
+}
+
+// flowCookieHeader 把号池凭据换成 Cookie 头:aistudio 存的是 storage-state
+// JSON,按目标域导出 Cookie;非 storage 形态(裸 Cookie 串)原样用。
+func flowCookieHeader(cred, target string) string {
+	var state aistudio.StorageState
+	if err := state.UnmarshalJSON([]byte(cred)); err == nil {
+		if h, err := state.CookieHeader(target, time.Now()); err == nil && h != "" {
+			return h
+		}
+	}
+	return cred
+}
+
+// flowDirectCredits 直连查积分:batchexecute rpc=nzlxg,不依赖引擎。
+// 顺带返回合并了 Set-Cookie 轮转的凭据（铸造的 OSID 也在里面），
+// 调用方写回账号后下次探测免握手。
+func flowDirectCredits(ctx context.Context, q *store.Queries, cred string) (int, []byte, error) {
+	c, err := flow.NewProtoClient(flowCookieHeader(cred, "https://flow.google.com/"), "", "")
+	if err != nil {
+		return 0, nil, err
+	}
+	credits, err := c.Credits(ctx)
+	var state aistudio.StorageState
+	if uerr := state.UnmarshalJSON([]byte(cred)); uerr != nil {
+		return credits, nil, err
+	}
+	now := time.Now()
+	changed := false
+	for _, rc := range c.RotatedCookies() {
+		if merr := state.MergeSetCookieHeaders([]string{rc.Header}, rc.URL, now); merr == nil {
+			changed = true
+		}
+	}
+	var newCred []byte
+	if changed {
+		newCred, _ = state.MarshalJSON()
+	}
+	return credits, newCred, err
 }
 
 // FlowVideo 用账号池里的 Google cookie 生成视频，返回 mp4 数据。
@@ -224,7 +272,8 @@ func flowDirectVideo(ctx context.Context, q *store.Queries, accountID int64, coo
 		aspect = "PORTRAIT"
 	}
 	data, mime, err := flow.Generate(ctx, flow.DirectRequest{
-		Cookie: cookie, Email: email, Model: model, Prompt: prompt,
+		Cookie: flowCookieHeader(cookie, "https://flow.google.com/"),
+		Email:  email, Model: model, Prompt: prompt,
 		Aspect: aspect, Duration: int(duration), Captcha: captcha,
 	})
 	if err != nil {
