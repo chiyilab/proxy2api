@@ -177,7 +177,7 @@ func RunAIStudioMaintenance(ctx context.Context, q *store.Queries, secret string
 				_, _ = q.SetAccountCredential(ctx, store.SetAccountCredentialParams{Credential: enc, ID: a.ID, Provider: "aistudio"})
 			}
 			// 顺手刷新 Flow 积分：额度列展示它；失败不动额度也不影响可用性。
-			credits, flowCred, cerr := FlowCredits(ctx, q, string(fresh), email)
+			credits, flowCred, cerr := FlowCredits(ctx, q, string(fresh), email, "")
 			if cerr == nil {
 				c := int64(credits)
 				_, _ = q.SyncAccountQuota(ctx, store.SyncAccountQuotaParams{ID: a.ID, QuotaRemaining: &c, Provider: "aistudio"})

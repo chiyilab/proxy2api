@@ -156,9 +156,9 @@ func pushCaptchaConfig(ctx context.Context, baseURL, admin, passwd, key string) 
 // FlowCredits 只读引擎侧该账号的 Flow 积分（不生成，用于导入/巡检刷新额度列）。
 // FlowRegister 把账号 cookie 注册进引擎并返回 Flow 积分。
 // 导入/探测时调用：额度列在导入完成时就有值，不用等第一次生成。
-func FlowRegister(ctx context.Context, q *store.Queries, cookie, email string) (int, []byte, error) {
+func FlowRegister(ctx context.Context, q *store.Queries, cookie, email, proxy string) (int, []byte, error) {
 	if strings.TrimSpace(os.Getenv("FLOW_DIRECT")) == "1" {
-		return flowDirectCredits(ctx, q, cookie)
+		return flowDirectCredits(ctx, q, cookie, proxy)
 	}
 	engineURL, engineKey, _, admin, passwd := flowConfig(ctx, q)
 	engine := flow.NewEngine(engineURL, engineKey, admin, passwd)
@@ -169,9 +169,9 @@ func FlowRegister(ctx context.Context, q *store.Queries, cookie, email string) (
 	return credits, nil, err
 }
 
-func FlowCredits(ctx context.Context, q *store.Queries, cookie, email string) (int, []byte, error) {
+func FlowCredits(ctx context.Context, q *store.Queries, cookie, email, proxy string) (int, []byte, error) {
 	if strings.TrimSpace(os.Getenv("FLOW_DIRECT")) == "1" {
-		return flowDirectCredits(ctx, q, cookie)
+		return flowDirectCredits(ctx, q, cookie, proxy)
 	}
 	engineURL, engineKey, _, admin, passwd := flowConfig(ctx, q)
 	engine := flow.NewEngine(engineURL, engineKey, admin, passwd)
@@ -194,8 +194,8 @@ func flowCookieHeader(cred, target string) string {
 // flowDirectCredits 直连查积分:batchexecute rpc=nzlxg,不依赖引擎。
 // 顺带返回合并了 Set-Cookie 轮转的凭据（铸造的 OSID 也在里面），
 // 调用方写回账号后下次探测免握手。
-func flowDirectCredits(ctx context.Context, q *store.Queries, cred string) (int, []byte, error) {
-	c, err := flow.NewProtoClient(flowCookieHeader(cred, "https://flow.google.com/"), "", "")
+func flowDirectCredits(ctx context.Context, q *store.Queries, cred, proxy string) (int, []byte, error) {
+	c, err := flow.NewProtoClient(flowCookieHeader(cred, "https://flow.google.com/"), "", proxy)
 	if err != nil {
 		return 0, nil, err
 	}
