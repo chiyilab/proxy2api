@@ -172,7 +172,7 @@ func newGoWAARuntime(ctx context.Context, options Options) (*goWAARuntime, error
 		vm.Close()
 		return nil, fmt.Errorf("填写 bootstrap 提示词失败: %w", err)
 	}
-	if err := vm.Settle(ctx, waaSettleQuiet); err != nil {
+	if err := vm.Settle(ctx); err != nil {
 		vm.Close()
 		return nil, err
 	}
@@ -588,7 +588,7 @@ func (runtime *goWAARuntime) currentVM(ctx context.Context, force bool) (*waa.Ru
 	if err != nil {
 		return nil, err
 	}
-	if err := vm.Settle(ctx, waaSettleQuiet); err != nil {
+	if err := vm.Settle(ctx); err != nil {
 		vm.Close()
 		return nil, err
 	}
