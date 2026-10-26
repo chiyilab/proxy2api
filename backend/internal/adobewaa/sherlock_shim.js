@@ -533,10 +533,17 @@ try {
         const bs = atob(r.bodyB64 || '');
         const bytes = new Uint8Array(bs.length);
         for (let i = 0; i < bs.length; i++) bytes[i] = bs.charCodeAt(i);
-        const text = new TextDecoder('utf-8').decode(bytes);
-        self.responseText = text;
+        // responseText 必须逐字节保真（latin1）：ARP 代理返回的是二进制/密文，
+        // 用 UTF-8 解码会把非法字节替换成 U+FFFD，agent 解出来必然失败 →
+        // 表现为 Client timeout。
+        let latin = '';
+        for (let i = 0; i < bytes.length; i += 8192) {
+          latin += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + 8192, bytes.length)));
+        }
+        self.responseText = latin;
         if (self.responseType === 'arraybuffer') self.response = bytes.buffer;
-        else if (self.responseType === 'json') { try { self.response = JSON.parse(text); } catch (e) { self.response = null; } }
+        else if (self.responseType === 'blob') self.response = new Blob([bytes.buffer]);
+        else if (self.responseType === 'json') { try { self.response = JSON.parse(new TextDecoder('utf-8').decode(bytes)); } catch (e) { self.response = null; } }
         else self.response = self.responseText;
         self.readyState = 4;
         self._fire('readystatechange');

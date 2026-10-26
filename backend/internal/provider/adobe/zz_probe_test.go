@@ -118,7 +118,7 @@ func TestLiveTokenSubmit(t *testing.T) {
 		ClientID: clioClientID, UserAgent: ua, Proxy: proxy,
 		Log: func(m string) {
 			low := strings.ToLower(m)
-			if strings.Contains(m, "mmdiag") || strings.Contains(m, "BFP") || strings.Contains(m, "FC-RESP") || strings.Contains(m, "FC-REQ") || strings.Contains(low, "fpjs") ||
+			if strings.Contains(m, "mmdiag") || strings.Contains(m, "BFP") || strings.Contains(m, "FC-RESP") || strings.Contains(m, "FC-REQ") || strings.Contains(low, "fpjs") || strings.Contains(m, "XHR") || strings.Contains(m, "ARPRESP") ||
 				strings.Contains(low, "err") || strings.Contains(low, "fail") || strings.Contains(low, "missing") ||
 				strings.Contains(low, "undefined") || strings.Contains(low, "exception") || strings.Contains(low, "undefined") {
 				t.Logf("[vm %3ds] %s", int(time.Since(t0).Seconds()), m)
