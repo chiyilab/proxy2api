@@ -141,6 +141,8 @@ const hostJavaScript = `
     intlHost: input.intlHost,
     cookieGet: input.cookieGet,
     cookieSet: input.cookieSet,
+    aesGcmDecrypt: input.aesGcmDecrypt,
+    aesGcmEncrypt: input.aesGcmEncrypt,
     debugMissing: input.debugMissing,
     debugBrandError: input.debugBrandError,
     debugBrandSelf: input.debugBrandSelf,
@@ -221,6 +223,24 @@ func (state *hostState) installRealmHost(vm *goja.Runtime, realm string, createI
 			state.registry.trusted[object] = call.Argument(1).String()
 		}
 		return goja.Undefined()
+	})
+	// WebCrypto AES-GCM：goja 没有实现，FingerprintJS 的 /arp/v2/fpapi 响应
+	// 是 AES-GCM 密文，必须真解密才能拿到 visitorId。入参/出参都用 hex 字符串。
+	_ = input.Set("aesGcmDecrypt", func(call goja.FunctionCall) goja.Value {
+		keyHex, ivHex, dataHex := call.Argument(0).String(), call.Argument(1).String(), call.Argument(2).String()
+		out, err := aesGcmDecryptHex(keyHex, ivHex, dataHex)
+		if err != nil {
+			panic(vm.ToValue(err.Error()))
+		}
+		return vm.ToValue(out)
+	})
+	_ = input.Set("aesGcmEncrypt", func(call goja.FunctionCall) goja.Value {
+		keyHex, ivHex, dataHex := call.Argument(0).String(), call.Argument(1).String(), call.Argument(2).String()
+		out, err := aesGcmEncryptHex(keyHex, ivHex, dataHex)
+		if err != nil {
+			panic(vm.ToValue(err.Error()))
+		}
+		return vm.ToValue(out)
 	})
 	intlHost, err := state.installIntlHost(vm)
 	if err != nil {

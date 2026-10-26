@@ -33,6 +33,12 @@ import (
 //go:embed sherlock_shim.js
 var sherlockShimJS string
 
+// go:embed fpagent.js
+// 真 FingerprintJS v3.12.16（commerce.adobe.com/arp 代理）转成 IIFE，全局 FPJS。
+// VM 里跑它才能产出真实指纹信号，替掉原来那个随机 visitorId 的假 agent。
+//go:embed fpagent.js
+var fpAgentJS string
+
 // fpjs 等 ESM 动态导入的剥壳
 var (
 	esmExportBraceRE = regexp.MustCompile(`export\s*\{([^}]*)\}`)
@@ -1148,6 +1154,14 @@ func SherlockStart(ctx context.Context, opts SherlockOptions) (*SherlockResult, 
 		if _, err := vm.RunString(sherlockBootScript(opts)); err != nil {
 			m.vlog("boot err:", err)
 		}
+		// 真指纹 agent 先就位（挂 window.FPJS），sherlock 的 __dynamicImport 才
+		// 能拿到真 agent 而不是兜底假对象。默认关闭：代理 v2 的响应解密链路
+		// 还没跑通，开启会拖慢铸造（ADOBE_FP_AGENT=1 可打开调试）。
+		if os.Getenv("ADOBE_FP_AGENT") != "" {
+			if _, err := vm.RunScript("fpagent.js", fpAgentJS); err != nil {
+				m.vlog("fpagent threw:", err)
+			}
+		}
 		sherlockSrc := strings.Replace(opts.SherlockJS, "import(b)", "__dynamicImport(b)", 1)
 		if _, err := vm.RunScript("sherlock.min.js", sherlockSrc); err != nil {
 			m.vlog("sherlock threw:", err)
@@ -1496,10 +1510,32 @@ try {
   try { document.title = 'Adobe Firefly'; } catch (e) {}
 } catch (e) {}
 globalThis.__dynamicImport = function (b) {
+  try { globalThis.__fortLog('fpjs import url=' + String(b).slice(0, 300)); } catch (_) {}
   return new Promise(function (resolve, reject) {
-    if (window.FingerprintJS && window.FingerprintJS.load) { resolve(window.FingerprintJS); return; }
-    // fpjs 真脚本在 goja 里无法完整跑通(响应解密链),直接给 sherlock
-    // 一个合法 agent —— 否则 sherlock:fpjs:error 会污染风险会话。
+    // 真 agent（fpagent.js 把 FingerprintJS v3 挂到 window.FPJS）：包装成
+    // sherlock 期望的 {start, withoutDefault, load} 形态，让真实信号跑起来。
+    var F = (typeof window !== 'undefined' && (window.FPJS || window.FingerprintJS)) || globalThis.FPJS;
+    if (F && typeof F.load === 'function') {
+      try { globalThis.__fortLog('fpjs real agent attached'); } catch (_) {}
+      resolve({
+        load: F.load,
+        withoutDefault: function (h) { return [{ url: String(h) }]; },
+        start: function (cfg) {
+          var ep = (cfg && cfg.endpoints) || undefined;
+          var p = F.load({ apiKey: cfg && cfg.apiKey, endpoints: ep });
+          return {
+            get: function () {
+              return p.then(function (a) { return a.get(); }).catch(function (e) {
+                try { globalThis.__fortLog('fpjs.get FAIL: ' + String((e && e.stack) || e).slice(0, 300)); } catch (_) {}
+                throw e;
+              });
+            }
+          };
+        }
+      });
+      return;
+    }
+    // 兜底：agent 没起来时给一个合法对象，避免 sherlock:fpjs:error 污染会话。
     resolve({
       load: function () {
         return Promise.resolve({
@@ -1512,7 +1548,9 @@ globalThis.__dynamicImport = function (b) {
             return Promise.resolve({ visitorId: hex, requestId: '', confidence: { score: 0.85 }, components: {}, version: '3.12.16' });
           }
         });
-      }
+      },
+      withoutDefault: function (h) { return [{ url: String(h) }]; },
+      start: function () { return { get: function () { return Promise.resolve({ visitorId: '', requestId: '' }); } }; }
     });
     return;
     __dynamicFetch(b, function (err) {

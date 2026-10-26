@@ -1335,7 +1335,18 @@
         return (c === 'x' ? r : (r & 3) | 8).toString(16);
       });
     },
-    'SubtleCrypto.importKey': (brand, args) => Promise.resolve(create('CryptoKey')),
+    'SubtleCrypto.importKey': (brand, args) => {
+      // 保留原始 key 字节，AES-GCM 加解密要真正用 it
+      const keyData = args && args[1];
+      const bytes = keyData instanceof ArrayBuffer ? new Uint8Array(keyData)
+        : ArrayBuffer.isView(keyData) ? new Uint8Array(keyData.buffer, keyData.byteOffset, keyData.byteLength)
+        : new Uint8Array(0);
+      const key = create('CryptoKey');
+      try { Object.defineProperty(key, '__raw', { value: bytes, configurable: true, enumerable: false }); } catch (_) { key.__raw = bytes; }
+      try { Object.defineProperty(key, '__alg', { value: (args && args[2]) || null, configurable: true, enumerable: false }); } catch (_) {}
+      try { globalThis.__fortLog('subtle.importKey len=' + bytes.length + ' alg=' + JSON.stringify(args && args[2])); } catch (_) {}
+      return Promise.resolve(key);
+    },
     'SubtleCrypto.digest': (brand, [algo, data]) => {
       if (!host.subtleDigest) return Promise.resolve(new ArrayBuffer(0));
       const bytes = data instanceof ArrayBuffer ? new Uint8Array(data)
@@ -1345,8 +1356,42 @@
     },
     'SubtleCrypto.sign': () => Promise.resolve(new ArrayBuffer(32)),
     'SubtleCrypto.verify': () => Promise.resolve(true),
-    'SubtleCrypto.encrypt': () => Promise.resolve(new ArrayBuffer(64)),
-    'SubtleCrypto.decrypt': () => Promise.resolve(new ArrayBuffer(64)),
+    'SubtleCrypto.encrypt': (brand, [algo, key, data]) => {
+      try {
+        const toHex = (u8) => { let s = ''; for (let i = 0; i < u8.length; i++) s += ('0' + u8[i].toString(16)).slice(-2); return s; };
+        const toBytes = (v) => v instanceof ArrayBuffer ? new Uint8Array(v)
+          : ArrayBuffer.isView(v) ? new Uint8Array(v.buffer, v.byteOffset, v.byteLength) : new Uint8Array(0);
+        const iv = toBytes(algo && (algo.iv || algo.ivBytes));
+        const kb = key && key.__raw;
+        if (host.aesGcmEncrypt && kb && iv.length) {
+          const out = host.aesGcmEncrypt(toHex(kb), toHex(iv), toHex(toBytes(data)));
+          const bytes = new Uint8Array(out.length / 2);
+          for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(out.substr(i * 2, 2), 16);
+          return Promise.resolve(bytes.buffer);
+        }
+      } catch (_) {}
+      return Promise.resolve(new ArrayBuffer(64));
+    },
+    'SubtleCrypto.decrypt': (brand, [algo, key, data]) => {
+      try {
+        const toHex = (u8) => { let s = ''; for (let i = 0; i < u8.length; i++) s += ('0' + u8[i].toString(16)).slice(-2); return s; };
+        const toBytes = (v) => v instanceof ArrayBuffer ? new Uint8Array(v)
+          : ArrayBuffer.isView(v) ? new Uint8Array(v.buffer, v.byteOffset, v.byteLength) : new Uint8Array(0);
+        const iv = toBytes(algo && (algo.iv || algo.ivBytes));
+        const kb = key && key.__raw;
+        if (host.aesGcmDecrypt && kb && kb.length && iv.length) {
+          try { globalThis.__fortLog('subtle.decrypt call keyLen=' + kb.length + ' ivLen=' + iv.length + ' dataLen=' + toBytes(data).length); } catch (_) {}
+          const out = host.aesGcmDecrypt(toHex(kb), toHex(iv), toHex(toBytes(data)));
+          const bytes = new Uint8Array(out.length / 2);
+          for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(out.substr(i * 2, 2), 16);
+          try { globalThis.__fortLog('subtle.decrypt ok outLen=' + bytes.length); } catch (_) {}
+          return Promise.resolve(bytes.buffer);
+        }
+      } catch (e) {
+        try { globalThis.__fortLog('subtle.decrypt err ' + String(e).slice(0, 200)); } catch (_) {}
+      }
+      return Promise.resolve(new ArrayBuffer(64));
+    },
     'SubtleCrypto.deriveBits': () => Promise.resolve(new ArrayBuffer(32)),
     'SubtleCrypto.deriveKey': () => Promise.resolve(create('CryptoKey')),
     'SubtleCrypto.generateKey': () => Promise.resolve(create('CryptoKey')),
