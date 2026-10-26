@@ -42,6 +42,10 @@ services:
       DATA_SECRET: ${DATA_SECRET:?DATA_SECRET required}
       # 请求日志保留天数：默认 3 天自动清理，0 或负数不清理
       LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-3}
+      # Flow（Google Veo）直连出视频：不依赖 flow2api 引擎
+      FLOW_DIRECT: "1"
+      # CapMonster 打码 key（系统设置里也可改，环境变量作为默认值）
+      FLOW_CAPMONSTER_KEY: "9e1e8c151b97520c61887fd754d233e9"
     volumes:
       # sqlite 持久化：号池凭据/设置/日志全在里面，容器重建不丢
       - app-data:/data
