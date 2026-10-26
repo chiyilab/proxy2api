@@ -193,6 +193,37 @@ onMounted(load)
           </div>
         </div>
       </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <div class="panel-title">Flow 渠道</div>
+            <div class="panel-sub">Google 视频 · reCAPTCHA 打码走 CapMonster</div>
+          </div>
+          <span v-if="flowState.reachable" class="engine-badge">引擎可达</span>
+        </div>
+        <div class="panel-body">
+          <div class="field">
+            <span>CapMonster Key</span>
+            <input v-model="flowCfg.captchaKey" type="password" placeholder="打码 API key" />
+            <span class="hint">直连模式（FLOW_DIRECT）必需；引擎模式保存后自动推送到引擎</span>
+          </div>
+          <div class="field">
+            <span>引擎地址</span>
+            <input v-model="flowCfg.engineUrl" placeholder="http://127.0.0.1:8010" />
+          </div>
+          <div class="field">
+            <span>引擎密钥</span>
+            <input v-model="flowCfg.engineKey" type="password" placeholder="flow2api api_key" />
+          </div>
+          <div class="field">
+            <span>引擎管理员</span>
+            <input v-model="flowCfg.engineAdmin" placeholder="admin" />
+          </div>
+          <div v-if="flowMsg" class="pw-msg" :class="{ ok: flowMsg.ok }">{{ flowMsg.text }}</div>
+          <button class="btn-ink" :disabled="flowBusy" @click="saveFlow">{{ flowBusy ? '保存中…' : '保存' }}</button>
+        </div>
+      </section>
     </div>
   </div>
 </template>
@@ -213,4 +244,5 @@ onMounted(load)
 .btn-row { display: flex; gap: 10px; }
 .proxy-result { margin-bottom: 12px; border: 1px solid var(--hairline); border-radius: 10px; padding: 4px 14px; }
 .proxy-result .info-row dt { width: 64px; }
+.engine-badge { font-size: 11px; color: var(--ok); border: 1px solid var(--ok); border-radius: 999px; padding: 2px 8px; }
 </style>
