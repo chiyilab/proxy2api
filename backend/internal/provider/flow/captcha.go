@@ -20,12 +20,15 @@ type CaptchaSolver interface {
 }
 
 // CapMonster 走 createTask / getTaskResult（type=RecaptchaV3TaskProxyless）。
+// 带 Proxy 时改用 RecaptchaV3Task（走代理解）：Flow 的 reCAPTCHA v3 会把 token
+// 和出口 IP 关联，打码 IP 与后续请求 IP 不一致会被判 [3]。
 type CapMonster struct {
 	APIKey   string
 	BaseURL  string
 	SiteKey  string
 	PageURL  string
 	MinScore float64
+	Proxy    string // host:port 或 host:port:user:pass
 	HTTP     *http.Client
 }
 
@@ -56,15 +59,21 @@ func (c *CapMonster) Solve(ctx context.Context, action string) (string, string, 
 	if strings.TrimSpace(action) == "" {
 		action = "VIDEO_GENERATION"
 	}
+	taskType := "RecaptchaV3TaskProxyless"
+	task := map[string]any{
+		"type":       taskType,
+		"websiteURL": c.PageURL,
+		"websiteKey": c.SiteKey,
+		"pageAction": action,
+		"minScore":   c.MinScore,
+	}
+	if proxy := strings.TrimSpace(c.Proxy); proxy != "" {
+		task["type"] = "RecaptchaV3Task"
+		task["proxy"] = proxy
+	}
 	create := map[string]any{
 		"clientKey": c.APIKey,
-		"task": map[string]any{
-			"type":       "RecaptchaV3TaskProxyless",
-			"websiteURL": c.PageURL,
-			"websiteKey": c.SiteKey,
-			"pageAction": action,
-			"minScore":   c.MinScore,
-		},
+		"task":      task,
 	}
 	var created struct {
 		TaskID   int64  `json:"taskId"`

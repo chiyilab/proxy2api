@@ -31,6 +31,7 @@ func TestProtoRPC(t *testing.T) {
 
 	cm := NewCapMonster(os.Getenv("CAPMONSTER_KEY"), "")
 	cm.PageURL = "https://flow.google.com/project/" + project
+	cm.Proxy = os.Getenv("FLOW_CAPTCHA_PROXY")
 	token, ua, err := cm.Solve(ctx, "VIDEO_GENERATION")
 	if err != nil {
 		t.Fatalf("captcha: %v", err)
