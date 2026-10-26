@@ -19,6 +19,7 @@ import (
 	"github.com/cyi-cc/vivid2api/backend/internal/provider"
 	"github.com/cyi-cc/vivid2api/backend/internal/provider/aistudio"
 	"github.com/cyi-cc/vivid2api/backend/internal/provider/chatgpt"
+	"github.com/cyi-cc/vivid2api/backend/internal/provider/flow"
 	"github.com/cyi-cc/vivid2api/backend/internal/store"
 )
 
@@ -134,6 +135,18 @@ func (s *ModelSvc) Test(d dto.ModelTestDto) (dto.ModelTestView, error) {
 // testRun 单号试跑：text 收全文直返，image 下载产物入本地存储换签名地址。
 // 代理只在下单会话生效，下载直连。
 func (s *ModelSvc) testRun(ctx context.Context, accountID int64, prov, cred, kind, model, prompt, quality, proxy string) (string, bool, error) {
+	if flow.IsSupportedModel(model) {
+		// Flow 视频：与 AI Studio 共用 Google 号池，试跑真打一次（出片较慢）。
+		data, mime, err := FlowVideo(ctx, s.DB.Q, accountID, cred, "", model, prompt, 8, "16:9", nil)
+		if err != nil {
+			return "", true, err
+		}
+		key := fmt.Sprintf("results/test-%s.mp4", randHex(16))
+		if serr := s.putTestBlob(ctx, key, mime, data); serr != nil {
+			return "", false, serr
+		}
+		return s.signTestFileURL("GET", "/v1/file/"+key), false, nil
+	}
 	if prov == "aistudio" {
 		var imgCfg *aistudio.ImageConfig
 		if kind != "text" {
