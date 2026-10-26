@@ -72,7 +72,7 @@ func (e *Engine) GenerateVideo(ctx context.Context, req VideoRequest) (*VideoRes
 	if err != nil {
 		return nil, err
 	}
-	if _, err := e.ensureToken(ctx, req.Cookie, req.Email); err != nil {
+	if _, err := e.EnsureToken(ctx, req.Cookie, req.Email); err != nil {
 		return nil, err
 	}
 	content := []map[string]any{{"type": "text", "text": req.Prompt}}
@@ -121,7 +121,7 @@ func (e *Engine) GenerateVideo(ctx context.Context, req VideoRequest) (*VideoRes
 }
 
 // ensureToken 保证引擎侧存在该 cookie 对应的 token（已存在则跳过）。
-func (e *Engine) ensureToken(ctx context.Context, cookie, email string) (int64, error) {
+func (e *Engine) EnsureToken(ctx context.Context, cookie, email string) (int64, error) {
 	if strings.TrimSpace(cookie) == "" {
 		return 0, errors.New("flow: 账号 cookie 为空")
 	}

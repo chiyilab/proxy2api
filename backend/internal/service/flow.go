@@ -153,6 +153,17 @@ func pushCaptchaConfig(ctx context.Context, baseURL, admin, passwd, key string) 
 }
 
 // FlowCredits 只读引擎侧该账号的 Flow 积分（不生成，用于导入/巡检刷新额度列）。
+// FlowRegister 把账号 cookie 注册进引擎并返回 Flow 积分。
+// 导入/探测时调用：额度列在导入完成时就有值，不用等第一次生成。
+func FlowRegister(ctx context.Context, q *store.Queries, cookie, email string) (int, error) {
+	engineURL, engineKey, _, admin, passwd := flowConfig(ctx, q)
+	engine := flow.NewEngine(engineURL, engineKey, admin, passwd)
+	if _, err := engine.EnsureToken(ctx, cookie, email); err != nil {
+		return 0, err
+	}
+	return engine.Credits(ctx, email)
+}
+
 func FlowCredits(ctx context.Context, q *store.Queries, email string) (int, error) {
 	engineURL, engineKey, _, admin, passwd := flowConfig(ctx, q)
 	engine := flow.NewEngine(engineURL, engineKey, admin, passwd)
