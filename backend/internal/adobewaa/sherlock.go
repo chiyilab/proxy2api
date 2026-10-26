@@ -387,6 +387,8 @@ type sherlockMint struct {
 	client      httpDoer
 	opts        SherlockOptions
 	log         func(string)
+	vmTZ        string
+	vmLocale    string
 }
 
 func (m *sherlockMint) vlog(args ...any) {
@@ -1057,7 +1059,19 @@ func SherlockStart(ctx context.Context, opts SherlockOptions) (*SherlockResult, 
 	}
 	m.client = &tlsHTTPClient{inner: tcli}
 
-	location, zoneName, err := timeZoneOf(Profile{TimeZone: "Asia/Shanghai", Locale: "zh-CN"})
+	// 时区/语言必须和出口 IP 所在地区一致，否则 forter 直接判环境不一致。
+	// 之前这里硬编码 Asia/Shanghai（而出口在美国），BFP 里又写洛杉矶。
+	vmTZ := strings.TrimSpace(os.Getenv("ADOBE_TZ"))
+	if vmTZ == "" {
+		vmTZ = "Asia/Shanghai"
+	}
+	vmLocale := strings.TrimSpace(os.Getenv("ADOBE_LOCALE"))
+	if vmLocale == "" {
+		vmLocale = "zh-CN"
+	}
+	m.vmTZ = vmTZ
+	m.vmLocale = vmLocale
+	location, zoneName, err := timeZoneOf(Profile{TimeZone: vmTZ, Locale: vmLocale})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1156,6 +1170,9 @@ func SherlockStart(ctx context.Context, opts SherlockOptions) (*SherlockResult, 
 		if _, err := vm.RunString(sherlockBootScript(opts)); err != nil {
 			m.vlog("boot err:", err)
 		}
+		// 把时区/语言注入 VM，供 BFP 模板与运行期探测保持与出口 IP 一致。
+		_ = vm.Set("__vmTZ", m.vmTZ)
+		_ = vm.Set("__vmLocale", m.vmLocale)
 		// 真指纹 agent 先就位（挂 window.FPJS），sherlock 的 __dynamicImport 才
 		// 能拿到真 agent 而不是兜底假对象。默认关闭：代理 v2 的响应解密链路
 		// 还没跑通，开启会拖慢铸造（ADOBE_FP_AGENT=1 可打开调试）。

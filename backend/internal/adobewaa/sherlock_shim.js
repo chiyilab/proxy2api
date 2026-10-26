@@ -362,7 +362,7 @@ try {
         return s;
       };
       if (!o.canvas) o.canvas = { winding: true, geometry: __hex32(), text: __hex32() };
-      if (!o.timezone) o.timezone = 'America/Los_Angeles';
+      if (!o.timezone) o.timezone = (globalThis.__vmTZ || 'Asia/Shanghai');
       if (!o.hardwareConcurrency) o.hardwareConcurrency = 20;
       if (!o.languages) o.languages = { default: ['en-US'] };
       if (!o.plugins) o.plugins = [
