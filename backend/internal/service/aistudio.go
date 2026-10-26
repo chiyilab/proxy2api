@@ -81,52 +81,10 @@ func RunAIStudioMaintenance(ctx context.Context, q *store.Queries, secret string
 		if err != nil {
 			continue
 		}
-		// aistudio 全程直连(会话绑出口 IP,异地探测触发 cookie 轮转);
-		// adobe 探测走全局 upstream_proxy。
-		proxy, _ := ResolveUpstreamProxy(ctx, q)
+		// aistudio 全程直连(会话绑出口 IP,异地探测触发 cookie 轮转)。
 		for _, a := range accounts {
 			if ctx.Err() != nil {
 				return
-			}
-			// adobe:到重置点(Asia/Shanghai 8:00)重探测并回补日额度 3。
-			// normal 号额度归零后靠 dispatch 过滤停摆,巡检统一按 reset_at 补。
-			if a.Provider == "adobe" {
-				if a.Status == "failed" || a.QuotaResetAt == nil || *a.QuotaResetAt > time.Now().Unix() {
-					continue
-				}
-				cred, err := DecryptAccount(secret, a)
-				if err != nil {
-					continue
-				}
-				pctx := ctx
-				if strings.HasPrefix(strings.TrimSpace(cred), "susi|") {
-					var cancel2 context.CancelFunc
-					pctx, cancel2 = context.WithTimeout(context.Background(), 4*time.Minute)
-					defer cancel2()
-				}
-				status, note, name, quota, newCred := ProbeAdobe(pctx, cred, proxy)
-				if newCred != "" {
-					if enc, eerr := EncryptKey(secret, newCred); eerr == nil {
-						_, _ = q.SetAccountCredential(ctx, store.SetAccountCredentialParams{Credential: enc, ID: a.ID, Provider: "adobe"})
-					}
-				}
-				if name != "" && strings.HasPrefix(a.Name, "adobe-") {
-					_, _ = q.SetAccountName(ctx, store.SetAccountNameParams{Name: name, ID: a.ID})
-				}
-				switch status {
-				case "normal":
-					next := NextAdobeReset().Unix()
-					_, _ = q.RecoverAccount(ctx, a.ID)
-					_ = q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: "normal", Note: note + " · 日额度已重置", ID: a.ID})
-					_, _ = q.SyncAccountQuota(ctx, store.SyncAccountQuotaParams{QuotaRemaining: &quota, QuotaResetAt: &next, ID: a.ID, Provider: "adobe"})
-				case "failed":
-					_ = q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: "failed", Note: note, ID: a.ID})
-				default:
-					// 探测异常但非凭据问题:一小时后再试(保留原剩余额度)
-					next := time.Now().Add(time.Hour).Unix()
-					_, _ = q.SyncAccountQuota(ctx, store.SyncAccountQuotaParams{QuotaRemaining: a.QuotaRemaining, QuotaResetAt: &next, ID: a.ID, Provider: "adobe"})
-				}
-				continue
 			}
 			if a.Provider != "aistudio" {
 				continue

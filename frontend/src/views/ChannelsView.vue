@@ -112,7 +112,7 @@ import CopyText from '../components/CopyText.vue'
 // 一律按失败呈现。库里 status 可能是 normal（本地计数减到 0 不再翻状态），
 // 展示层统一收口，避免出现"正常 + 0 额度"这种自相矛盾的行。
 function rowStatus(a) {
-  if (a.status === 'normal' && (a.provider === 'openai' || a.provider === 'adobe') && a.quotaRemaining === 0) return 'limited'
+  if (a.status === 'normal' && a.provider === 'openai' && a.quotaRemaining === 0) return 'limited'
   return a.status
 }
 const statusText = { importing: '导入中', normal: '正常', failed: '失败', limited: '限额' }
@@ -130,12 +130,11 @@ const credentialLocked = computed(() => !recognizing.value && importStats.value 
 function reRecognize() { importStats.value = null; importSummary.value = null; scheduleRecognition() }
 
 
-const providerText = { openai: 'OpenAI', aistudio: 'AI Studio', adobe: 'Adobe' }
+const providerText = { openai: 'OpenAI', aistudio: 'AI Studio' }
 const providerTabs = [
   { value: '', label: '全部' },
   { value: 'openai', label: 'OpenAI' },
   { value: 'aistudio', label: 'AI Studio' },
-  { value: 'adobe', label: 'Adobe' },
 ]
 const addProviders = [
   { value: 'openai', label: 'OpenAI（ChatGPT）' },
@@ -143,11 +142,9 @@ const addProviders = [
 ]
 const credentialPlaceholder = computed(() => ({
   aistudio: '每行一条 Google Cookie（浏览器 F12 复制 aistudio.google.com 的 Cookie 头）',
-  adobe: '每行一条：Adobe Cookie（含 ims_sid）或 邮箱----密码----msClient----msRefresh',
 }[addForm.value.provider] || '每行一个 OpenAI JWT'))
 const credentialHint = computed(() => ({
   aistudio: '每行一条完整 Cookie 头（需含 SAPISID）；导入后自动探测权益层，凭据密文存储不回显。',
-  adobe: '每行一条完整 Cookie 头（必须含 ims_sid）或邮箱密码行 email----password----msclient----msrefresh（MFA 需 Outlook refresh_token）；导入后自动登录探测，凭据密文存储不回显。',
 }[addForm.value.provider] || '每行一个 JWT；不符合规则的行不会提交。导入时自动校验会话并同步额度，凭据密文存储不回显。'))
 const provider = ref('')
 const st = ref("")
@@ -226,16 +223,6 @@ function validAIStudioCredential(line) {
   return s.includes('SAPISID=') || s.includes('__Secure-1PAPISID=')
 }
 
-// Adobe 凭据：Cookie 头串(必须含 ims_sid)或邮箱密码行
-// email----password----msclient----msrefresh(ms 两段可选,给了才走 MFA)
-function validAdobeCredential(line) {
-  const s = String(line || '')
-  if (s.includes('ims_sid=')) return true
-  if (s.startsWith('susi|') && s.split('|').length >= 5) return true
-  const parts = s.split('----')
-  return parts.length >= 2 && parts.length <= 4 && parts[0].includes('@') && parts.every(p => p.trim())
-}
-
 function recognitionItems(provider, raw) {
   return splitLines(raw)
 }
@@ -249,7 +236,7 @@ function recognizeImport(serial = recognitionSerial) {
     if (serial === recognitionSerial) importStats.value = null
     return
   }
-  const isValid = provider === 'aistudio' ? validAIStudioCredential : (provider === 'adobe' ? validAdobeCredential : validOpenAICredential)
+  const isValid = provider === 'aistudio' ? validAIStudioCredential : validOpenAICredential
   const validIndexes = items.reduce((acc, item, index) => { if (isValid(item)) acc.push(index); return acc }, [])
   const validIndexSet = new Set(validIndexes)
   const validItems = items.filter((_, index) => validIndexSet.has(index))

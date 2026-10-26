@@ -17,7 +17,6 @@ import (
 
 	"github.com/cyi-cc/vivid2api/backend/internal/dto"
 	"github.com/cyi-cc/vivid2api/backend/internal/provider"
-	"github.com/cyi-cc/vivid2api/backend/internal/provider/adobe"
 	"github.com/cyi-cc/vivid2api/backend/internal/provider/aistudio"
 	"github.com/cyi-cc/vivid2api/backend/internal/provider/chatgpt"
 	"github.com/cyi-cc/vivid2api/backend/internal/store"
@@ -113,19 +112,8 @@ func (s *ModelSvc) Test(d dto.ModelTestDto) (dto.ModelTestView, error) {
 		}
 		lastErr = rerr
 		switch {
-		case errors.Is(rerr, adobe.ErrARPDead), errors.Is(rerr, adobe.ErrSession408):
-			// 408 是上游动态风控，不是号死了：冷却 10 分钟后回池，别判死。
-			resetAt := time.Now().Add(10 * time.Minute).Unix()
-			_, _ = s.DB.Q.MarkAccountLimited(ctx, store.MarkAccountLimitedParams{
-				QuotaResetAt: &resetAt, Note: "ARP 408，冷却 10 分钟后重试", ID: a.ID, Provider: "adobe"})
-		case errors.Is(rerr, chatgpt.ErrAuth), errors.Is(rerr, adobe.ErrAuth):
+		case errors.Is(rerr, chatgpt.ErrAuth), errors.Is(rerr, chatgpt.ErrLimited):
 			_ = s.DB.Q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: "failed", Note: "凭据失效（401）", ID: a.ID})
-		case errors.Is(rerr, adobe.ErrQuotaExhausted):
-			resetAt := NextAdobeReset().Unix()
-			_, _ = s.DB.Q.MarkAccountLimited(ctx, store.MarkAccountLimitedParams{
-				QuotaResetAt: &resetAt, Note: "Adobe 日额度已用完，次日8点恢复", ID: a.ID, Provider: "adobe"})
-		case errors.Is(rerr, chatgpt.ErrLimited):
-			_, _ = s.DB.Q.MarkAccountLimited(ctx, store.MarkAccountLimitedParams{Note: "上游额度耗尽", ID: a.ID, Provider: "openai"})
 		case errors.Is(rerr, aistudio.ErrAuth):
 			_ = s.DB.Q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: "failed", Note: "凭据失效（401）", ID: a.ID})
 		case aistudioQuota(rerr):
@@ -146,26 +134,6 @@ func (s *ModelSvc) Test(d dto.ModelTestDto) (dto.ModelTestView, error) {
 // testRun 单号试跑：text 收全文直返，image 下载产物入本地存储换签名地址。
 // 代理只在下单会话生效，下载直连。
 func (s *ModelSvc) testRun(ctx context.Context, accountID int64, prov, cred, kind, model, prompt, quality, proxy string) (string, bool, error) {
-	if prov == "adobe" {
-		data, mime, err := Adobe().Generate(ctx, adobe.AccountRuntime{
-			ID: accountID, Cookie: cred, Proxy: proxy,
-			WorkDir: AdobeWorkDir(s.Cfg),
-		}, model, prompt, "", quality, nil)
-		if err != nil {
-			return "", adobeRetryable(err), err
-		}
-		ext := map[string]string{
-			"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif",
-		}[mime]
-		if ext == "" {
-			ext = "png"
-		}
-		key := fmt.Sprintf("results/test-%s.%s", randHex(16), ext)
-		if serr := s.putTestBlob(ctx, key, mime, data); serr != nil {
-			return "", false, serr
-		}
-		return s.signTestFileURL("GET", "/v1/file/"+key), false, nil
-	}
 	if prov == "aistudio" {
 		var imgCfg *aistudio.ImageConfig
 		if kind != "text" {
@@ -254,13 +222,11 @@ func (s *ModelSvc) signTestFileURL(method, path string) string {
 func testErrMsg(err error) string {
 	var ue *provider.UserError
 	switch {
-	case errors.Is(err, adobe.ErrARPDead):
-		return "账号ARP会话连续被408，已判死"
-	case errors.Is(err, chatgpt.ErrAuth), errors.Is(err, adobe.ErrAuth):
+	case errors.Is(err, chatgpt.ErrAuth):
 		return "账号凭据失效"
-	case errors.Is(err, chatgpt.ErrLimited), errors.Is(err, adobe.ErrQuotaExhausted):
+	case errors.Is(err, chatgpt.ErrLimited):
 		return "账号额度耗尽"
-	case errors.Is(err, chatgpt.ErrContentPolicy), errors.Is(err, adobe.ErrContentRejected):
+	case errors.Is(err, chatgpt.ErrContentPolicy):
 		return "提示词被上游内容审核拒绝"
 	case errors.As(err, &ue) && ue.Msg != "":
 		return ue.Msg

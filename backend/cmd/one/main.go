@@ -72,11 +72,6 @@ func main() {
 	mustBindRoute(f, "GET", "/healthz", handler.Livez)
 	mustBindRoute(f, "GET", "/readyz", handler.Readyz())
 
-	// /internal/adobe/arp：登录着的浏览器扩展把 sherlockToken 推进来。
-	// 3p 生图只认浏览器现场签发的热 ARP，VM 合成的一律 408。
-	mustBindRoute(f, "POST", "/internal/adobe/arp", handler.AdobeARPPush)
-	mustBindRoute(f, "GET", "/internal/adobe/arp", handler.AdobeARPStatus)
-
 	db := mustWired(fun.Wired[platform.DB]())
 	cfg.DataSecret = service.ResolveDataSecret(db.Q, cfg)
 	service.StartLicenseLoop(db)

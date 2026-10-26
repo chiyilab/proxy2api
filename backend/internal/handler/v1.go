@@ -25,7 +25,6 @@ import (
 	"github.com/cyi-cc/vivid2api/backend/internal/config"
 	"github.com/cyi-cc/vivid2api/backend/internal/dto"
 	"github.com/cyi-cc/vivid2api/backend/internal/provider"
-	"github.com/cyi-cc/vivid2api/backend/internal/provider/adobe"
 	"github.com/cyi-cc/vivid2api/backend/internal/provider/aistudio"
 	"github.com/cyi-cc/vivid2api/backend/internal/provider/chatgpt"
 	"github.com/cyi-cc/vivid2api/backend/internal/service"
@@ -526,9 +525,6 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 			if mapping.Provider == "aistudio" {
 				upstreamURL = "https://alkalimakersuite-pa.clients6.google.com"
 			}
-			if mapping.Provider == "adobe" {
-				upstreamURL = "https://firefly-3p.ff.adobe.io"
-			}
 			logRow, _ := v1.Q.InsertRequestLog(context.Background(), store.InsertRequestLogParams{
 				TokenID: &tid, Model: d.Model, Prompt: truncPrompt(d.Prompt), Params: logParams(d),
 				Status: "running", ClientIp: &clientIP, UpstreamUrl: upstreamURL,
@@ -595,7 +591,7 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 						cancelAtt()
 						if rerr == nil {
 							_ = v1.Q.AccountOutcome(bg, store.AccountOutcomeParams{SuccessCount: 1, ID: a.ID})
-							if imageCall && (a.Provider == "openai" || a.Provider == "adobe") {
+							if imageCall && a.Provider == "openai" {
 								// 成功才扣额度：失败不占配额，文本不动 image_gen 桶
 								_, _ = v1.Q.ConsumeAccountQuota(bg, a.ID)
 							}
@@ -610,17 +606,6 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 							a.ID, a.Name, a.Provider, mapping.UpstreamModel, rerr)
 						timedOut := attCtx.Err() == context.DeadlineExceeded
 						switch {
-						case errors.Is(rerr, adobe.ErrARPDead), errors.Is(rerr, adobe.ErrSession408):
-							// 408 是上游按会话/IP/时段动态拒，不等于号死了。判死会把
-							// 只是临时被风控的号全部打光；改成冷却 10 分钟后回池，
-							// 本次请求立刻换下一个号。
-							skipped[a.ID] = struct{}{}
-							attempts--
-							next := time.Now().Add(10 * time.Minute).Unix()
-							_, _ = v1.Q.SyncAccountQuota(bg, store.SyncAccountQuotaParams{
-								QuotaRemaining: a.QuotaRemaining, QuotaResetAt: &next, ID: a.ID, Provider: "adobe",
-							})
-							_ = v1.Q.SetAccountStatus(bg, store.SetAccountStatusParams{Status: "limited", Note: "ARP 408，冷却 10 分钟后重试", ID: a.ID})
 						case errors.Is(rerr, aistudio.ErrAuth):
 							// aistudio 401 不直接判死:先协议重放续签 cookie,
 							// 换新鲜凭据重试一次;续签失败或重试仍 401 才判死。
@@ -667,7 +652,7 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 								log.Printf("aistudio cookie refresh failed account=%d(%s) err=%v", a.ID, a.Name, ferr)
 								lastErr = rerr
 							}
-						case errors.Is(rerr, chatgpt.ErrAuth), errors.Is(rerr, adobe.ErrAuth):
+						case errors.Is(rerr, chatgpt.ErrAuth):
 							skipped[a.ID] = struct{}{}
 							attempts-- // 凭据失效不占换号次数
 							_ = v1.Q.SetAccountStatus(bg, store.SetAccountStatusParams{Status: "failed", Note: "凭据失效（401）", ID: a.ID})
@@ -677,24 +662,6 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 							// reset 时间留空：巡检下一轮探测时拿真实恢复时间
 							_, _ = v1.Q.MarkAccountLimited(bg, store.MarkAccountLimitedParams{Note: "上游额度耗尽", ID: a.ID, Provider: a.Provider})
 						default:
-							if a.Provider == "adobe" {
-								switch kind_, resetAt := service.AdobeClassify(rerr); kind_ {
-								case "daily":
-									// 上游日额度耗尽:次日8点(Asia/Shanghai)恢复,不占次数
-									skipped[a.ID] = struct{}{}
-									attempts--
-									_, _ = v1.Q.MarkAccountLimited(bg, store.MarkAccountLimitedParams{
-										QuotaResetAt: &resetAt, Note: "Adobe 日额度已用完，次日8点恢复",
-										ID: a.ID, Provider: "adobe",
-									})
-									continue
-								case "fatal":
-									done <- outcome{account: a, err: rerr}
-									return
-								default:
-									continue // retry:换号
-								}
-							}
 							if a.Provider == "aistudio" {
 								// 限额冷却全覆盖:每日→美西零点;分钟/短期→按上游窗口。
 								// 标 limited 挂恢复时间,巡检到点自动复测,不占换号次数。
@@ -773,13 +740,11 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 					msg = "上游生成失败"
 				}
 				switch {
-				case errors.Is(out.err, adobe.ErrARPDead), errors.Is(out.err, adobe.ErrSession408):
-					msg = "账号 ARP 会话连续被 408，已冷却 10 分钟后重试"
-				case errors.Is(out.err, chatgpt.ErrAuth), errors.Is(out.err, adobe.ErrAuth), errors.Is(out.err, aistudio.ErrAuth):
+				case errors.Is(out.err, chatgpt.ErrAuth), errors.Is(out.err, aistudio.ErrAuth):
 					msg = "账号凭据失效"
-				case errors.Is(out.err, chatgpt.ErrLimited), errors.Is(out.err, adobe.ErrQuotaExhausted):
+				case errors.Is(out.err, chatgpt.ErrLimited):
 					msg = "账号额度耗尽"
-				case errors.Is(out.err, chatgpt.ErrContentPolicy), errors.Is(out.err, adobe.ErrContentRejected):
+				case errors.Is(out.err, chatgpt.ErrContentPolicy):
 					msg = "提示词被上游内容审核拒绝"
 				case errors.As(out.err, &ue) && ue.Msg != "":
 					msg = ue.Msg
@@ -845,11 +810,6 @@ func (v1 *V1) runAccount(ctx context.Context, c *fun.RouteCtx, account *store.Pr
 			return res, false, serr
 		}
 		return "", false, errors.New("上游未返回产物")
-	}
-	if account.Provider == "adobe" {
-		// adobe 渠道已下线（3p partner 网关全量 408,免费号 UI 已不显示
-		// 合作模型)。保留代码,调度层直接拒,等上游恢复再开。
-		return "", false, errors.New("adobe 渠道已停用")
 	}
 	p := &chatgpt.Client{}
 	switch kind {

@@ -5,3 +5,6 @@ dist/
 *.db-wal
 *.exe
 .env
+_*
+graphify-out/
+vivid2api-*-amd64

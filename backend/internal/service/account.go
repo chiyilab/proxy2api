@@ -67,42 +67,8 @@ func jwtClaims(tok string) map[string]any {
 
 // recognize 返回 (凭据原文, 账号名, 是否有效)。
 // openai: ChatGPT access token JWT;aistudio: Google cookie 头串 → storage state JSON。
-// adobe: Adobe cookie 头串(必须带 ims_sid,否则只能铸匿名 token)。
 func recognize(provider, line string) (cred, name string, ok bool) {
 	line = strings.TrimSpace(line)
-	if provider == "adobe" {
-		// email----password----msclient----msrefresh:邮箱密码+susi 登录(可选 MFA)
-		if parts := strings.Split(line, "----"); len(parts) >= 2 && strings.Contains(parts[0], "@") {
-			for i := range parts {
-				parts[i] = strings.TrimSpace(parts[i])
-			}
-			if len(parts) == 2 {
-				parts = append(parts, "", "")
-			}
-			if len(parts) != 4 {
-				return "", "", false
-			}
-			cred = "susi|" + strings.Join(parts, "|")
-			sum := sha256.Sum256([]byte(cred))
-			return cred, fmt.Sprintf("adobe-%s", hex.EncodeToString(sum[:])[:8]), true
-		}
-		if strings.HasPrefix(strings.ToLower(line), "cookie:") {
-			line = strings.TrimSpace(line[len("cookie:"):])
-		}
-		if strings.HasPrefix(line, "susi|") {
-			parts := strings.Split(line, "|")
-			if len(parts) < 5 {
-				return "", "", false
-			}
-			sum := sha256.Sum256([]byte(line))
-			return line, fmt.Sprintf("adobe-%s", hex.EncodeToString(sum[:])[:8]), true
-		}
-		if !strings.Contains(line, "ims_sid=") {
-			return "", "", false
-		}
-		sum := sha256.Sum256([]byte(line))
-		return line, fmt.Sprintf("adobe-%s", hex.EncodeToString(sum[:])[:8]), true
-	}
 	if provider == "aistudio" {
 		if !strings.Contains(line, "SAPISID=") && !strings.Contains(line, "__Secure-1PAPISID=") {
 			return "", "", false
@@ -314,7 +280,6 @@ func (s *AccountSvc) Delete(d dto.AccountDeleteDto) error {
 func (s *AccountSvc) DeleteBatch(d dto.AccountDeleteBatchDto) (dto.AccountDeleteBatchView, error) {
 	for _, id := range d.Ids {
 		AIStudio(s.DB.Q, s.Cfg.DataSecret).EvictAccount(id)
-		Adobe().EvictAccount(id)
 		_ = s.DB.Q.DeleteProviderAccount(context.Background(), id)
 	}
 	return dto.AccountDeleteBatchView{Message: fmt.Sprintf("已删除 %d 个账号", len(d.Ids))}, nil
@@ -326,29 +291,6 @@ func (s *AccountSvc) DeleteBatch(d dto.AccountDeleteBatchDto) (dto.AccountDelete
 func probeAccount(q *store.Queries, secret string, id int64, cred, proxy, provider string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	if provider == "adobe" {
-		// susi 凭据要走登录+MFA,放宽探测窗口
-		if strings.HasPrefix(strings.TrimSpace(cred), "susi|") {
-			var cancel2 context.CancelFunc
-			ctx, cancel2 = context.WithTimeout(context.Background(), 4*time.Minute)
-			defer cancel2()
-		}
-		status, note, name, quota, newCred := ProbeAdobe(ctx, cred, proxy)
-		if name != "" {
-			_, _ = q.SetAccountName(ctx, store.SetAccountNameParams{Name: name, ID: id})
-		}
-		if newCred != "" {
-			if enc, err := EncryptKey(secret, newCred); err == nil {
-				_, _ = q.SetAccountCredential(ctx, store.SetAccountCredentialParams{Credential: enc, ID: id, Provider: "adobe"})
-			}
-		}
-		resetAt := NextAdobeReset().Unix()
-		_ = q.SetAccountQuota(ctx, store.SetAccountQuotaParams{
-			ID: id, Status: status, Note: note,
-			QuotaRemaining: &quota, QuotaResetAt: &resetAt,
-		})
-		return
-	}
 	if provider == "aistudio" {
 		status, note, email, newCred := ProbeAIStudio(ctx, []byte(cred), proxy)
 		if email != "" {
