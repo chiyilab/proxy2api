@@ -517,7 +517,7 @@ try {
     }
     open(m, u, a) { this._method = String(m).toUpperCase(); this._url = String(u); this.readyState = 1; try { globalThis.__fortLog && globalThis.__fortLog('XHR-OPEN ' + this._method + ' ' + String(u).slice(0, 140)); } catch (_) {} this._fire('readystatechange'); }
     setRequestHeader(k, v) { this._headers[String(k).toLowerCase()] = v; }
-    getResponseHeader(k) { return this._respHeaders[String(k).toLowerCase()] ?? null; }
+    getResponseHeader(k) { const v = this._respHeaders[String(k).toLowerCase()] ?? null; try { if (/\/arp\//.test(this._url)) globalThis.__fortLog('ARP-HDR ' + k + '=' + String(v).slice(0, 80)); } catch (_) {} return v; }
     getAllResponseHeaders() { return Object.entries(this._respHeaders).map(([k, v]) => k + ': ' + v).join('\\r\\n') + '\\r\\n'; }
     overrideMimeType() {}
     abort() {}
