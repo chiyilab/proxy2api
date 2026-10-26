@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cyi-cc/vivid2api/backend/internal/waa"
+	"github.com/cyi-cc/vivid2api/backend/internal/provider/aistudio/waa"
 )
 
 const (
