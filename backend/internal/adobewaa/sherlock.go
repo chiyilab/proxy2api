@@ -1076,6 +1076,48 @@ func SherlockStart(ctx context.Context, opts SherlockOptions) (*SherlockResult, 
 		return nil, nil, err
 	}
 	m.loop = newEventLoop()
+	// 内核形状必须跟提交时的 UA 一致：之前无论 UA 是什么都用 Firefox 形状，
+	// probe 里出现 isFirefox=true + Chrome UA 的自相矛盾。UA 带 Chrome/ 时
+	// 按 Chrome 的 navigator 形状装 DOM。
+	nav := map[string]any{
+		"userAgent":           opts.UserAgent,
+		"appName":             "Netscape",
+		"appVersion":          "5.0 (Windows)",
+		"buildID":             "20100101000000",
+		"platform":            "Win32",
+		"language":            vmLocale,
+		"languages":           []any{vmLocale, "en-US", "en"},
+		"hardwareConcurrency": 16,
+		"deviceMemory":        8,
+		"maxTouchPoints":      0,
+		"onLine":              true,
+		"cookieEnabled":       true,
+		"vendor":              "",
+		"product":             "Gecko",
+		"productSub":          "20100101",
+		"oscpu":               "Windows NT 10.0; Win64; x64",
+		"webdriver":           false,
+	}
+	isChrome := strings.Contains(opts.UserAgent, "Chrome/")
+	if isChrome {
+		nav = map[string]any{
+			"userAgent":           opts.UserAgent,
+			"appName":             "Netscape",
+			"appVersion":          strings.TrimPrefix(opts.UserAgent, "Mozilla/"),
+			"platform":            "Win32",
+			"language":            vmLocale,
+			"languages":           []any{vmLocale, "en-US", "en"},
+			"hardwareConcurrency": 20,
+			"deviceMemory":        8,
+			"maxTouchPoints":      0,
+			"onLine":              true,
+			"cookieEnabled":       true,
+			"vendor":              "Google Inc.",
+			"product":             "Gecko",
+			"productSub":          "20030107",
+			"webdriver":           false,
+		}
+	}
 	m.state = &hostState{
 		registry:  newHostRegistry(),
 		schedule:  m.loop.schedule,
@@ -1093,25 +1135,7 @@ func SherlockStart(ctx context.Context, opts SherlockOptions) (*SherlockResult, 
 			Locale:            "zh-CN",
 			HasFocus:          true,
 			LocationAllRealms: true,
-			Navigator: map[string]any{
-				"userAgent":           opts.UserAgent,
-				"appName":             "Netscape",
-				"appVersion":          "5.0 (Windows)",
-				"buildID":             "20100101000000",
-				"platform":            "Win32",
-				"language":            "zh-CN",
-				"languages":           []any{"zh-CN", "zh", "en-US", "en"},
-				"hardwareConcurrency": 16,
-				"deviceMemory":        8,
-				"maxTouchPoints":      0,
-				"onLine":              true,
-				"cookieEnabled":       true,
-				"vendor":              "",
-				"product":             "Gecko",
-				"productSub":          "20100101",
-				"oscpu":               "Windows NT 10.0; Win64; x64",
-				"webdriver":           false,
-			},
+			Navigator: nav,
 			Screen:   map[string]any{"width": 2560, "height": 1440, "availWidth": 2560, "availHeight": 1400, "colorDepth": 24, "pixelDepth": 24},
 			Window:   map[string]any{"innerWidth": 2560, "innerHeight": 1307, "outerWidth": 2560, "outerHeight": 1440, "devicePixelRatio": 1},
 			Document: map[string]any{},
@@ -1155,6 +1179,17 @@ func SherlockStart(ctx context.Context, opts SherlockOptions) (*SherlockResult, 
 			return
 		}
 		m.state.topAPI = api
+		// Chrome 形状：干掉 Firefox 专有全局/属性，避免 isFirefox 探测为 true。
+		if isChrome {
+			_, _ = vm.RunString(`
+try { delete window.mozInnerScreenX; } catch (_) {}
+try { delete window.mozRequestAnimationFrame; } catch (_) {}
+try { Object.defineProperty(navigator, 'oscpu', { get: function () { return undefined; }, configurable: true }); } catch (_) {}
+try { delete navigator.buildID; } catch (_) {}
+try { Object.defineProperty(navigator, 'vendor', { get: function () { return 'Google Inc.'; }, configurable: true }); } catch (_) {}
+try { Object.defineProperty(navigator, 'productSub', { get: function () { return '20030107'; }, configurable: true }); } catch (_) {}
+`) 
+		}
 		vm.SetEvalTransformer(m.state.registry.evalTransformer(vm, false))
 		m.installRealmBridges(vm)
 		if dev := strings.TrimSpace(m.opts.DeviceID); dev != "" {
