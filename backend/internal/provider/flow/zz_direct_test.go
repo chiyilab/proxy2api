@@ -26,8 +26,10 @@ func TestDirectGenerate(t *testing.T) {
 
 	var solver CaptchaSolver
 	if key := os.Getenv("YESCAPTCHA_KEY"); key != "" {
-		solver = NewYesCaptcha(key)
-		t.Logf("solver=yescaptcha")
+		yes := NewYesCaptcha(key)
+		yes.Proxy = os.Getenv("FLOW_CAPTCHA_PROXY") // 统一出口：与请求用同一条代理
+		solver = yes
+		t.Logf("solver=yescaptcha proxy=%v", yes.Proxy != "")
 	} else {
 		solver = NewCapMonster(os.Getenv("CAPMONSTER_KEY"), "")
 		t.Logf("solver=capmonster")

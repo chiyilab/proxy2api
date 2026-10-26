@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -21,7 +23,33 @@ type YesCaptcha struct {
 	PageURL  string
 	MinScore float64
 	UA       string
-	HTTP     *http.Client
+	// Proxy 统一出口：socks5://user:pass@host:port，交给打码服务用同一条线路求解
+	Proxy string
+	HTTP  *http.Client
+}
+
+// parseCaptchaProxy 把代理 URL 拆成打码服务要的字段。
+func parseCaptchaProxy(raw string) (proxyType, addr string, port int, login, pass string, ok bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return "", "", 0, "", "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme == "socks5" || scheme == "socks5h" {
+		proxyType = "socks5"
+	} else {
+		proxyType = "http"
+	}
+	addr = u.Hostname()
+	p, _ := strconv.Atoi(u.Port())
+	if p == 0 {
+		return "", "", 0, "", "", false
+	}
+	if u.User != nil {
+		login = u.User.Username()
+		pass, _ = u.User.Password()
+	}
+	return proxyType, addr, p, login, pass, true
 }
 
 // NewYesCaptcha 构造一个 YesCaptcha 求解器。
@@ -40,15 +68,30 @@ func (y *YesCaptcha) Solve(ctx context.Context, action string) (string, string, 
 	if strings.TrimSpace(y.APIKey) == "" {
 		return "", "", errors.New("yescaptcha: 未配置 key")
 	}
+	// 统一出口：把请求用的同一个代理交给打码服务，token 与请求同 IP，
+	// 否则 reCAPTCHA 会因出口不一致判 UNUSUAL_ACTIVITY。
+	task := map[string]any{
+		"type":       "RecaptchaV3TaskProxylessM1S9",
+		"websiteURL": y.PageURL,
+		"websiteKey": y.SiteKey,
+		"pageAction": action,
+		"minScore":   y.MinScore,
+	}
+	if p := strings.TrimSpace(y.Proxy); p != "" {
+		if pt, addr, port, login, pass, ok := parseCaptchaProxy(p); ok {
+			task["type"] = "RecaptchaV3TaskM1S9"
+			task["proxyType"] = pt
+			task["proxyAddress"] = addr
+			task["proxyPort"] = port
+			if login != "" {
+				task["proxyLogin"] = login
+				task["proxyPassword"] = pass
+			}
+		}
+	}
 	create := map[string]any{
 		"clientKey": y.APIKey,
-		"task": map[string]any{
-			"type":       "RecaptchaV3TaskProxylessM1S9",
-			"websiteURL": y.PageURL,
-			"websiteKey": y.SiteKey,
-			"pageAction": action,
-			"minScore":   y.MinScore,
-		},
+		"task":      task,
 	}
 	var created struct {
 		ErrorID  int    `json:"errorId"`
