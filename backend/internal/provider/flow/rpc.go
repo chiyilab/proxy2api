@@ -1,0 +1,158 @@
+package flow
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"regexp"
+	"strings"
+
+	fhttp "github.com/bogdanfinn/fhttp"
+)
+
+// Flow 前端 RPC（batchexecute）。生成视频实际走这条路：
+//   GET  /project/{id}                         取 bl=boq_labs-ai-sandbox-frontend_xxx 和 "FdrFJe":"sid"
+//   POST /_/AiSandboxAngularFrontend/data/batchexecute?rpcids=..&source-path=..&bl=..&f.sid=..&_reqid=..&rt=c
+//    body f.req=[[[rpcid, <argument json>, null, "generic"]]]（form-urlencoded）
+const flowBatchExecutePath = "/_/AiSandboxAngularFrontend/data/batchexecute"
+
+var (
+	reBootloader  = regexp.MustCompile(`boq_labs-ai-sandbox-frontend_[A-Za-z0-9_.-]+`)
+	reFrontSession = regexp.MustCompile(`"FdrFJe":"(-?[0-9]+)"`)
+	// WIZ_global_data.SNlM0e 就是 batchexecute 的 at（XSRF token）
+	reATToken = regexp.MustCompile(`"SNlM0e"\s*:\s*"((?:\\.|[^"\\])+)"`)
+)
+
+type bootstrapInfo struct {
+	Bootloader string
+	Session    string
+	AT         string
+}
+
+// Bootstrap 拉一次页面，取出 batchexecute 需要的 bl / f.sid / at。
+func (c *ProtoClient) Bootstrap(ctx context.Context, projectID string) (*bootstrapInfo, error) {
+	path := "/projects"
+	if strings.TrimSpace(projectID) != "" {
+		path = "/project/" + strings.TrimSpace(projectID)
+	}
+	req, err := fhttp.NewRequestWithContext(ctx, fhttp.MethodGet, flowAPIBase+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	c.decorate(req)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	text := string(raw)
+	bl := reBootloader.FindString(text)
+	sid := ""
+	if m := reFrontSession.FindStringSubmatch(text); len(m) > 1 {
+		sid = m[1]
+	}
+	at := ""
+	if m := reATToken.FindStringSubmatch(text); len(m) > 1 {
+		at = m[1]
+	}
+	if bl == "" || sid == "" {
+		return nil, fmt.Errorf("flow: bootstrap 缺少 bl/f.sid（status=%d, len=%d）", resp.StatusCode, len(raw))
+	}
+	return &bootstrapInfo{Bootloader: bl, Session: sid, AT: at}, nil
+}
+
+// CallRPC 调一次 batchexecute，返回响应原文。
+func (c *ProtoClient) CallRPC(ctx context.Context, info *bootstrapInfo, sourcePath, rpcID string, argument any) (string, error) {
+	argJSON, err := json.Marshal(argument)
+	if err != nil {
+		return "", err
+	}
+	// Google 的 batchexecute 约定：argument 必须是“字符串化的 JSON”，不是对象本身
+	argString, _ := json.Marshal(string(argJSON))
+	freq := fmt.Sprintf(`[[["%s",%s,null,"generic"]]]`, rpcID, string(argString))
+	form := url.Values{}
+	form.Set("f.req", freq)
+	if info.AT != "" {
+		form.Set("at", info.AT)
+	}
+	q := url.Values{}
+	q.Set("rpcids", rpcID)
+	q.Set("source-path", sourcePath)
+	q.Set("bl", info.Bootloader)
+	q.Set("f.sid", info.Session)
+	q.Set("hl", "en")
+	q.Set("_reqid", "10000")
+	q.Set("rt", "c")
+	target := flowAPIBase + flowBatchExecutePath + "?" + q.Encode()
+	req, err := fhttp.NewRequestWithContext(ctx, fhttp.MethodPost, target, strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", err
+	}
+	c.decorate(req)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
+	req.Header.Set("x-same-domain", "1")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if resp.StatusCode != 200 {
+		return string(raw), fmt.Errorf("flow: batchexecute %s HTTP %d", rpcID, resp.StatusCode)
+	}
+	return string(raw), nil
+}
+
+// BuildVideoTextArgument 文生视频（rpc=YhhmEf）的参数数组。
+func BuildVideoTextArgument(projectID, prompt, modelKey, aspect, recaptcha, sessionID string) []any {
+	aspectValue := 2 // landscape
+	switch strings.ToUpper(aspect) {
+	case "PORTRAIT", "9:16":
+		aspectValue = 1
+	case "SQUARE", "1:1":
+		aspectValue = 0
+	}
+	promptMessage := []any{[]any{[]any{prompt}}}
+	metadata := []any{nil, nil, nil, nil, sessionID, strings.ToUpper(NewBatchID())}
+	request := []any{
+		promptMessage,
+		modelKey,
+		aspectValue,
+		nil,
+		metadata,
+		nil,
+		nil, // outputSpec
+		nil, // resolution
+	}
+	projectContext := []any{
+		nil, 22, nil, nil, nil, projectID, nil, nil, nil, nil,
+		[]any{recaptcha, 1},
+	}
+	return []any{
+		[]any{request},
+		projectContext,
+		[]any{strings.ToUpper(NewBatchID()), 2},
+	}
+}
+
+// ParseBatchResponse 去掉 )]}' 前缀并解析成 JSON（失败返回原文）。
+func ParseBatchResponse(raw string) (any, error) {
+	text := strings.TrimSpace(raw)
+	for strings.HasPrefix(text, ")") || strings.HasPrefix(text, "'") {
+		if i := strings.IndexByte(text, '\n'); i >= 0 {
+			text = text[i+1:]
+			continue
+		}
+		break
+	}
+	var out any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(text)), &out); err != nil {
+		return nil, errors.New("flow: batchexecute 响应不是 JSON")
+	}
+	return out, nil
+}
