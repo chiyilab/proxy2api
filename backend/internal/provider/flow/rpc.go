@@ -45,22 +45,37 @@ func (c *ProtoClient) Bootstrap(ctx context.Context, projectID string) (*bootstr
 		path = "/project/" + strings.TrimSpace(projectID)
 	}
 	var lastErr error
+	var best *bootstrapInfo
+	candidates := []string{path}
+	if path != "/projects" {
+		candidates = append(candidates, "/projects")
+	}
 	for attempt := 0; attempt < 3; attempt++ {
-		info, err := c.bootstrapOnce(ctx, path)
-		if err == nil && info.Bootloader != "" && info.Session != "" {
-			// at 可能为��：首次请求拿到 ["xsrf","..."] 后再补，不需要在这里等
-			return info, nil
-		}
-		if err != nil {
-			lastErr = err
-		} else if info != nil {
-			lastErr = fmt.Errorf("flow: bootstrap 缺 at（bl=%s sid=%s）", info.Bootloader, info.Session)
+		for _, p := range candidates {
+			info, err := c.bootstrapOnce(ctx, p)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			if best == nil {
+				best = info
+			}
+			if info.AT != "" {
+				// 项目页优先；退而求其次用 /projects 的 at 也行（同一会话）
+				if strings.HasPrefix(p, "/project/") || best.AT == "" {
+					best = info
+				}
+				return best, nil
+			}
 		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-time.After(500 * time.Millisecond):
 		}
+	}
+	if best != nil {
+		return best, nil // at 可能为空：交给 CallRPC 的 xsrf 重试
 	}
 	if lastErr != nil {
 		return nil, lastErr
@@ -73,8 +88,17 @@ func (c *ProtoClient) bootstrapOnce(ctx context.Context, path string) (*bootstra
 	if err != nil {
 		return nil, err
 	}
-	c.decorate(req)
-	req.Header.Set("Accept", "text/html,application/xhtml+xml")
+	// 对齐 flow2api：bootstrap 是普通网页请求，只带 Accept/Referer/UA/Cookie，
+	// 不带 Origin/Sec-Fetch（带了会拿到不同的 HTML，里面没有 WIZ_global_data）。
+	ua := c.ua
+	if ua == "" {
+		ua = flowUserAgent
+	}
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	req.Header.Set("Referer", flowAPIBase+"/")
+	req.Header.Set("User-Agent", ua)
+	req.Header.Set("Cookie", c.cookie)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, err
