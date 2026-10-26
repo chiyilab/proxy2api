@@ -25,7 +25,11 @@ func (c *ProtoClient) CreateProject(ctx context.Context, title string) (string, 
 	if err != nil {
 		return "", err
 	}
-	payload, err := ParseBatchResponse(resp)
+	frames, err := ParseBatchResponse(resp)
+	if err != nil {
+		return "", err
+	}
+	payload, err := BatchPayload(frames, "jHPbke")
 	if err != nil {
 		return "", err
 	}

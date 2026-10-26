@@ -30,10 +30,14 @@ func (c *ProtoClient) SubmitVideo(ctx context.Context, projectID, prompt, modelK
 	if err != nil {
 		return nil, err
 	}
-	payload, perr := ParseBatchResponse(resp)
+	frames, perr := ParseBatchResponse(resp)
 	if perr != nil {
 		// 返回体不是 JSON 时，至少把原文带出去方便排查
 		return nil, fmt.Errorf("flow: 提交响应无法解析: %s", truncateFlow(resp, 400))
+	}
+	payload, perr := BatchPayload(frames, "YhhmEf")
+	if perr != nil {
+		return nil, fmt.Errorf("flow: 提交响应缺少负载帧: %s", truncateFlow(resp, 400))
 	}
 	ids := collectOperationIDs(payload, projectID)
 	if len(ids) == 0 {

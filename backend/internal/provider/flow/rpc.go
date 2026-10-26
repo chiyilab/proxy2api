@@ -298,19 +298,45 @@ func BuildVideoTextArgument(projectID, prompt, modelKey, aspect, recaptcha, sess
 	}
 }
 
-// ParseBatchResponse 去掉 )]}' 前缀并解析成 JSON（失败返回原文）。
-func ParseBatchResponse(raw string) (any, error) {
-	text := strings.TrimSpace(raw)
-	for strings.HasPrefix(text, ")") || strings.HasPrefix(text, "'") {
-		if i := strings.IndexByte(text, '\n'); i >= 0 {
-			text = text[i+1:]
+// ParseBatchResponse 解析 batchexecute 长度前缀帧：)]}' 头之后每行一帧，
+// 行首是字节数，JSON 数组才是有效帧。返回全部帧。
+func ParseBatchResponse(raw string) ([]any, error) {
+	var frames []any
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "[") {
 			continue
 		}
-		break
+		var f any
+		if err := json.Unmarshal([]byte(line), &f); err == nil {
+			frames = append(frames, f)
+		}
 	}
-	var out any
-	if err := json.Unmarshal([]byte(strings.TrimSpace(text)), &out); err != nil {
+	if len(frames) == 0 {
 		return nil, errors.New("flow: batchexecute 响应不是 JSON")
 	}
-	return out, nil
+	return frames, nil
+}
+
+// BatchPayload 在帧里找 ["wrb.fr", rpcID, "<内层JSON字符串>"]，解出负载。
+func BatchPayload(frames []any, rpcID string) (any, error) {
+	for _, frame := range frames {
+		items, ok := frame.([]any)
+		if !ok {
+			continue
+		}
+		for _, item := range items {
+			row, ok := item.([]any)
+			if !ok || len(row) < 3 || row[0] != "wrb.fr" || row[1] != rpcID {
+				continue
+			}
+			s, _ := row[2].(string)
+			var payload any
+			if err := json.Unmarshal([]byte(s), &payload); err != nil {
+				return nil, errors.New("flow: batchexecute 内层负载不是 JSON")
+			}
+			return payload, nil
+		}
+	}
+	return nil, fmt.Errorf("flow: batchexecute 没有 %s 的负载帧", rpcID)
 }
