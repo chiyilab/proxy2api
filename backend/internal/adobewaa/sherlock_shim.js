@@ -514,6 +514,23 @@ try {
       this.responseType = ''; this.timeout = 0; this.withCredentials = false;
       this._respHeaders = {};
       this.upload = { addEventListener(){}, removeEventListener(){}, dispatchEvent(){return true} };
+      // 探针：看 FP agent 到底怎么读响应（response/responseText/status），
+      // 它是 obfuscated 的，只能靠访问序列反推解析器卡在哪。
+      try {
+        const self = this;
+        let _resp = null, _text = '';
+        Object.defineProperty(this, 'response', {
+          configurable: true,
+          get() { try { if (/\/arp\//.test(self._url)) globalThis.__fortLog('XHR-GET response rt=' + String(self.responseType) + ' t=' + Object.prototype.toString.call(_resp)); } catch (_) {} return _resp; },
+          set(v) { _resp = v; },
+        });
+        Object.defineProperty(this, 'responseText', {
+          configurable: true,
+          get() { try { if (/\/arp\//.test(self._url)) globalThis.__fortLog('XHR-GET responseText len=' + String(_text).length); } catch (_) {} return _text; },
+          set(v) { _text = v; },
+        });
+        this.response = null; this.responseText = '';
+      } catch (_) {}
     }
     open(m, u, a) { this._method = String(m).toUpperCase(); this._url = String(u); this.readyState = 1; try { globalThis.__fortLog && globalThis.__fortLog('XHR-OPEN ' + this._method + ' ' + String(u).slice(0, 140)); } catch (_) {} this._fire('readystatechange'); }
     setRequestHeader(k, v) { this._headers[String(k).toLowerCase()] = v; }
