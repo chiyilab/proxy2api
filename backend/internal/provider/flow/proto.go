@@ -1,0 +1,146 @@
+package flow
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+
+	fhttp "github.com/bogdanfinn/fhttp"
+	tls_client "github.com/bogdanfinn/tls-client"
+	"github.com/bogdanfinn/tls-client/profiles"
+)
+
+// 前端生成的报文结构（照 flow2api 的 video:batchAsyncGenerateVideoText /
+// frontend rpc 对齐）。这里只做纯协议：Google cookie → 建项目 → 提交 → 轮询。
+
+const (
+	flowAPIBase        = "https://flow.google.com"
+	flowProjectPath    = "/projects"
+	flowVideoSubmitPath = "/video:batchAsyncGenerateVideoText"
+	flowUserAgent      = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36"
+)
+
+// ProtoClient 用 Chrome TLS + Google cookie 直连 Flow。
+type ProtoClient struct {
+	http   tls_client.HttpClient
+	cookie string
+	email  string
+	proxy  string
+}
+
+// NewProtoClient 用账号 cookie 构造协议客户端。
+func NewProtoClient(cookie, email, proxy string) (*ProtoClient, error) {
+	opts := []tls_client.HttpClientOption{
+		tls_client.WithTimeoutSeconds(120),
+		tls_client.WithClientProfile(profiles.Chrome_144),
+	}
+	if proxy != "" {
+		opts = append(opts, tls_client.WithProxyUrl(proxy))
+	}
+	h, err := tls_client.NewHttpClient(tls_client.NewNoopLogger(), opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &ProtoClient{http: h, cookie: cookie, email: email, proxy: proxy}, nil
+}
+
+func (c *ProtoClient) decorate(req *fhttp.Request) {
+	req.Header.Set("Cookie", c.cookie)
+	req.Header.Set("User-Agent", flowUserAgent)
+	req.Header.Set("Accept", "*/*")
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	req.Header.Set("Origin", flowAPIBase)
+	req.Header.Set("Referer", flowAPIBase+"/")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Header.Set("Sec-Fetch-Mode", "cors")
+	req.Header.Set("Sec-Fetch-Dest", "empty")
+	req.Header.Set("Content-Type", "application/json")
+}
+
+// CheckSession 用 /projects 校验 cookie 是否还被 Flow 接受。
+func (c *ProtoClient) CheckSession(ctx context.Context) (int, string, error) {
+	req, err := fhttp.NewRequestWithContext(ctx, fhttp.MethodGet, flowAPIBase+flowProjectPath, nil)
+	if err != nil {
+		return 0, "", err
+	}
+	c.decorate(req)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return 0, "", err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return resp.StatusCode, string(raw), nil
+}
+
+func buildTextInput(prompt string) map[string]any {
+	return map[string]any{"structuredPrompt": map[string]any{
+		"parts": []map[string]any{{"text": prompt}},
+	}}
+}
+
+func buildMediaContext(batchID string) map[string]any {
+	return map[string]any{
+		"batchId":                batchID,
+		"audioFailurePreference": "BLOCK_SILENCED_VIDEOS",
+	}
+}
+
+// BuildVideoBody 组装 video:batchAsyncGenerateVideoText 的请求体。
+func BuildVideoBody(projectID, prompt, modelKey, aspect, recaptcha, sessionID, batchID string) map[string]any {
+	return map[string]any{
+		"mediaGenerationContext": buildMediaContext(batchID),
+		"clientContext": map[string]any{
+			"recaptchaContext": map[string]any{
+				"token":           recaptcha,
+				"applicationType": "RECAPTCHA_APPLICATION_TYPE_WEB",
+			},
+			"sessionId":       sessionID,
+			"projectId":       projectID,
+			"tool":            "PINHOLE",
+			"userPaygateTier": "PAYGATE_TIER_ONE",
+		},
+		"requests": []map[string]any{{
+			"aspectRatio":   aspect,
+			"seed":          12345,
+			"textInput":     buildTextInput(prompt),
+			"videoModelKey": modelKey,
+			"metadata":      map[string]any{},
+		}},
+		"useV2ModelConfig": true,
+	}
+}
+
+// SubmitVideoText 直接提交一次文生视频，返回原始响应（用于对齐调试）。
+func (c *ProtoClient) SubmitVideoText(ctx context.Context, body map[string]any) (int, string, error) {
+	buf, _ := json.Marshal(body)
+	req, err := fhttp.NewRequestWithContext(ctx, fhttp.MethodPost, flowAPIBase+flowVideoSubmitPath, bytes.NewReader(buf))
+	if err != nil {
+		return 0, "", err
+	}
+	c.decorate(req)
+	req.Header.Set("x-goog-api-key", "AIzaSyBGb5fGAyC-pRcRU6MUHb__b_vKha71HRE")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return 0, "", err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	return resp.StatusCode, string(raw), nil
+}
+
+// NewBatchID 生成一个 UUIDv4 形态的 batchId。
+func NewBatchID() string {
+	b := make([]byte, 16)
+	for i := range b {
+		b[i] = byte((i*37 + 11) & 0xff)
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+var _ = strings.TrimSpace
