@@ -152,6 +152,13 @@ func pushCaptchaConfig(ctx context.Context, baseURL, admin, passwd, key string) 
 	return nil
 }
 
+// FlowCredits 只读引擎侧该账号的 Flow 积分（不生成，用于导入/巡检刷新额度列）。
+func FlowCredits(ctx context.Context, q *store.Queries, email string) (int, error) {
+	engineURL, engineKey, _, admin, passwd := flowConfig(ctx, q)
+	engine := flow.NewEngine(engineURL, engineKey, admin, passwd)
+	return engine.Credits(ctx, email)
+}
+
 // FlowVideo 用账号池里的 Google cookie 生成视频，返回 mp4 数据。
 // accountID 用于生成后把引擎里的 Flow 积分回写到账号额度列。
 func FlowVideo(ctx context.Context, q *store.Queries, accountID int64, cookie, email, model, prompt string, duration int64, ratio string, refs []dto.RefData) ([]byte, string, error) {

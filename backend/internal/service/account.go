@@ -302,6 +302,13 @@ func probeAccount(q *store.Queries, secret string, id int64, cred, proxy, provid
 			}
 		}
 		_ = q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: status, Note: note, ID: id})
+		// 额度列展示 Flow 积分（Google 账号池与 AI Studio 共用；引擎可读时顺手刷新）
+		if email != "" && status == "normal" {
+			if credits, cerr := FlowCredits(ctx, q, email); cerr == nil {
+				c := int64(credits)
+				_, _ = q.SyncAccountQuota(ctx, store.SyncAccountQuotaParams{ID: id, QuotaRemaining: &c})
+			}
+		}
 		return
 	}
 	p := &chatgpt.Client{}
