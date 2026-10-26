@@ -82,7 +82,7 @@ func (s *FlowSvc) Config() (dto.FlowConfigView, error) {
 // SaveConfig 保存设置；同时把 CapMonster key 推给引擎（/api/captcha/config）。
 func (s *FlowSvc) SaveConfig(d dto.FlowConfigDto) (dto.FlowConfigView, error) {
 	ctx := context.Background()
-	if v := strings.TrimSpace(d.EngineURL); v != "" {
+	if v := strings.TrimSpace(d.EngineUrl); v != "" {
 		if err := putSetting(ctx, s.DB.Q, settingFlowEngineURL, v); err != nil {
 			return dto.FlowConfigView{}, err
 		}
@@ -95,8 +95,10 @@ func (s *FlowSvc) SaveConfig(d dto.FlowConfigDto) (dto.FlowConfigView, error) {
 	if v := strings.TrimSpace(d.EngineAdmin); v != "" {
 		_ = putSetting(ctx, s.DB.Q, settingFlowEngineUser, v)
 	}
-	if v := strings.TrimSpace(d.EnginePasswd); v != "" {
-		_ = putSetting(ctx, s.DB.Q, settingFlowEnginePass, v)
+	if d.EnginePassword != nil {
+		if v := strings.TrimSpace(*d.EnginePassword); v != "" {
+			_ = putSetting(ctx, s.DB.Q, settingFlowEnginePass, v)
+		}
 	}
 	if v := strings.TrimSpace(d.CaptchaKey); v != "" && !strings.Contains(v, "*") {
 		if err := putSetting(ctx, s.DB.Q, settingFlowCaptchaKey, v); err != nil {
