@@ -27,6 +27,8 @@ var (
 	reATToken = regexp.MustCompile(`"SNlM0e"\s*:\s*"((?:\\.|[^"\\])+)"`)
 	// 有的渲染把 SNlM0e 写成 SNlM0e='...' 或带转义的 \x22 形式
 	reATToken2 = regexp.MustCompile(`SNlM0e['"]?\s*[:=]\s*['"]([A-Za-z0-9_:.\-]+)['"]`)
+	// batchexecute 首次响应里的 XSRF token：["xsrf","..."]
+	reXSRF = regexp.MustCompile(`\["xsrf"\s*,\s*"((?:\\.|[^"\\])*)"`)
 )
 
 type bootstrapInfo struct {
@@ -45,7 +47,8 @@ func (c *ProtoClient) Bootstrap(ctx context.Context, projectID string) (*bootstr
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
 		info, err := c.bootstrapOnce(ctx, path)
-		if err == nil && info.Bootloader != "" && info.Session != "" && info.AT != "" {
+		if err == nil && info.Bootloader != "" && info.Session != "" {
+			// at 可能为��：首次请求拿到 ["xsrf","..."] 后再补，不需要在这里等
 			return info, nil
 		}
 		if err != nil {
@@ -98,6 +101,8 @@ func (c *ProtoClient) bootstrapOnce(ctx context.Context, path string) (*bootstra
 }
 
 // CallRPC 调一次 batchexecute，返回响应原文。
+// flow2api 的做法：第一次可以不带 at；服务端会在帧里回 ["xsrf","<token>"]，
+// 拿它当 at 再发一次才是真正执行的那次。
 func (c *ProtoClient) CallRPC(ctx context.Context, info *bootstrapInfo, sourcePath, rpcID string, argument any) (string, error) {
 	argJSON, err := json.Marshal(argument)
 	if err != nil {
@@ -106,37 +111,58 @@ func (c *ProtoClient) CallRPC(ctx context.Context, info *bootstrapInfo, sourcePa
 	// Google 的 batchexecute 约定：argument 必须是“字符串化的 JSON”，不是对象本身
 	argString, _ := json.Marshal(string(argJSON))
 	freq := fmt.Sprintf(`[[["%s",%s,null,"generic"]]]`, rpcID, string(argString))
-	form := url.Values{}
-	form.Set("f.req", freq)
-	if info.AT != "" {
-		form.Set("at", info.AT)
+
+	post := func(at string) (string, int, error) {
+		form := url.Values{}
+		form.Set("f.req", freq)
+		if at != "" {
+			form.Set("at", at)
+		}
+		q := url.Values{}
+		q.Set("rpcids", rpcID)
+		q.Set("source-path", sourcePath)
+		q.Set("bl", info.Bootloader)
+		q.Set("f.sid", info.Session)
+		q.Set("hl", "en")
+		q.Set("_reqid", "10000")
+		q.Set("rt", "c")
+		target := flowAPIBase + flowBatchExecutePath + "?" + q.Encode()
+		req, err := fhttp.NewRequestWithContext(ctx, fhttp.MethodPost, target, strings.NewReader(form.Encode()))
+		if err != nil {
+			return "", 0, err
+		}
+		c.decorate(req)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
+		req.Header.Set("x-same-domain", "1")
+		resp, err := c.http.Do(req)
+		if err != nil {
+			return "", 0, err
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		return string(raw), resp.StatusCode, nil
 	}
-	q := url.Values{}
-	q.Set("rpcids", rpcID)
-	q.Set("source-path", sourcePath)
-	q.Set("bl", info.Bootloader)
-	q.Set("f.sid", info.Session)
-	q.Set("hl", "en")
-	q.Set("_reqid", "10000")
-	q.Set("rt", "c")
-	target := flowAPIBase + flowBatchExecutePath + "?" + q.Encode()
-	req, err := fhttp.NewRequestWithContext(ctx, fhttp.MethodPost, target, strings.NewReader(form.Encode()))
+
+	body, status, err := post(info.AT)
 	if err != nil {
 		return "", err
 	}
-	c.decorate(req)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
-	req.Header.Set("x-same-domain", "1")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return "", err
+	// 首次响应里通常带 xsrf（即便返回 401/400），用它重试一次
+	if m := reXSRF.FindStringSubmatch(body); len(m) > 1 {
+		token := strings.ReplaceAll(m[1], `\"`, `"`)
+		if token != info.AT {
+			info.AT = token
+			if retried, st2, err2 := post(token); err2 == nil {
+				return retried, nil
+			} else {
+				return retried, fmt.Errorf("flow: batchexecute %s HTTP %d", rpcID, st2)
+			}
+		}
 	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if resp.StatusCode != 200 {
-		return string(raw), fmt.Errorf("flow: batchexecute %s HTTP %d", rpcID, resp.StatusCode)
+	if status != 200 {
+		return body, fmt.Errorf("flow: batchexecute %s HTTP %d", rpcID, status)
 	}
-	return string(raw), nil
+	return body, nil
 }
 
 // BuildVideoTextArgument 文生视频（rpc=YhhmEf）的参数数组。
