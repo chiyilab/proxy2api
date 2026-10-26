@@ -1653,7 +1653,24 @@
       });
       const buf = () => {
         const b = mk('AudioBuffer');
-        b.getChannelData = (c) => { const d = new Float32Array(len || 0); const r = rate || 44100; for (let i = 0; i < d.length; i++) { const t = i / r, ph = (t * 10000) % 1, tri = ph < 0.25 ? ph * 4 : ph < 0.75 ? 2 - ph * 4 : ph * 4 - 4; d[i] = Math.tanh(1.6 * tri * Math.exp(-t * 1.35)) * 0.82; } return d; };
+        // 每次会话随机相位/幅度 + 微噪声：真实设备的音频指纹是硬件相关且
+        // 稳定的，不同设备必然不同。之前是完全确定性波形，所有“设备”算出
+        // 同一个哈希，forter 的音频项会直接判 nf（评级 a=nf）。
+        const phase = Math.random() * Math.PI * 2;
+        // 真实 Chrome 音频指纹采样值在 3e-5 量级（静音振荡器经压缩器），
+        // 不是 0.8 满幅；幅度错了 forter 会判该项无效（a=nf）。
+        const amp = 3.05e-5 * (0.98 + Math.random() * 0.04);
+        b.getChannelData = (c) => {
+          const d = new Float32Array(len || 0);
+          const r = rate || 44100;
+          for (let i = 0; i < d.length; i++) {
+            const t = i / r;
+            const ph = (t * 10000 + phase) % 1;
+            const tri = ph < 0.25 ? ph * 4 : ph < 0.75 ? 2 - ph * 4 : ph * 4 - 4;
+            d[i] = tri * Math.exp(-t * 1.35) * amp;
+          }
+          return d;
+        };
         b.copyFromChannel = () => {}; b.copyToChannel = () => {};
         b.duration = (len || 0) / (rate || 44100); b.length = len || 0; b.numberOfChannels = ch || 1; b.sampleRate = rate || 44100;
         return b;

@@ -12,11 +12,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -167,11 +169,12 @@ func (s *SherlockSession) Extract() (*SherlockResult, error) {
 				fields["ark"] = ark
 				changed = true
 			}
-			// 浏览器 arp 只有 sid/ftr/ark/bfp —— fpjs 等附加字段只进 cookie,
-			// 留在 arp 里结构异常,剥掉
+			// 线上成功的 arp 只有 sid/ftr/ark 三段（676B，无 bfp），fpjs 等
+			// 附加字段只进 cookie。多带 bfp 会让 arp 形态和真实会话不一致。
+			delete(fields, "bfp")
 			for k := range fields {
 				switch k {
-				case "sid", "ftr", "ark", "bfp":
+				case "sid", "ftr", "ark":
 				default:
 					delete(fields, k)
 					changed = true
@@ -180,6 +183,13 @@ func (s *SherlockSession) Extract() (*SherlockResult, error) {
 			if ftr, _ := fields["ftr"].(string); ftr != "" {
 				if nf := normalizeForterGrade(ftr); nf != ftr {
 					fields["ftr"] = nf
+					changed = true
+				}
+				// 真实浏览器 ftr 带进程号（如 376），VM 里常为空；补一个随机 pid。
+				parts := strings.Split(ftr, "_")
+				if len(parts) > 3 && strings.TrimSpace(parts[2]) == "" {
+					parts[2] = strconv.Itoa(100 + rand.Intn(900))
+					fields["ftr"] = strings.Join(parts, "_")
 					changed = true
 				}
 			}

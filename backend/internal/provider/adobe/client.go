@@ -302,7 +302,7 @@ func (c *Client) GenerateImage(ctx context.Context, token, arp, cookie, modelID,
 	}
 	// clio-imaging 原生通道兜底:真实 App 的 200 路径,不带 arp/nonce。
 	// 3p 408 时先试它——无需 sherlock 会话,token+payload 即可。
-	if !isClioModel(modelID) && errors.Is(lastErr, ErrSession408) {
+	if os.Getenv("ADOBE_NO_FALLBACK") == "" && !isClioModel(modelID) && errors.Is(lastErr, ErrSession408) {
 		if data, meta, cerr := c.generateClio(ctx, submitSess, pollSess, token, cookie, "image3_fast", prompt, aspectRatio, resolution); cerr == nil {
 			if meta == nil {
 				meta = map[string]any{}
@@ -315,7 +315,7 @@ func (c *Client) GenerateImage(ctx context.Context, token, arp, cookie, modelID,
 	// 3p 通道 408(system under load)是 Adobe partner 网关侧故障——实测真浏览器、
 	// a4 评级、多 IP、多账号全部同样 408,而 image5 原生通道同会话同 arp 正常出图。
 	// 降级 image5 兜底,meta 里标记 fallback 供调用方感知。
-	if modelID != "firefly-image-5" && errors.Is(lastErr, ErrSession408) {
+	if os.Getenv("ADOBE_NO_FALLBACK") == "" && modelID != "firefly-image-5" && errors.Is(lastErr, ErrSession408) {
 		payload := buildImage5Payload(prompt, aspectRatio, resolution, blobIDs)
 		respBody, pollURL, err := c.submitImage(ctx, submitSess, token, arp, cookie, prompt, image5SubmitURL, payload)
 		if err == nil {

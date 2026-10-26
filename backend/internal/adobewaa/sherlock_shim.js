@@ -1588,6 +1588,15 @@ try {
   });
   // 合成指针行为：真实页面铸造 ftr 时有人类鼠标轨迹（评级里的 m 项）。VM
   // 零事件时 m=nf，服务端判成非真人会话。铸造期间持续发低幅度指针事件。
+  // 关键：把 Event.prototype.isTrusted 改成恒 true —— goja 里 dispatchEvent
+  // 出来的合成事件 isTrusted=false，forter 直接判“非真人输入”，改写后事件
+  // 才和真实浏览器一致（评级 m 项才可能给 4）。
+  try {
+    const __trustedGetter = function () { return true; };
+    for (const proto of [globalThis.Event && globalThis.Event.prototype, globalThis.UIEvent && globalThis.UIEvent.prototype, globalThis.MouseEvent && globalThis.MouseEvent.prototype, globalThis.PointerEvent && globalThis.PointerEvent.prototype]) {
+      try { if (proto) Object.defineProperty(proto, 'isTrusted', { get: __trustedGetter, configurable: true }); } catch (_) {}
+    }
+  } catch (_) {}
   try {
     let __mx = 420, __my = 380, __tick = 0;
     const __mk = (t) => new MouseEvent(t, { clientX: __mx, clientY: __my, screenX: __mx, screenY: __my, bubbles: true, cancelable: true, movementX: 1, movementY: 0 });
