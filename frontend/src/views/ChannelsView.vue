@@ -130,15 +130,15 @@ const credentialLocked = computed(() => !recognizing.value && importStats.value 
 function reRecognize() { importStats.value = null; importSummary.value = null; scheduleRecognition() }
 
 
-const providerText = { openai: 'OpenAI', aistudio: 'AI Studio' }
+const providerText = { openai: 'OpenAI', aistudio: 'Google' }
 const providerTabs = [
   { value: '', label: '全部' },
   { value: 'openai', label: 'OpenAI' },
-  { value: 'aistudio', label: 'AI Studio' },
+  { value: 'aistudio', label: 'Google' },
 ]
 const addProviders = [
   { value: 'openai', label: 'OpenAI（ChatGPT）' },
-  { value: 'aistudio', label: 'AI Studio（Google Cookie）' },
+  { value: 'aistudio', label: 'Google（Cookie）' },
 ]
 const credentialPlaceholder = computed(() => ({
   aistudio: '每行一条 Google Cookie（浏览器 F12 复制 aistudio.google.com 的 Cookie 头）',
