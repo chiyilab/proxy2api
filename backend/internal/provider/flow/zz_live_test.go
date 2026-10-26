@@ -20,8 +20,9 @@ func TestEngineVideo(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	res, err := e.GenerateVideo(ctx, VideoRequest{
-		Model:  "veo-3.1-fast-8s-landscape",
-		Prompt: "a red apple rotating on a wooden table, cinematic lighting",
+		Model:   ModelVeoFast,
+		Options: Options{Duration: 8, AspectRatio: "16:9"},
+		Prompt:  "a red apple rotating on a wooden table, cinematic lighting",
 		Cookie: string(raw),
 		Email:  os.Getenv("FLOW_EMAIL"),
 	})

@@ -44,12 +44,12 @@ var videoSrcRE = regexp.MustCompile(`<video[^>]*src=['"]([^'"]+)['"]`)
 
 // VideoRequest 一次视频生成请求。
 type VideoRequest struct {
-	Model      string   // flow2api 模型名，如 veo-3.1-fast-8s-landscape
-	Prompt     string   // 提示词
-	ImageURLs  []string // 参考图（最多 3 张，支持 data URI 或公网 URL）
-	Cookie     string   // 该账号的 Google cookie（账号池真源）
-	Email      string   // 账号邮箱，用于引擎侧去重
-	MaxRefImgs int      // 参考图上限，0 表示不限
+	Model     string   // 对外模型名：veo-3.1-fast / veo-omni-flash
+	Options   Options  // 时长、方向、参考图张数
+	Prompt    string   // 提示词
+	ImageURLs []string // 参考图（最多 3 张，支持 data URI 或公网 URL）
+	Cookie    string   // 该账号的 Google cookie（账号池真源）
+	Email     string   // 账号邮箱，用于引擎侧去重
 }
 
 // VideoResult 生成结果。
@@ -64,16 +64,20 @@ func (e *Engine) GenerateVideo(ctx context.Context, req VideoRequest) (*VideoRes
 	if strings.TrimSpace(req.Prompt) == "" {
 		return nil, errors.New("flow: 提示词为空")
 	}
+	resolved, err := ResolveModel(req.Model, Options{
+		Duration:      req.Options.Duration,
+		AspectRatio:   req.Options.AspectRatio,
+		ReferenceImgs: len(req.ImageURLs),
+	})
+	if err != nil {
+		return nil, err
+	}
 	if _, err := e.ensureToken(ctx, req.Cookie, req.Email); err != nil {
 		return nil, err
 	}
 	content := []map[string]any{{"type": "text", "text": req.Prompt}}
-	limit := req.MaxRefImgs
-	if limit <= 0 {
-		limit = 3 // flow2api 的参考图视频最多 3 张
-	}
 	for i, u := range req.ImageURLs {
-		if i >= limit {
+		if i >= MaxReferenceImages {
 			break
 		}
 		content = append(content, map[string]any{
@@ -82,7 +86,7 @@ func (e *Engine) GenerateVideo(ctx context.Context, req VideoRequest) (*VideoRes
 		})
 	}
 	body := map[string]any{
-		"model":    req.Model,
+		"model":    resolved,
 		"messages": []map[string]any{{"role": "user", "content": content}},
 	}
 	raw, err := e.postV1(ctx, "/v1/chat/completions", body)
