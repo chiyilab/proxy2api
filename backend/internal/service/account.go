@@ -237,7 +237,13 @@ func (s *AccountSvc) Add(d dto.AccountAddDto) (dto.AccountAddView, error) {
 		}
 		if newest != nil {
 			created = append(created, s.viewOf(*newest))
-			go probeAccount(s.DB.Q, s.Cfg.DataSecret, newest.ID, cred, "", d.Provider)
+			// 探测必须走该供应商配置的代理：OpenAI/AI Studio 直连普遍不通，
+			// 之前这里传空串，导致探测一律超时、额度列永远是“—”。
+			probeProxy := ""
+			if p, perr := ResolveProviderProxy(context.Background(), s.DB.Q, d.Provider); perr == nil {
+				probeProxy = p
+			}
+			go probeAccount(s.DB.Q, s.Cfg.DataSecret, newest.ID, cred, probeProxy, d.Provider)
 		}
 	}
 	if created == nil {
