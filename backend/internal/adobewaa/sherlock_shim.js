@@ -451,14 +451,40 @@ try {
         const text = r.bodyText || '';
         const hdrs = r.headers || {};
         try { if (!/\.js(\?|$)|\.css|amsterdam\/log/.test(String(url))) globalThis.__fortLog('FC-RESP ' + r.status + ' ' + String(url).slice(0, 80) + ' ' + text.slice(0, 160)); } catch (_) {}
+        const __trace = !!/\/arp\//.test(String(url));
+        const __tl = (n) => (...a) => { try { if (__trace) globalThis.__fortLog('ARPRESP.' + n + ' status=' + r.status + ' len=' + text.length); } catch (_) {} return a[0]; };
         resolve({
           ok: r.status >= 200 && r.status < 300,
           status: r.status, statusText: '',
           url: String(url), redirected: false, type: 'cors',
           headers: { get: (k) => hdrs[String(k).toLowerCase()] ?? null, has: (k) => hdrs[String(k).toLowerCase()] != null, forEach: (f) => Object.entries(hdrs).forEach(([k, v]) => f(v, k)) },
-          text: () => Promise.resolve(text),
-          json: () => Promise.resolve(JSON.parse(text)),
-          arrayBuffer: () => { const bs = atob(r.bodyB64 || ''); const b = new Uint8Array(bs.length); for (let i = 0; i < bs.length; i++) b[i] = bs.charCodeAt(i); return Promise.resolve(b.buffer); },
+          text: () => { try { if (__trace) globalThis.__fortLog('ARPRESP.text len=' + text.length); } catch (_) {} return Promise.resolve(text); },
+          json: () => { try { if (__trace) globalThis.__fortLog('ARPRESP.json len=' + text.length); } catch (_) {} return Promise.resolve(JSON.parse(text)); },
+          arrayBuffer: () => { try { if (__trace) globalThis.__fortLog('ARPRESP.arrayBuffer b64=' + String(r.bodyB64 || '').length); } catch (_) {} const bs = atob(r.bodyB64 || ''); const b = new Uint8Array(bs.length); for (let i = 0; i < bs.length; i++) b[i] = bs.charCodeAt(i); return Promise.resolve(b.buffer); },
+          // FP agent 用 response.body.getReader() 流式读响应；缺了它就会一直等
+          // 到 Client timeout。给一个一次性返回全部字节的最小 ReadableStream。
+          body: (() => {
+            let sent = false;
+            const bytes = (() => { try { const bs = atob(r.bodyB64 || ''); const b = new Uint8Array(bs.length); for (let i = 0; i < bs.length; i++) b[i] = bs.charCodeAt(i); return b; } catch (_) { return new Uint8Array(0); } })();
+            return {
+              getReader() {
+                return {
+                  read() {
+                    try { if (__trace) globalThis.__fortLog('ARPRESP.body.read sent=' + sent + ' len=' + bytes.length); } catch (_) {}
+                    if (sent) return Promise.resolve({ done: true, value: undefined });
+                    sent = true;
+                    return Promise.resolve({ done: false, value: bytes });
+                  },
+                  cancel() { return Promise.resolve(); },
+                  releaseLock() {},
+                  closed: Promise.resolve(),
+                };
+              },
+              pipeTo() { return Promise.resolve(); },
+              cancel() { return Promise.resolve(); },
+              tee() { return [this, this]; },
+            };
+          })(),
           clone() { return this; },
         });
         } catch (e) { globalThis.__fortLog('FETCH-CB-ERR ' + String(e.stack || e).slice(0, 400) + ' url=' + url); }
