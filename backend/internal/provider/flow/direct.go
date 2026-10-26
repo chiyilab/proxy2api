@@ -1,0 +1,116 @@
+package flow
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// 直连出片入口：一次调用 = 建项目（可选）→ 打码 → 提交 → 轮询 → 下载。
+// 不经过 flow2api 引擎，也不强制代理（proxy 为空即直连）。
+type DirectRequest struct {
+	Cookie    string
+	Email     string
+	Proxy     string // 留空 = 直连
+	Model     string // veo-3.1-fast / veo-omni-flash
+	Prompt    string
+	Aspect    string // LANDSCAPE / PORTRAIT
+	Duration  int
+	ProjectID string // 已有项目可直接传；为空则新建
+	Captcha   *CapMonster
+	HasImages bool // 参考图模式（调用方需先把图上传成 media，暂未实现）
+}
+
+// Generate 直连生成视频，返回 mp4 字节与 mime。
+func Generate(ctx context.Context, req DirectRequest) ([]byte, string, error) {
+	if strings.TrimSpace(req.Prompt) == "" {
+		return nil, "", errors.New("flow: 提示词为空")
+	}
+	if req.HasImages {
+		return nil, "", errors.New("flow: 参考图直连尚未实现（需要先上传 media）")
+	}
+	c, err := NewProtoClient(req.Cookie, req.Email, req.Proxy)
+	if err != nil {
+		return nil, "", err
+	}
+	projectID := strings.TrimSpace(req.ProjectID)
+	if projectID == "" {
+		projectID, err = c.CreateProject(ctx, "vivid2api")
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	modelKey, err := flowModelKey(req.Model, req.Duration)
+	if err != nil {
+		return nil, "", err
+	}
+	aspect := "LANDSCAPE"
+	if strings.EqualFold(req.Aspect, "PORTRAIT") || req.Aspect == "9:16" {
+		aspect = "PORTRAIT"
+	}
+	captcha := req.Captcha
+	if captcha == nil {
+		return nil, "", errors.New("flow: 缺少打码器")
+	}
+	captcha.PageURL = "https://flow.google.com/project/" + projectID
+	token, ua, err := captcha.Solve(ctx, "VIDEO_GENERATION")
+	if err != nil {
+		return nil, "", err
+	}
+	c.SetUserAgent(ua)
+
+	sessionID := strings.ToUpper(NewBatchID())
+	ids, err := c.SubmitVideo(ctx, projectID, req.Prompt, modelKey, aspect, token, sessionID)
+	if err != nil {
+		return nil, "", err
+	}
+	videoURL, err := c.PollVideo(ctx, projectID, ids)
+	if err != nil {
+		return nil, "", err
+	}
+	return downloadVideo(ctx, videoURL)
+}
+
+// flowModelKey 把对外模型名映射成 Flow 的 videoModelKey。
+func flowModelKey(model string, duration int) (string, error) {
+	switch strings.TrimSpace(model) {
+	case ModelVeoFast:
+		return "veo_3_1_t2v_fast", nil
+	case ModelOmni:
+		// omni 走 abra 系列，时长由模型名后缀决定，这里先用 8s 基础名
+		if duration == 10 {
+			return "abra_t2v_10s", nil
+		}
+		return "abra_t2v_8s", nil
+	}
+	return "", fmt.Errorf("flow: 不支持的模型 %q", model)
+}
+
+func downloadVideo(ctx context.Context, url string) ([]byte, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	client := &http.Client{Timeout: 5 * time.Minute}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", fmt.Errorf("flow: 下载视频失败 HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 512<<20))
+	if err != nil {
+		return nil, "", err
+	}
+	mime := resp.Header.Get("Content-Type")
+	if mime == "" {
+		mime = "video/mp4"
+	}
+	return data, mime, nil
+}

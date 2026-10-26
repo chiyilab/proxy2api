@@ -173,6 +173,10 @@ func FlowCredits(ctx context.Context, q *store.Queries, email string) (int, erro
 // FlowVideo 用账号池里的 Google cookie 生成视频，返回 mp4 数据。
 // accountID 用于生成后把引擎里的 Flow 积分回写到账号额度列。
 func FlowVideo(ctx context.Context, q *store.Queries, accountID int64, cookie, email, model, prompt string, duration int64, ratio string, refs []dto.RefData) ([]byte, string, error) {
+	// FLOW_DIRECT=1 走纯 Go 直连（不经过引擎）；否则用引擎。
+	if strings.TrimSpace(os.Getenv("FLOW_DIRECT")) == "1" {
+		return flowDirectVideo(ctx, q, accountID, cookie, email, model, prompt, duration, ratio)
+	}
 	engineURL, engineKey, _, admin, passwd := flowConfig(ctx, q)
 	engine := flow.NewEngine(engineURL, engineKey, admin, passwd)
 	opts := flow.Options{AspectRatio: ratio}
@@ -202,6 +206,27 @@ func FlowVideo(ctx context.Context, q *store.Queries, accountID int64, cookie, e
 		_, _ = q.SyncAccountQuota(ctx, store.SyncAccountQuotaParams{ID: accountID, QuotaRemaining: &c})
 	}
 	data, mime, err := downloadFlowVideo(ctx, res.VideoURL)
+	if err != nil {
+		return nil, "", err
+	}
+	return data, mime, nil
+}
+
+// flowDirectVideo 纯 Go 直连出片：不依赖 flow2api 引擎。
+func flowDirectVideo(ctx context.Context, q *store.Queries, accountID int64, cookie, email, model, prompt string, duration int64, ratio string) ([]byte, string, error) {
+	_, _, captchaKey, _, _ := flowConfig(ctx, q)
+	if captchaKey == "" {
+		return nil, "", errors.New("flow: 未配置 CapMonster key")
+	}
+	captcha := flow.NewCapMonster(captchaKey, "")
+	aspect := "LANDSCAPE"
+	if strings.TrimSpace(ratio) == "9:16" {
+		aspect = "PORTRAIT"
+	}
+	data, mime, err := flow.Generate(ctx, flow.DirectRequest{
+		Cookie: cookie, Email: email, Model: model, Prompt: prompt,
+		Aspect: aspect, Duration: int(duration), Captcha: captcha,
+	})
 	if err != nil {
 		return nil, "", err
 	}
