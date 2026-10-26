@@ -649,7 +649,7 @@ func (m *sherlockMint) runArkWorker(src string, seedJSON string, workType string
 	})
 	timer := time.AfterFunc(timeout, func() { r.Interrupt("worker timeout") })
 	_, _ = r.RunString(`globalThis.TextEncoder=class{encode(s){const b=unescape(encodeURIComponent(s));const u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return u;}encodeInto(s,d){const u=this.encode(s);const n=Math.min(u.length,d.length);d.set(u.subarray(0,n));return{read:s.length,written:n};}};
-globalThis.TextDecoder=class{decode(u){if(u==null)return'';const b=u instanceof Uint8Array?u:new Uint8Array(u);let s='';for(const c of b)s+=String.fromCharCode(c);return decodeURIComponent(escape(s));}};`)
+globalThis.TextDecoder=class{decode(u){if(u==null)return'';const b=u instanceof Uint8Array?u:new Uint8Array(u);let s='';for(const c of b)s+=String.fromCharCode(c);try{return decodeURIComponent(escape(s));}catch(_){return s;}}};`)
 	if _, err := r.RunString(src); err != nil {
 		timer.Stop()
 		return "", "", fmt.Errorf("worker eval: %w", err)
@@ -814,7 +814,7 @@ func (m *sherlockMint) workerGrind(src, seedJSON string, workType string, target
 	}
 	wmJ := `{"type":"start","data":{"type":` + workType + `,"itimeout":20000,"startingNonce":` + fmt.Sprint(start) + `,"targetHashData":[` + thd + `],"seed":` + seedJSON + `}}`
 	_, _ = r.RunString(`globalThis.TextEncoder=class{encode(s){const b=unescape(encodeURIComponent(s));const u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return u;}encodeInto(s,d){const u=this.encode(s);const n=Math.min(u.length,d.length);d.set(u.subarray(0,n));return{read:s.length,written:n};}};
-globalThis.TextDecoder=class{decode(u){if(u==null)return'';const b=u instanceof Uint8Array?u:new Uint8Array(u);let s='';for(const c of b)s+=String.fromCharCode(c);return decodeURIComponent(escape(s));}};`)
+globalThis.TextDecoder=class{decode(u){if(u==null)return'';const b=u instanceof Uint8Array?u:new Uint8Array(u);let s='';for(const c of b)s+=String.fromCharCode(c);try{return decodeURIComponent(escape(s));}catch(_){return s;}}};`)
 	if _, err := r.RunString(src); err != nil {
 		m.vlog("workerGrind eval: " + err.Error())
 		return
