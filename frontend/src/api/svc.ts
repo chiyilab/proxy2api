@@ -51,6 +51,10 @@ export const client = {
     saveProxy: (d: unknown) => wrap(call('SystemSvc', 'SaveProxy', d)),
     testProxy: (d: unknown) => wrap(call<{ spec: string; resolved: string; exitIp: string; latencyMs: number }>('SystemSvc', 'TestProxy', d)),
   },
+  flowSvc: {
+    config: () => wrap(call<{ engineUrl: string; engineKey: string; captchaKey: string; engineAdmin: string; engineReachable: boolean; captchaPushed: boolean }>('FlowSvc', 'Config')),
+    saveConfig: (d: unknown) => wrap(call('FlowSvc', 'SaveConfig', d)),
+  },
   logSvc: {
     list: (d: unknown) => wrap(call('LogSvc', 'List', d)),
   },

@@ -47,6 +47,7 @@ func main() {
 		f.BindService(&service.LogSvc{}),
 		f.BindService(&service.UserSvc{}),
 		f.BindService(&service.SystemSvc{}),
+		f.BindService(&service.FlowSvc{}),
 		f.BindService(&service.LicenseSvc{}),
 	} {
 		if binding != nil {

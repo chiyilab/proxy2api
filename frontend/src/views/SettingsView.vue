@@ -18,6 +18,41 @@ const proxyTesting = ref(false)
 const proxyMsg = ref<{ ok: boolean; text: string } | null>(null)
 const proxyTest = ref<ProxyTest | null>(null)
 
+// ---- Flow 渠道（Google 视频）----
+const flowCfg = ref({ engineUrl: '', engineKey: '', captchaKey: '', engineAdmin: '' })
+const flowBusy = ref(false)
+const flowMsg = ref<{ ok: boolean; text: string } | null>(null)
+const flowState = ref<{ reachable: boolean; pushed: boolean }>({ reachable: false, pushed: false })
+
+async function loadFlow() {
+  const r = await client.flowSvc.config()
+  if (r.status === 0 && r.data) {
+    const d = r.data as any
+    flowCfg.value = {
+      engineUrl: d.engineUrl || '',
+      engineKey: d.engineKey || '',
+      captchaKey: d.captchaKey || '',
+      engineAdmin: d.engineAdmin || '',
+    }
+    flowState.value = { reachable: !!d.engineReachable, pushed: !!d.captchaPushed }
+  }
+}
+
+async function saveFlow() {
+  flowMsg.value = null
+  flowBusy.value = true
+  const r = await client.flowSvc.saveConfig(flowCfg.value)
+  flowBusy.value = false
+  if (r.status === 0) {
+    const d = (r.data || {}) as any
+    flowMsg.value = { ok: true, text: '已保存' + (d.captchaPushed ? '，CapMonster key 已推送到引擎' : '') }
+    flowState.value = { reachable: !!d.engineReachable, pushed: !!d.captchaPushed }
+  } else {
+    flowMsg.value = { ok: false, text: r.msg || '保存失败' }
+  }
+}
+
+
 const storageText: Record<string, string> = { rustfs: 'RustFS 对象存储', sqlite: '本地 SQLite 兜底' }
 
 async function load() {
@@ -25,6 +60,7 @@ async function load() {
   if (r.status === 0) info.value = r.data as SysInfo
   const pr = await client.systemSvc.getProxy()
   if (pr.status === 0 && pr.data) proxySpec.value = pr.data.proxy
+  await loadFlow()
 }
 
 async function saveProxy() {

@@ -27,6 +27,7 @@ import (
 	"github.com/cyi-cc/vivid2api/backend/internal/provider"
 	"github.com/cyi-cc/vivid2api/backend/internal/provider/aistudio"
 	"github.com/cyi-cc/vivid2api/backend/internal/provider/chatgpt"
+	"github.com/cyi-cc/vivid2api/backend/internal/provider/flow"
 	"github.com/cyi-cc/vivid2api/backend/internal/service"
 	"github.com/cyi-cc/vivid2api/backend/internal/store"
 )
@@ -766,6 +767,27 @@ func (v1 *V1) runAccount(ctx context.Context, c *fun.RouteCtx, account *store.Pr
 	proxy, perr := service.ResolveProviderProxy(ctx, v1.Q, account.Provider)
 	if perr != nil {
 		return "", true, fmt.Errorf("代理提取失败: %w", perr)
+	}
+	// Flow 视频模型：账号池与 AI Studio 共用同一份 Google cookie，
+	// 由本机 flow2api 引擎生成（打码走系统设置里的 CapMonster key）。
+	if flow.IsSupportedModel(model) {
+		var duration int64
+		if d.Duration != nil {
+			duration = *d.Duration
+		}
+		ratio := ""
+		if d.Ratio != nil {
+			ratio = *d.Ratio
+		}
+		data, mime, err := service.FlowVideo(ctx, v1.Q, cred, account.Name, model, d.Prompt, duration, ratio, refs)
+		if err != nil {
+			return "", true, err
+		}
+		key := fmt.Sprintf("results/%s.mp4", randHex(16))
+		if err := v1.putBlob(key, mime, data); err != nil {
+			return "", false, err
+		}
+		return v1.signedURL(c, "GET", "/v1/file/"+key, presignTTL), false, nil
 	}
 	if account.Provider == "aistudio" {
 		blobs := make([]aistudio.Blob, 0, len(refs))

@@ -1,0 +1,229 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/cyi-cc/vivid2api/backend/internal/dto"
+	"github.com/cyi-cc/vivid2api/backend/internal/platform"
+	"github.com/cyi-cc/vivid2api/backend/internal/provider/flow"
+	"github.com/cyi-cc/vivid2api/backend/internal/store"
+)
+
+const (
+	settingFlowEngineURL  = "flow_engine_url"
+	settingFlowEngineKey  = "flow_engine_key"
+	settingFlowCaptchaKey = "flow_captcha_key"
+	settingFlowEngineUser = "flow_engine_admin"
+	settingFlowEnginePass = "flow_engine_password"
+
+	defaultFlowEngineURL = "http://127.0.0.1:8010"
+	defaultFlowEngineKey = "han1234"
+)
+
+// FlowSvc 系统设置里的 Flow 渠道配置（引擎地址、密钥、CapMonster key）。
+type FlowSvc struct {
+	DB *platform.DB
+}
+
+func settingValue(ctx context.Context, q *store.Queries, key, envName, def string) string {
+	if v, err := q.GetSetting(ctx, key); err == nil && strings.TrimSpace(v.Value) != "" {
+		return strings.TrimSpace(v.Value)
+	}
+	if envName != "" {
+		if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
+			return v
+		}
+	}
+	return def
+}
+
+func putSetting(ctx context.Context, q *store.Queries, key, value string) error {
+	return q.UpsertSetting(ctx, store.UpsertSettingParams{Key: key, Value: value})
+}
+
+// flowConfig 读取当前配置（未设置时给默认值）。
+func flowConfig(ctx context.Context, q *store.Queries) (engineURL, engineKey, captchaKey, admin, passwd string) {
+	engineURL = settingValue(ctx, q, settingFlowEngineURL, "FLOW_ENGINE_URL", defaultFlowEngineURL)
+	engineKey = settingValue(ctx, q, settingFlowEngineKey, "FLOW_ENGINE_KEY", defaultFlowEngineKey)
+	captchaKey = settingValue(ctx, q, settingFlowCaptchaKey, "FLOW_CAPMONSTER_KEY", "")
+	admin = settingValue(ctx, q, settingFlowEngineUser, "", "admin")
+	passwd = settingValue(ctx, q, settingFlowEnginePass, "", "admin")
+	return
+}
+
+// Config 回显设置页。
+func (s *FlowSvc) Config() (dto.FlowConfigView, error) {
+	ctx := context.Background()
+	url, key, ck, admin, _ := flowConfig(ctx, s.DB.Q)
+	view := dto.FlowConfigView{
+		EngineURL: url, EngineKey: maskSecret(key), CaptchaKey: maskSecret(ck), EngineAdmin: admin,
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get(strings.TrimRight(url, "/") + "/v1/models")
+	if err == nil {
+		resp.Body.Close()
+		view.EngineReachable = resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusUnauthorized
+	}
+	return view, nil
+}
+
+// SaveConfig 保存设置；同时把 CapMonster key 推给引擎（/api/captcha/config）。
+func (s *FlowSvc) SaveConfig(d dto.FlowConfigDto) (dto.FlowConfigView, error) {
+	ctx := context.Background()
+	if v := strings.TrimSpace(d.EngineURL); v != "" {
+		if err := putSetting(ctx, s.DB.Q, settingFlowEngineURL, v); err != nil {
+			return dto.FlowConfigView{}, err
+		}
+	}
+	if v := strings.TrimSpace(d.EngineKey); v != "" && !strings.Contains(v, "*") {
+		if err := putSetting(ctx, s.DB.Q, settingFlowEngineKey, v); err != nil {
+			return dto.FlowConfigView{}, err
+		}
+	}
+	if v := strings.TrimSpace(d.EngineAdmin); v != "" {
+		_ = putSetting(ctx, s.DB.Q, settingFlowEngineUser, v)
+	}
+	if v := strings.TrimSpace(d.EnginePasswd); v != "" {
+		_ = putSetting(ctx, s.DB.Q, settingFlowEnginePass, v)
+	}
+	if v := strings.TrimSpace(d.CaptchaKey); v != "" && !strings.Contains(v, "*") {
+		if err := putSetting(ctx, s.DB.Q, settingFlowCaptchaKey, v); err != nil {
+			return dto.FlowConfigView{}, err
+		}
+	}
+	url, key, ck, admin, passwd := flowConfig(ctx, s.DB.Q)
+	view := dto.FlowConfigView{EngineURL: url, EngineKey: maskSecret(key), CaptchaKey: maskSecret(ck), EngineAdmin: admin}
+	if ck != "" {
+		if err := pushCaptchaConfig(ctx, url, admin, passwd, ck); err == nil {
+			view.CaptchaPushed = true
+		}
+	}
+	return view, nil
+}
+
+// pushCaptchaConfig 把 CapMonster key 写进 flow2api 的打码配置（立即生效，无需重启）。
+func pushCaptchaConfig(ctx context.Context, baseURL, admin, passwd, key string) error {
+	base := strings.TrimRight(baseURL, "/")
+	hc := &http.Client{Timeout: 15 * time.Second}
+	loginBody, _ := json.Marshal(map[string]string{"username": admin, "password": passwd})
+	resp, err := hc.Post(base+"/api/admin/login", "application/json", bytes.NewReader(loginBody))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("engine login: HTTP %d", resp.StatusCode)
+	}
+	var sess struct {
+		Token string `json:"token"`
+	}
+	if json.Unmarshal(raw, &sess) != nil || sess.Token == "" {
+		return errors.New("engine login: no token")
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"captcha_method":       "capmonster",
+		"capmonster_api_key":   key,
+		"capmonster_base_url":  "https://api.capmonster.cloud",
+	})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/captcha/config", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(&http.Cookie{Name: "admin_session", Value: sess.Token})
+	cfgResp, err := hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer cfgResp.Body.Close()
+	if cfgResp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(cfgResp.Body, 1<<20))
+		return fmt.Errorf("engine captcha config: HTTP %d %s", cfgResp.StatusCode, truncateStr(string(body), 200))
+	}
+	return nil
+}
+
+// FlowVideo 用账号池里的 Google cookie 生成视频，返回 mp4 数据。
+func FlowVideo(ctx context.Context, q *store.Queries, cookie, email, model, prompt string, duration int64, ratio string, refs []dto.RefData) ([]byte, string, error) {
+	engineURL, engineKey, _, admin, passwd := flowConfig(ctx, q)
+	engine := flow.NewEngine(engineURL, engineKey, admin, passwd)
+	opts := flow.Options{AspectRatio: ratio}
+	if duration > 0 {
+		opts.Duration = int(duration)
+	}
+	images := make([]string, 0, len(refs))
+	for _, r := range refs {
+		if len(r.Data) == 0 {
+			continue
+		}
+		mime := r.MIME
+		if mime == "" {
+			mime = "image/png"
+		}
+		images = append(images, "data:"+mime+";base64,"+base64.StdEncoding.EncodeToString(r.Data))
+	}
+	res, err := engine.GenerateVideo(ctx, flow.VideoRequest{
+		Model: model, Options: opts, Prompt: prompt, ImageURLs: images, Cookie: cookie, Email: email,
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	data, mime, err := downloadFlowVideo(ctx, res.VideoURL)
+	if err != nil {
+		return nil, "", err
+	}
+	return data, mime, nil
+}
+
+func downloadFlowVideo(ctx context.Context, url string) ([]byte, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	client := &http.Client{Timeout: 5 * time.Minute}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", fmt.Errorf("下载视频失败: HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 512<<20))
+	if err != nil {
+		return nil, "", err
+	}
+	mime := resp.Header.Get("Content-Type")
+	if mime == "" {
+		mime = "video/mp4"
+	}
+	return data, mime, nil
+}
+
+func maskSecret(v string) string {
+	if v == "" {
+		return ""
+	}
+	if len(v) <= 8 {
+		return strings.Repeat("*", len(v))
+	}
+	return v[:4] + strings.Repeat("*", 8) + v[len(v)-4:]
+}
+
+func truncateStr(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
+}
+
+var _ = sql.ErrNoRows
