@@ -146,6 +146,26 @@ func (c *ProtoClient) decorate(req *fhttp.Request) {
 	req.Header.Set("Sec-Fetch-Mode", "cors")
 	req.Header.Set("Sec-Fetch-Dest", "empty")
 	req.Header.Set("Content-Type", "application/json")
+	// 浏览器特征：Chrome 一定会带 client hints，缺了 reCAPTCHA 直接判低分（网页能出、API 不能出就是差这些）
+	major := chromeMajor(ua)
+	req.Header.Set("sec-ch-ua", `"Chromium";v="`+major+`", "Google Chrome";v="`+major+`", "Not?A_Brand";v="24"`)
+	req.Header.Set("sec-ch-ua-mobile", "?0")
+	req.Header.Set("sec-ch-ua-platform", `"Windows"`)
+	req.Header.Set("x-goog-authuser", "0")
+	req.Header.Set("x-same-domain", "1")
+}
+
+// chromeMajor 从 UA 取 Chrome 大版本（client hints 必须与 UA 一致，否则指纹矛盾）。
+func chromeMajor(ua string) string {
+	if i := strings.Index(ua, "Chrome/"); i >= 0 {
+		rest := ua[i+len("Chrome/"):]
+		for j, r := range rest {
+			if r < '0' || r > '9' {
+				return rest[:j]
+			}
+		}
+	}
+	return "144"
 }
 
 // CheckSession 用 /projects 校验 cookie 是否还被 Flow 接受。
