@@ -304,9 +304,15 @@ func probeAccount(q *store.Queries, secret string, id int64, cred, proxy, provid
 		_ = q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: status, Note: note, ID: id})
 		// 额度列展示 Flow 积分（Google 账号池与 AI Studio 共用；引擎可读时顺手刷新）
 		if email != "" && status == "normal" {
-			if credits, cerr := FlowRegister(ctx, q, cred, email); cerr == nil {
+			credits, cerr := FlowRegister(ctx, q, cred, email)
+			if cerr == nil {
 				c := int64(credits)
 				_, _ = q.SyncAccountQuota(ctx, store.SyncAccountQuotaParams{ID: id, QuotaRemaining: &c})
+			} else {
+				// Flow 绑定失败不影响 AI Studio 可用性，但要把原因写进备注，
+				// 否则额度列只会显示“—”，看不出是引擎没连通还是 cookie 缺 OSID。
+				note = note + " · Flow 未绑定: " + truncateStr(cerr.Error(), 120)
+				_ = q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: status, Note: note, ID: id})
 			}
 		}
 		return
