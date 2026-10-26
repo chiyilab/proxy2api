@@ -30,12 +30,14 @@ func TestProtoRPC(t *testing.T) {
 	t.Logf("bl=%s sid=%s at=%d", info.Bootloader, info.Session, len(info.AT))
 
 	cm := NewCapMonster(os.Getenv("CAPMONSTER_KEY"), "")
+	cm.PageURL = "https://flow.google.com/project/" + project
 	token, ua, err := cm.Solve(ctx, "VIDEO_GENERATION")
 	if err != nil {
 		t.Fatalf("captcha: %v", err)
 	}
 	t.Logf("captcha ok token=%d ua=%s", len(token), ua)
 
+	c.SetUserAgent(ua)
 	arg := BuildVideoTextArgument(project, "a red apple rotating on a wooden table", "veo_3_1_t2v_fast", "LANDSCAPE", token, "SESSION-1")
 	srcPath := "/projects"
 	if project != "" {

@@ -29,6 +29,15 @@ type ProtoClient struct {
 	cookie string
 	email  string
 	proxy  string
+	// ua 必须与打码返回的 UA 一致：reCAPTCHA v3 会校验 UA，不一致直接判异常。
+	ua string
+}
+
+// SetUserAgent 设置本次会话使用的 UA（打码后调用）。
+func (c *ProtoClient) SetUserAgent(ua string) {
+	if strings.TrimSpace(ua) != "" {
+		c.ua = ua
+	}
 }
 
 // NewProtoClient 用账号 cookie 构造协议客户端。
@@ -49,7 +58,11 @@ func NewProtoClient(cookie, email, proxy string) (*ProtoClient, error) {
 
 func (c *ProtoClient) decorate(req *fhttp.Request) {
 	req.Header.Set("Cookie", c.cookie)
-	req.Header.Set("User-Agent", flowUserAgent)
+	ua := c.ua
+	if ua == "" {
+		ua = flowUserAgent
+	}
+	req.Header.Set("User-Agent", ua)
 	req.Header.Set("Accept", "*/*")
 	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
 	req.Header.Set("Origin", flowAPIBase)

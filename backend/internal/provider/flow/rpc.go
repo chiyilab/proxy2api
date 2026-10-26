@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	fhttp "github.com/bogdanfinn/fhttp"
 )
@@ -24,6 +25,8 @@ var (
 	reFrontSession = regexp.MustCompile(`"FdrFJe":"(-?[0-9]+)"`)
 	// WIZ_global_data.SNlM0e 就是 batchexecute 的 at（XSRF token）
 	reATToken = regexp.MustCompile(`"SNlM0e"\s*:\s*"((?:\\.|[^"\\])+)"`)
+	// 有的渲染把 SNlM0e 写成 SNlM0e='...' 或带转义的 \x22 形式
+	reATToken2 = regexp.MustCompile(`SNlM0e['"]?\s*[:=]\s*['"]([A-Za-z0-9_:.\-]+)['"]`)
 )
 
 type bootstrapInfo struct {
@@ -33,11 +36,36 @@ type bootstrapInfo struct {
 }
 
 // Bootstrap 拉一次页面，取出 batchexecute 需要的 bl / f.sid / at。
+// at（SNlM0e）在不同渲染里可能被转义成 \x22 或 \u003d 形式，多模式重试。
 func (c *ProtoClient) Bootstrap(ctx context.Context, projectID string) (*bootstrapInfo, error) {
 	path := "/projects"
 	if strings.TrimSpace(projectID) != "" {
 		path = "/project/" + strings.TrimSpace(projectID)
 	}
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		info, err := c.bootstrapOnce(ctx, path)
+		if err == nil && info.Bootloader != "" && info.Session != "" && info.AT != "" {
+			return info, nil
+		}
+		if err != nil {
+			lastErr = err
+		} else if info != nil {
+			lastErr = fmt.Errorf("flow: bootstrap 缺 at（bl=%s sid=%s）", info.Bootloader, info.Session)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, errors.New("flow: bootstrap 失败")
+}
+
+func (c *ProtoClient) bootstrapOnce(ctx context.Context, path string) (*bootstrapInfo, error) {
 	req, err := fhttp.NewRequestWithContext(ctx, fhttp.MethodGet, flowAPIBase+path, nil)
 	if err != nil {
 		return nil, err
@@ -49,7 +77,7 @@ func (c *ProtoClient) Bootstrap(ctx context.Context, projectID string) (*bootstr
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	text := string(raw)
 	bl := reBootloader.FindString(text)
 	sid := ""
@@ -57,8 +85,11 @@ func (c *ProtoClient) Bootstrap(ctx context.Context, projectID string) (*bootstr
 		sid = m[1]
 	}
 	at := ""
-	if m := reATToken.FindStringSubmatch(text); len(m) > 1 {
-		at = m[1]
+	for _, re := range []*regexp.Regexp{reATToken, reATToken2} {
+		if m := re.FindStringSubmatch(text); len(m) > 1 {
+			at = m[1]
+			break
+		}
 	}
 	if bl == "" || sid == "" {
 		return nil, fmt.Errorf("flow: bootstrap 缺少 bl/f.sid（status=%d, len=%d）", resp.StatusCode, len(raw))
@@ -117,7 +148,8 @@ func BuildVideoTextArgument(projectID, prompt, modelKey, aspect, recaptcha, sess
 	case "SQUARE", "1:1":
 		aspectValue = 0
 	}
-	promptMessage := []any{[]any{[]any{prompt}}}
+	// 对齐真实抓包：promptMessage = [null, null, [["提示词"]]]
+	promptMessage := []any{nil, nil, []any{[]any{prompt}}}
 	metadata := []any{nil, nil, nil, nil, sessionID, strings.ToUpper(NewBatchID())}
 	request := []any{
 		promptMessage,
