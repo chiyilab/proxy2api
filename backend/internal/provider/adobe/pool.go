@@ -422,6 +422,18 @@ func (p *Pool) Generate(ctx context.Context, rt AccountRuntime, modelID, prompt,
 	// x-api-key/x-product=clio-playground-web + firefly origin + 会话 cookie。
 	token := tok.token
 
+	// 浏览器扩展已推来该账号的热 ARP+nonce：直接用，跳过 25s 的 VM 铸造。
+	if sArp, _ := SharedARPForToken(token); sArp != "" {
+		ck := submitCookie(rt.Cookie, "")
+		data, meta, gerr := client.GenerateImage(ctx, token, sArp, ck, modelID, prompt, ratio, resolution, nil, true)
+		if gerr == nil {
+			p.clearStrikes(rt.ID)
+			return data, imageMIME(data, meta), nil
+		}
+		// 失败（多半是会话过期）：作废推送值，回落到正常铸造路径。
+		ClearSharedARP()
+	}
+
 	// 先铸/取 ARP 会话——上传与提交都要带它的 forter cookie。
 	sres, arpSrc, err := p.arpValue(ctx, rt)
 	if err != nil {
