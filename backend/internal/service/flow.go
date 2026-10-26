@@ -251,7 +251,7 @@ func FlowVideo(ctx context.Context, q *store.Queries, accountID int64, cookie, e
 	// 生成成功后刷新 Flow 积分（额度列展示的就是它）
 	if credits, cerr := engine.Credits(ctx, email); cerr == nil {
 		c := int64(credits)
-		_, _ = q.SyncAccountQuota(ctx, store.SyncAccountQuotaParams{ID: accountID, QuotaRemaining: &c})
+		_, _ = q.SyncAccountQuota(ctx, store.SyncAccountQuotaParams{ID: accountID, QuotaRemaining: &c, Provider: "aistudio"})
 	}
 	data, mime, err := downloadFlowVideo(ctx, res.VideoURL)
 	if err != nil {

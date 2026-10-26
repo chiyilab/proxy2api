@@ -176,6 +176,17 @@ func RunAIStudioMaintenance(ctx context.Context, q *store.Queries, secret string
 			if enc, err := EncryptKey(secret, string(fresh)); err == nil {
 				_, _ = q.SetAccountCredential(ctx, store.SetAccountCredentialParams{Credential: enc, ID: a.ID, Provider: "aistudio"})
 			}
+			// 顺手刷新 Flow 积分：额度列展示它；失败不动额度也不影响可用性。
+			credits, flowCred, cerr := FlowCredits(ctx, q, string(fresh), email)
+			if cerr == nil {
+				c := int64(credits)
+				_, _ = q.SyncAccountQuota(ctx, store.SyncAccountQuotaParams{ID: a.ID, QuotaRemaining: &c, Provider: "aistudio"})
+			}
+			if flowCred != nil {
+				if enc, cerr := EncryptKey(secret, string(flowCred)); cerr == nil {
+					_, _ = q.SetAccountCredential(ctx, store.SetAccountCredentialParams{Credential: enc, ID: a.ID, Provider: "aistudio"})
+				}
+			}
 			// failed 号续签成功后必须再探一次，确认真的活了才放回池。
 			if a.Status == "failed" {
 				status, note, pemail, newCred := ProbeAIStudio(ctx, fresh, "")

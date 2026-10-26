@@ -312,7 +312,7 @@ func probeAccount(q *store.Queries, secret string, id int64, cred, proxy, provid
 			}
 			if cerr == nil {
 				c := int64(credits)
-				_, _ = q.SyncAccountQuota(ctx, store.SyncAccountQuotaParams{ID: id, QuotaRemaining: &c})
+				_, _ = q.SyncAccountQuota(ctx, store.SyncAccountQuotaParams{ID: id, QuotaRemaining: &c, Provider: "aistudio"})
 			} else {
 				// Flow 绑定失败不影响 AI Studio 可用性，但要把原因写进备注，
 				// 否则额度列只会显示“—”，看不出是引擎没连通还是 cookie 缺 OSID。
