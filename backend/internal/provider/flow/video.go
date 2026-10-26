@@ -37,7 +37,7 @@ func (c *ProtoClient) SubmitVideo(ctx context.Context, projectID, prompt, modelK
 	}
 	payload, perr := BatchPayload(frames, "YhhmEf")
 	if perr != nil {
-		return nil, fmt.Errorf("flow: 提交响应缺少负载帧: %s", truncateFlow(resp, 400))
+		return nil, perr
 	}
 	ids := collectOperationIDs(payload, projectID)
 	if len(ids) == 0 {

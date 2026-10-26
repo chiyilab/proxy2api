@@ -160,7 +160,7 @@ func pushCaptchaConfig(ctx context.Context, baseURL, admin, passwd, key string) 
 // 导入/探测时调用：额度列在导入完成时就有值，不用等第一次生成。
 func FlowRegister(ctx context.Context, q *store.Queries, cookie, email, proxy string) (int, []byte, error) {
 	if strings.TrimSpace(os.Getenv("FLOW_DIRECT")) == "1" {
-		return flowDirectCredits(ctx, q, cookie, proxy)
+		return flowDirectCredits(ctx, q, cookie)
 	}
 	engineURL, engineKey, _, admin, passwd := flowConfig(ctx, q)
 	engine := flow.NewEngine(engineURL, engineKey, admin, passwd)
@@ -173,7 +173,7 @@ func FlowRegister(ctx context.Context, q *store.Queries, cookie, email, proxy st
 
 func FlowCredits(ctx context.Context, q *store.Queries, cookie, email, proxy string) (int, []byte, error) {
 	if strings.TrimSpace(os.Getenv("FLOW_DIRECT")) == "1" {
-		return flowDirectCredits(ctx, q, cookie, proxy)
+		return flowDirectCredits(ctx, q, cookie)
 	}
 	engineURL, engineKey, _, admin, passwd := flowConfig(ctx, q)
 	engine := flow.NewEngine(engineURL, engineKey, admin, passwd)
@@ -196,8 +196,9 @@ func flowCookieHeader(cred, target string) string {
 // flowDirectCredits 直连查积分:batchexecute rpc=nzlxg,不依赖引擎。
 // 顺带返回合并了 Set-Cookie 轮转的凭据（铸造的 OSID 也在里面），
 // 调用方写回账号后下次探测免握手。
-func flowDirectCredits(ctx context.Context, q *store.Queries, cred, proxy string) (int, []byte, error) {
-	c, err := flow.NewProtoClient(flowCookieHeader(cred, "https://flow.google.com/"), "", proxy)
+func flowDirectCredits(ctx context.Context, q *store.Queries, cred string) (int, []byte, error) {
+	spec, _ := ResolveUpstreamProxy(ctx, q)
+	c, err := flow.NewProtoClient(flowCookieHeader(cred, "https://flow.google.com/"), "", spec)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -268,11 +269,9 @@ func flowDirectVideo(ctx context.Context, q *store.Queries, accountID int64, coo
 	if captchaKey == "" {
 		return nil, "", errors.New("flow: 未配置 CapMonster key")
 	}
-	// 打码与提交必须同一出口 IP：reCAPTCHA token 与求解 IP 绑定，
-	// 提交走 upstream_proxy，打码也经同一代理取 token，否则判 UNUSUAL_ACTIVITY。
+	// 提交走 upstream_proxy（住宅出口）：数据中心直连会被判 UNUSUAL_ACTIVITY。
 	proxy, _ := ResolveUpstreamProxy(ctx, q)
 	captcha := flow.NewCapMonster(captchaKey, "")
-	captcha.Proxy = proxy
 	aspect := "LANDSCAPE"
 	if strings.TrimSpace(ratio) == "9:16" {
 		aspect = "PORTRAIT"

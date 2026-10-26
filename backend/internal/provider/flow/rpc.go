@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	mrand "math/rand"
 	"net/url"
 	"regexp"
 	"strings"
@@ -223,7 +224,7 @@ func (c *ProtoClient) CallRPC(ctx context.Context, info *bootstrapInfo, sourcePa
 		q.Set("bl", info.Bootloader)
 		q.Set("f.sid", info.Session)
 		q.Set("hl", "en")
-		q.Set("_reqid", "10000")
+		q.Set("_reqid", fmt.Sprintf("%d", 10000+mrand.Intn(80000)))
 		q.Set("rt", "c")
 		target := flowAPIBase + flowBatchExecutePath + "?" + q.Encode()
 		req, err := fhttp.NewRequestWithContext(ctx, fhttp.MethodPost, target, strings.NewReader(form.Encode()))
