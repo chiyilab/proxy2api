@@ -105,10 +105,23 @@ func flowModelKey(model string, duration int) (string, error) {
 }
 
 func downloadVideo(ctx context.Context, url string) ([]byte, string, error) {
+	// 双引号转义后的签名 URL 可能残留反斜杠（\= \&），URL 本身不含合法反斜杠
+	url = strings.ReplaceAll(url, `\`, "")
+	// 调试：把最终 URL 落盘，便于比对签名参数
+	if os.Getenv("FLOW_POLL_DEBUG") == "1" {
+		dir := os.Getenv("FLOW_POLL_DEBUG_DIR")
+		if dir == "" {
+			dir = os.TempDir()
+		}
+		_ = os.WriteFile(filepath.Join(dir, "_url.txt"), []byte(url), 0o644)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, "", err
 	}
+	req.Header.Set("User-Agent", flowUserAgent)
+	req.Header.Set("Referer", flowAPIBase+"/")
+	req.Header.Set("Accept", "*/*")
 	client := &http.Client{Timeout: 5 * time.Minute}
 	resp, err := client.Do(req)
 	if err != nil {
