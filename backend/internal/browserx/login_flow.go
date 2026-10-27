@@ -162,8 +162,7 @@ func loginOnPage(page *rod.Page, email, password, secret string) (string, error)
 
 	// 密码：页面可能还在渲染，等输入框出现（最多 20 秒）
 	if pw := waitElement(page, `input[type="password"]`, 20*time.Second); pw != nil {
-		_ = pw.Input(password)
-		time.Sleep(400 * time.Millisecond)
+		fillPassword(page, pw, password)
 		log.Printf("[browser] 已填密码")
 		// 点 Next 有时不提交（按钮未解除 disabled），三种方式依次尝试
 		submitPassword(page)
