@@ -79,7 +79,7 @@ func (y *YesCaptcha) Solve(ctx context.Context, action string) (string, string, 
 	}
 	if p := strings.TrimSpace(y.Proxy); p != "" {
 		if pt, addr, port, login, pass, ok := parseCaptchaProxy(p); ok {
-			task["type"] = "RecaptchaV3TaskM1S9"
+			task["type"] = "RecaptchaV3Task"
 			task["proxyType"] = pt
 			task["proxyAddress"] = addr
 			task["proxyPort"] = port

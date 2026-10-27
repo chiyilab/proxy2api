@@ -11,6 +11,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -39,8 +40,24 @@ func main() {
 	switch strings.ToLower(*captchaKind) {
 	case "cap":
 		cm := flow.NewCapMonster(os.Getenv("CAPMONSTER_KEY"), "")
+		cp := *captchaProxy
+		if cp == "" {
+			cp = *proxy
+		}
+		// CapMonster 的 proxy 字段格式：ip:port:user:pass
+		if cp != "" {
+			if u, err := url.Parse(cp); err == nil && u.Hostname() != "" {
+				login := ""
+				if u.User != nil {
+					pass, _ := u.User.Password()
+					login = u.User.Username() + ":" + pass + ":"
+				}
+				cm.Proxy = u.Hostname() + ":" + u.Port() + ":" + login
+				cm.Proxy = strings.TrimSuffix(cm.Proxy, ":")
+			}
+		}
 		solver = cm
-		fmt.Println("captcha=capmonster")
+		fmt.Printf("captcha=capmonster proxy=%v\n", cm.Proxy != "")
 	default:
 		yes := flow.NewYesCaptcha(os.Getenv("YESCAPTCHA_KEY"))
 		cp := *captchaProxy
