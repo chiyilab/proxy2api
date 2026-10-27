@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -57,10 +58,14 @@ func (c *ProtoClient) PollVideo(ctx context.Context, projectID string, operation
 	}
 	arg := []any{nil, nil, operationIDs}
 	deadline := time.Now().Add(10 * time.Minute)
-	for time.Now().Before(deadline) {
+	for i := 0; time.Now().Before(deadline); i++ {
 		resp, err := c.CallRPC(ctx, info, "/project/"+projectID, "jwpduf", arg)
 		if err != nil {
 			return "", err
+		}
+		// 调试：把前几次轮询响应落盘，便于对齐结构（FLOW_POLL_DEBUG=1）
+		if os.Getenv("FLOW_POLL_DEBUG") == "1" && i < 3 {
+			_ = os.WriteFile(fmt.Sprintf("F:/_poll%d.txt", i+1), []byte(resp), 0o644)
 		}
 		if url := reVideoURL.FindString(resp); url != "" {
 			return strings.ReplaceAll(url, `\/`, `/`), nil
