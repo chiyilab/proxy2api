@@ -235,6 +235,9 @@ func loginOnPage(page *rod.Page, email, password, secret string) (string, error)
 	if strings.Contains(finalURL, "accounts.google.com") {
 		return "", fmt.Errorf("browser: 登录未完成（停在 %s；可能要求短信/手机验证，本方案只支持 TOTP）", finalURL)
 	}
+	// 首次使用的引导/隐私政策/同意横幅必须接受，否则协议侧建项目会被判
+	// PUBLIC_ERROR_UNUSUAL_ACTIVITY。这里统一点掉，consent 会落进 cookie。
+	dismissFlowOnboarding(page)
 
 	// 合并两处 cookie：
 	//   Network.getCookies       —— 当前页面（flow.google.com）

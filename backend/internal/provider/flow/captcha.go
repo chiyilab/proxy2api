@@ -61,14 +61,15 @@ func (c *CapMonster) Solve(ctx context.Context, action string) (string, string, 
 	if strings.TrimSpace(action) == "" {
 		action = "VIDEO_GENERATION"
 	}
-	// Flow 用的是 reCAPTCHA Enterprise：普通 v3 token 会被判 UNUSUAL_ACTIVITY，
-	// isEnterprise=true 走 Enterprise 求解（capmonster 把两类型合并处理）。
+	// Flow 用的是 reCAPTCHA Enterprise：普通 v3 token 会被判 UNUSUAL_ACTIVITY。
+	// 默认走 Enterprise（实测：Enterprise token 能出片，普通 v3 必被拒）；
+	// 需要退回普通 v3 时设 CAPMONSTER_ENTERPRISE=0。
 	task := map[string]any{
 		"type":         "RecaptchaV3TaskProxyless",
 		"websiteURL":   c.PageURL,
 		"websiteKey":   c.SiteKey,
 		"pageAction":   action,
-		"isEnterprise": os.Getenv("CAPMONSTER_ENTERPRISE") == "1",
+		"isEnterprise": os.Getenv("CAPMONSTER_ENTERPRISE") != "0",
 	}
 	// 指定求解 UA：token 校验要求打码 UA 与提交 UA 一致，
 	// solution.userAgent 可能缺省，由调用方决定。
