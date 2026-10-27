@@ -92,10 +92,19 @@ func Ensure(ctx context.Context) error {
 	m.mu.Unlock()
 
 	err := func() error {
-		l := launcher.NewBrowser()
-		bin, gerr := l.Get()
-		if gerr != nil {
-			return gerr
+		// 指定了现成浏览器就直接用（容器里预装 chromium 时最省事）
+		if custom := strings.TrimSpace(os.Getenv("FLOW_BROWSER_BIN")); custom != "" {
+			if _, serr := os.Stat(custom); serr == nil {
+				m.mu.Lock()
+				m.bin = custom
+				m.mu.Unlock()
+				return nil
+			}
+			return fmt.Errorf("browserx: FLOW_BROWSER_BIN=%s 不存在", custom)
+		}
+		bin, err := downloadBrowser(launcher.NewBrowser())
+		if err != nil {
+			return err
 		}
 		m.mu.Lock()
 		m.bin = bin
