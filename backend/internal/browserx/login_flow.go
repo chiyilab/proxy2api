@@ -163,51 +163,68 @@ func loginOnPage(page *rod.Page, email, password, secret string) (string, error)
 	// 密码：页面可能还在渲染，等输入框出现（最多 20 秒）
 	if pw := waitElement(page, `input[type="password"]`, 20*time.Second); pw != nil {
 		_ = pw.Input(password)
+		time.Sleep(400 * time.Millisecond)
 		log.Printf("[browser] 已填密码")
-		if btn := waitElement(page, "#passwordNext", 8*time.Second); btn != nil {
-			_ = btn.Click(proto.InputMouseButtonLeft, 1)
-		}
-		// 等 URL 离开密码页（最多 30 秒），而不是死等 6 秒
-		prev := safeURL(page)
-		for i := 0; i < 15; i++ {
-			time.Sleep(2 * time.Second)
-			cur := safeURL(page)
-			if cur != prev && !strings.Contains(cur, "challenge/pwd") {
-				break
-			}
-			prev = cur
-		}
+		// 点 Next 有时不提交（按钮未解除 disabled），三种方式依次尝试
+		submitPassword(page)
 		log.Printf("[browser] 密码后 url=%s", safeURL(page))
 	} else {
 		log.Printf("[browser] 无密码框（当前 %s）", safeURL(page))
 	}
 
-	// 2FA：切到 Authenticator
-	u := safeURL(page)
-	if strings.Contains(u, "challenge/selection") || strings.Contains(u, "challenge/skotp") || strings.Contains(u, "challenge/dp") {
-		clickByText(page, "Try another way")
-		time.Sleep(3 * time.Second)
-		if !clickByText(page, "Get a verification code from the Google Authenticator app") {
-			clickByText(page, "Authenticator")
+	// 2FA：状态机推进，直到进入 totp 输入页或离开账号挑战
+	totpFilled := false
+	for i := 0; i < 20; i++ {
+		u := safeURL(page)
+		switch {
+		case strings.Contains(u, "challenge/totp"):
+			if secret == "" {
+				return "", errors.New("browser: 该账号需要 TOTP，导入格式应为 账号----密码----2FA密钥")
+			}
+			code, cerr := TOTP(secret, time.Now())
+			if cerr != nil {
+				return "", cerr
+			}
+			if el := waitElement(page, `input[type="tel"]`, 15*time.Second); el != nil {
+				_ = el.Input(code)
+				if btn := waitElement(page, "a,button,div[role=button]", 5*time.Second); btn != nil {
+					_ = btn.Click(proto.InputMouseButtonLeft, 1)
+				} else {
+					clickByText(page, "Next")
+				}
+				log.Printf("[browser] 已填 TOTP")
+				totpFilled = true
+			}
+			time.Sleep(6 * time.Second)
+			i = 20
+		case strings.Contains(u, "challenge/selection") || strings.Contains(u, "challenge/skotp") ||
+			strings.Contains(u, "challenge/dp") || strings.Contains(u, "challenge/ipp"):
+			// 换一种方式 → 选 Authenticator
+			clickByText(page, "Try another way")
+			time.Sleep(2500 * time.Millisecond)
+			if !clickByText(page, "Get a verification code from the Google Authenticator app") {
+				if !clickByText(page, "Authenticator") {
+					clickByText(page, "Choose another way to sign in")
+				}
+			}
+			time.Sleep(3 * time.Second)
+		default:
+			i = 20
 		}
-		time.Sleep(3 * time.Second)
 	}
-
-	if strings.Contains(safeURL(page), "challenge/totp") {
-		if secret == "" {
-			return "", errors.New("browser: 该账号需要 TOTP，导入格式应为 账号----密码----2FA密钥")
-		}
-		code, cerr := TOTP(secret, time.Now())
-		if cerr != nil {
-			return "", cerr
-		}
-		if el, e := page.Element(`input[type="tel"]`); e == nil && el != nil {
-			_ = el.Input(code)
-		}
-		clickByText(page, "Next")
-		time.Sleep(6 * time.Second)
-	}
+	_ = totpFilled
 	log.Printf("[browser] 登录后 url=%s", safeURL(page))
+
+	// 只有真正离开 accounts 域名才算登录成功（否则后面只会拿到 3 条匿名 cookie）
+	for i := 0; i < 20; i++ {
+		if !strings.Contains(safeURL(page), "accounts.google.com") {
+			break
+		}
+		time.Sleep(2 * time.Second)
+	}
+	if strings.Contains(safeURL(page), "accounts.google.com") {
+		return "", fmt.Errorf("browser: 登录未完成（仍停在 %s；可能需要短信/手机确认，本方案只支持 TOTP）", safeURL(page))
+	}
 
 	if err := page.Navigate("https://flow.google.com/projects"); err != nil {
 		return "", err
