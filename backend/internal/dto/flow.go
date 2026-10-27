@@ -22,8 +22,9 @@ type FlowConfigView struct {
 }
 
 // FlowBalanceView 打码服务余额（CapMonster，USD）。
+// 注意：fun 框架不支持 float64 字段（BindService 会 panic），金额用字符串传。
 type FlowBalanceView struct {
-	OK      bool    `json:"ok"`
-	Balance float64 `json:"balance"`
-	Msg     string  `json:"msg"`
+	OK      bool   `json:"ok"`
+	Balance string `json:"balance"`
+	Msg     string `json:"msg"`
 }

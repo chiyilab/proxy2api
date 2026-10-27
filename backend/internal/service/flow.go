@@ -92,7 +92,7 @@ func (s *FlowSvc) Balance() (dto.FlowBalanceView, error) {
 	if err != nil {
 		return dto.FlowBalanceView{OK: false, Msg: err.Error()}, nil
 	}
-	return dto.FlowBalanceView{OK: true, Balance: bal}, nil
+	return dto.FlowBalanceView{OK: true, Balance: fmt.Sprintf("%.3f", bal)}, nil
 }
 
 // SaveConfig 保存设置；同时把 CapMonster key 推给引擎（/api/captcha/config）。

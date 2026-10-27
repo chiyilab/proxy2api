@@ -22,8 +22,8 @@ const proxyTest = ref<ProxyTest | null>(null)
 const flowCfg = ref({ engineUrl: '', engineKey: '', captchaKey: '', engineAdmin: '' })
 const flowBusy = ref(false)
 const flowMsg = ref<{ ok: boolean; text: string } | null>(null)
-// CapMonster 余额
-const capBalance = ref<number | null>(null)
+// CapMonster 余额（后端以字符串返回，fun 不支持 float64）
+const capBalance = ref<string>('')
 const capBusy = ref(false)
 
 async function refreshBalance() {
@@ -31,8 +31,8 @@ async function refreshBalance() {
   try {
     const r = await client.flowSvc.balance()
     if (r.status === 0 && r.data) {
-      const d = r.data as { ok: boolean; balance: number; msg: string }
-      capBalance.value = d.ok ? d.balance : null
+      const d = r.data as { ok: boolean; balance: string; msg: string }
+      capBalance.value = d.ok ? d.balance : ''
       if (!d.ok && d.msg) flowMsg.value = { ok: false, text: d.msg }
     }
   } finally {
@@ -222,7 +222,7 @@ onMounted(load)
           </div>
           <div class="info-row">
             <dt>余额</dt>
-            <dd class="mono">{{ capBalance === null ? '—' : capBalance.toFixed(3) + ' USD' }}</dd>
+            <dd class="mono">{{ capBalance ? capBalance + ' USD' : '—' }}</dd>
             <button class="btn-ghost" :disabled="capBusy" @click="refreshBalance">{{ capBusy ? '查询中…' : '刷新' }}</button>
           </div>
           <div v-if="flowMsg" class="pw-msg" :class="{ ok: flowMsg.ok }">{{ flowMsg.text }}</div>
