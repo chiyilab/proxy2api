@@ -98,8 +98,9 @@ func main() {
 	go service.RunAIStudioMaintenance(context.Background(), db.Q, cfg.DataSecret)
 
 	// 无头浏览器（rod）：启动即准备 Chromium；缺失则拒绝账号导入/模型测试。
+	// 打码扩展默认用二进制内置的 CapMonster（CAPMONSTER_EXT_DIR 可覆盖）。
 	browserx.Configure(
-		envOr("CAPMONSTER_EXT_DIR", "/root/capext"),
+		envOr("CAPMONSTER_EXT_DIR", ""),
 		envOr("FLOW_CAPMONSTER_KEY", os.Getenv("CAPMONSTER_KEY")),
 		envOr("FLOW_PROXY", ""),
 	)

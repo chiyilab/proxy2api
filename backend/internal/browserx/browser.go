@@ -143,10 +143,19 @@ func LoginTOTP(ctx context.Context, email, password, secret string) (string, err
 	if proxy != "" {
 		l = l.Set("proxy-server", proxy)
 	}
-	if extDir != "" {
-		if _, err := os.Stat(extDir); err == nil {
-			l = l.Set("disable-extensions-except", extDir).Set("load-extension", extDir)
+	// 扩展目录：优先 CAPMONSTER_EXT_DIR；没有就解包里内置的扩展（打包进二进制）
+	dir := extDir
+	if dir == "" {
+		if d, derr := EmbeddedExtDir(); derr == nil {
+			dir = d
 		}
+	} else if _, serr := os.Stat(dir); serr != nil {
+		if d, derr := EmbeddedExtDir(); derr == nil {
+			dir = d
+		}
+	}
+	if dir != "" {
+		l = l.Set("disable-extensions-except", dir).Set("load-extension", dir)
 	}
 	url, err := l.Launch()
 	if err != nil {
