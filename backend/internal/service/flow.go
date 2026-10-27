@@ -299,18 +299,27 @@ func FlowVideo(ctx context.Context, q *store.Queries, accountID int64, cookie, e
 // flowDirectVideo 纯 Go 直连出片：不依赖 flow2api 引擎。
 func flowDirectVideo(ctx context.Context, q *store.Queries, accountID int64, cookie, email, model, prompt string, duration int64, ratio string) ([]byte, string, error) {
 	_, _, captchaKey, _, _ := flowConfig(ctx, q)
-	if captchaKey == "" {
-		return nil, "", errors.New("flow: 未配置 CapMonster key")
+	// 打码服务：EZCaptcha → YesCaptcha → CapMonster，任一有 key 即可用。
+	ezKey := settingValue(ctx, q, "flow_ezcaptcha_key", "EZCAPTCHA_KEY", "")
+	yesKey := settingValue(ctx, q, "flow_yescaptcha_key", "YESCAPTCHA_KEY", "")
+	if captchaKey == "" && yesKey == "" && ezKey == "" {
+		return nil, "", errors.New("flow: 未配置打码 key（EZCaptcha / YesCaptcha / CapMonster 任一）")
 	}
 	// 提交走 upstream_proxy（住宅出口）：数据中心直连会被判 UNUSUAL_ACTIVITY。
 	proxy, _ := ResolveUpstreamProxy(ctx, q)
-	// 打码：优先 YesCaptcha，并把同一条代理交给它，保证 token 与请求同出口 IP。
+	// 打码：同一条代理交给打码服务，保证 token 与请求同出口 IP。
 	var solver flow.CaptchaSolver
-	if yesKey := settingValue(ctx, q, "flow_yescaptcha_key", "YESCAPTCHA_KEY", ""); yesKey != "" {
+	captchaProxy := settingValue(ctx, q, "flow_captcha_proxy", "FLOW_CAPTCHA_PROXY", proxy)
+	switch {
+	case ezKey != "":
+		ez := flow.NewEZCaptcha(ezKey)
+		ez.Proxy = captchaProxy
+		solver = ez
+	case yesKey != "":
 		yes := flow.NewYesCaptcha(yesKey)
-		yes.Proxy = settingValue(ctx, q, "flow_captcha_proxy", "FLOW_CAPTCHA_PROXY", proxy)
+		yes.Proxy = captchaProxy
 		solver = yes
-	} else {
+	default:
 		solver = flow.NewCapMonster(captchaKey, "")
 	}
 	aspect := "LANDSCAPE"

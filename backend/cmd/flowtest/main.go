@@ -38,6 +38,15 @@ func main() {
 	}
 	var solver flow.CaptchaSolver
 	switch strings.ToLower(*captchaKind) {
+	case "ez", "ezcap", "ezcaptcha":
+		ez := flow.NewEZCaptcha(os.Getenv("EZCAPTCHA_KEY"))
+		cp := *captchaProxy
+		if cp == "" {
+			cp = *proxy
+		}
+		ez.Proxy = cp
+		solver = ez
+		fmt.Printf("captcha=ezcaptcha type=%s proxy=%v\n", ez.TaskTyp, cp != "")
 	case "cap":
 		cm := flow.NewCapMonster(os.Getenv("CAPMONSTER_KEY"), "")
 		cp := *captchaProxy

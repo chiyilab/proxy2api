@@ -88,7 +88,11 @@ func main() {
 		txt, _ := el.Text()
 		attr, _ := el.Attribute("placeholder")
 		tag, _ := el.Eval(`() => this.tagName + (this.getAttribute('aria-label') ? ' aria=' + this.getAttribute('aria-label') : '')`)
-		fmt.Printf("EL %v | text=%q placeholder=%q\n", tag.Value, strings.TrimSpace(txt), attr)
+		ph := ""
+		if attr != nil {
+			ph = *attr
+		}
+		fmt.Printf("EL %v | text=%q placeholder=%q\n", tag.Value, strings.TrimSpace(txt), ph)
 	}
 	if png, e := page.Screenshot(false, nil); e == nil {
 		_ = os.WriteFile(*shot, png, 0o644)
