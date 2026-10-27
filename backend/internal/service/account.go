@@ -70,16 +70,10 @@ func jwtClaims(tok string) map[string]any {
 // openai: ChatGPT access token JWT;aistudio: Google cookie 头串 → storage state JSON。
 func recognize(provider, line string) (cred, name string, ok bool) {
 	line = strings.TrimSpace(line)
+	// Google/Flow 已不支持粘贴 Cookie 导入：只能用 账号----密码----2FA 登录，
+	// 由 CloakBrowser 换取新鲜 cookie（保证有 SAPISID 且不依赖手工复制）。
 	if provider == "aistudio" {
-		if !strings.Contains(line, "SAPISID=") && !strings.Contains(line, "__Secure-1PAPISID=") {
-			return "", "", false
-		}
-		state, err := aistudio.StorageStateFromCookieHeader(line)
-		if err != nil {
-			return "", "", false
-		}
-		sum := sha256.Sum256(state)
-		return string(state), fmt.Sprintf("aistudio-%s", hex.EncodeToString(sum[:])[:8]), true
+		return "", "", false
 	}
 	if provider != "openai" {
 		return "", "", false

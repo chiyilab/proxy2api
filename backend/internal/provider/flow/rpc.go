@@ -15,6 +15,14 @@ import (
 	fhttp "github.com/bogdanfinn/fhttp"
 )
 
+// 上游风控类错误：可重试、不应判定账号失效。
+var (
+	// ErrUnusualActivity Google 判定「异常活动」（登录/打码/出口 IP 频次过高时出现）。
+	ErrUnusualActivity = errors.New("flow: 上游判定异常活动（账号临时风控）")
+	// ErrTooMuchTraffic 频次超限。
+	ErrTooMuchTraffic = errors.New("flow: 上游频次超限")
+)
+
 // Flow 前端 RPC（batchexecute）。生成视频实际走这条路：
 //
 //	GET  /project/{id}                         取 bl=boq_labs-ai-sandbox-frontend_xxx 和 "FdrFJe":"sid"
@@ -337,6 +345,13 @@ func BatchPayload(frames []any, rpcID string) (any, error) {
 				// 形如 [7,null,[["type.googleapis.com/google.rpc.ErrorInfo",["PUBLIC_ERROR_XXX"]]]]
 				if len(row) > 5 && row[5] != nil {
 					if reason := rpcErrorReason(row[5]); reason != "" {
+						// 风控类错误用哨兵错误包一层，方便上层退避重试/不判死
+						switch reason {
+						case "PUBLIC_ERROR_UNUSUAL_ACTIVITY":
+							return nil, fmt.Errorf("%w（RPC %s）", ErrUnusualActivity, rpcID)
+						case "PUBLIC_ERROR_TOO_MUCH_TRAFFIC":
+							return nil, fmt.Errorf("%w（RPC %s）", ErrTooMuchTraffic, rpcID)
+						}
 						return nil, fmt.Errorf("flow: RPC %s 被拒绝: %s", rpcID, reason)
 					}
 					return nil, fmt.Errorf("flow: RPC %s 被拒绝: code=%v", rpcID, row[5])

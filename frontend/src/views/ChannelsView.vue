@@ -141,10 +141,10 @@ const addProviders = [
   { value: 'aistudio', label: 'Google（Cookie）' },
 ]
 const credentialPlaceholder = computed(() => ({
-  aistudio: '账号----密码----2FA密钥\n（也支持直接粘贴 Google Cookie）',
+  aistudio: '账号----密码----2FA密钥',
 }[addForm.value.provider] || '账号----密码----2FA----accesstoken'))
 const credentialHint = computed(() => ({
-  aistudio: '格式：账号----密码----2FA密钥（无 2FA 可留空）。后端用无头浏览器登录换取 Cookie；也支持直接粘贴 Cookie。凭据密文存储不回显。',
+  aistudio: '格式：账号----密码----2FA密钥（无 2FA 可留空）。后端用 CloakBrowser 无头登录换取 Cookie，不再支持粘贴 Cookie。凭据密文存储不回显。',
 }[addForm.value.provider] || '格式：账号----密码----2FA----accesstoken。accesstoken 过期或留空时，后端自动登录换新；token 到期前 30 分钟自动刷新。凭据密文存储不回显。'))
 const provider = ref('')
 const st = ref("")
@@ -236,9 +236,8 @@ function validLoginCredential(line, needToken) {
 
 // AI Studio 凭据：Cookie 头，或 账号----密码----2FA
 function validAIStudioCredential(line) {
-  const s = String(line || '')
-  if (s.includes('SAPISID=') || s.includes('__Secure-1PAPISID=')) return true
-  return validLoginCredential(s, false)
+  // Google/Flow 只支持 账号----密码----2FA 登录导入，不再支持粘贴 Cookie
+  return validLoginCredential(String(line || ''), false)
 }
 
 function recognitionItems(provider, raw) {

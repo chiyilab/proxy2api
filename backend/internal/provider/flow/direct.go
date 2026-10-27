@@ -78,7 +78,7 @@ func Generate(ctx context.Context, req DirectRequest) ([]byte, string, error) {
 
 	// 上游 session_id 格式为 ";{毫秒时间戳}"，错格式会被 RPC 以 code=[3] 拒绝
 	sessionID := fmt.Sprintf(";%d", time.Now().UnixMilli())
-	ids, err := c.SubmitVideo(ctx, projectID, req.Prompt, modelKey, aspect, token, sessionID)
+	ids, err := submitWithBackoff(ctx, c, projectID, req.Prompt, modelKey, aspect, token, sessionID)
 	if err != nil {
 		return nil, "", err
 	}
