@@ -1,0 +1,232 @@
+package browserx
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/go-rod/rod"
+	"github.com/go-rod/rod/lib/launcher"
+	"github.com/go-rod/rod/lib/proto"
+)
+
+// LoginTOTP 用 账号/密码/TOTP 密钥登录 Google，返回可直接使用的 Cookie 头。
+//
+// 两条路径：
+//   - FLOW_BROWSER_CDP 有值：连外部反检测浏览器（CloakBrowser 等，C++ 层指纹补丁），
+//     普通 Chromium 会被 Google 判 signin/rejected；
+//   - 否则自己拉起本地 Chromium（Alpine 预装或 rod 下载）。
+func LoginTOTP(ctx context.Context, email, password, secret string) (cookie string, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("browser: 登录异常: %v", r)
+		}
+	}()
+
+	// 1) 外部 CDP（推荐：CloakBrowser cloakserve）
+	if cdpBase := strings.TrimSpace(os.Getenv("FLOW_BROWSER_CDP")); cdpBase != "" {
+		ws, rerr := resolveCDP(cdpBase)
+		if rerr != nil {
+			return "", rerr
+		}
+		log.Printf("[browser] 使用外部 CDP: %s → %s", cdpBase, ws)
+		client, derr := dialCloakCDP(ws)
+		if derr != nil {
+			return "", fmt.Errorf("browser: 连接 CDP %s 失败: %w", cdpBase, derr)
+		}
+		browser := rod.New().Client(client)
+		if cerr := browser.Connect(); cerr != nil {
+			return "", fmt.Errorf("browser: CDP 初始化失败: %w", cerr)
+		}
+		page, perr := browser.Page(proto.TargetCreateTarget{URL: "about:blank"})
+		if perr != nil {
+			return "", perr
+		}
+		return loginOnPage(page.Context(ctx).Timeout(4*time.Minute), email, password, secret)
+	}
+
+	// 2) 本地浏览器
+	if err := Ensure(ctx); err != nil {
+		return "", err
+	}
+	m := Default
+	m.mu.Lock()
+	bin, extDir, proxy := m.bin, m.extDir, m.proxy
+	m.mu.Unlock()
+
+	const chromeUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+		"(KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36"
+	headful := strings.TrimSpace(os.Getenv("FLOW_BROWSER_HEADFUL")) == "1"
+	l := launcher.New().Bin(bin).NoSandbox(true).Leakless(false).
+		Set("user-agent", chromeUA).
+		Set("lang", "en-US").
+		Set("window-size", "1440,900").
+		Set("disable-blink-features", "AutomationControlled")
+	if headful {
+		l = l.HeadlessNew(false)
+	} else {
+		l = l.HeadlessNew(true)
+	}
+	profileDir := strings.TrimSpace(os.Getenv("FLOW_BROWSER_PROFILE"))
+	if profileDir == "" {
+		profileDir = "/data/rodprofile"
+	}
+	if mkErr := os.MkdirAll(profileDir, 0o755); mkErr == nil {
+		l = l.Set("user-data-dir", profileDir)
+	}
+	if proxy != "" {
+		l = l.Set("proxy-server", proxy)
+	}
+	dir := extDir
+	if dir == "" {
+		if d, derr := EmbeddedExtDir(); derr == nil {
+			dir = d
+		}
+	} else if _, serr := os.Stat(dir); serr != nil {
+		if d, derr := EmbeddedExtDir(); derr == nil {
+			dir = d
+		}
+	}
+	if dir != "" {
+		l = l.Set("disable-extensions-except", dir).Set("load-extension", dir)
+	}
+	log.Printf("[browser] bin=%s ext=%s proxy=%v headful=%v", bin, dir, proxy != "", headful)
+
+	url, lerr := l.Launch()
+	if lerr != nil {
+		return "", fmt.Errorf("browser: 启动失败: %w", lerr)
+	}
+	defer l.Cleanup()
+
+	browser := rod.New().ControlURL(url)
+	if cerr := browser.Connect(); cerr != nil {
+		return "", fmt.Errorf("browser: 连接失败: %w", cerr)
+	}
+	defer browser.MustClose()
+
+	page, perr := browser.Page(proto.TargetCreateTarget{URL: "about:blank"})
+	if perr != nil {
+		return "", perr
+	}
+	return loginOnPage(page.Context(ctx).Timeout(3*time.Minute), email, password, secret)
+}
+
+// loginOnPage 在已打开的页面上完成 Google 登录并导出 cookie。
+func loginOnPage(page *rod.Page, email, password, secret string) (string, error) {
+	if err := page.Navigate("https://accounts.google.com/signin/v2/identifier?hl=en"); err != nil {
+		return "", err
+	}
+	safeWaitLoad(page)
+	time.Sleep(3 * time.Second)
+
+	if el, e := page.Element("#identifierId"); e == nil && el != nil {
+		_ = el.Input(email)
+		if btn, e2 := page.Element("#identifierNext"); e2 == nil && btn != nil {
+			_ = btn.Click(proto.InputMouseButtonLeft, 1)
+		}
+	} else {
+		log.Printf("[browser] 未找到邮箱输入框: %v", e)
+	}
+
+	// 等打码通过（本地扩展 / CloakBrowser 自身），最多 2 分钟
+	deadline := time.Now().Add(2 * time.Minute)
+	lastURL := ""
+	for time.Now().Before(deadline) {
+		u := safeURL(page)
+		if u != lastURL {
+			log.Printf("[browser] url=%s", u)
+			lastURL = u
+		}
+		if strings.Contains(u, "signin/rejected") {
+			return "", errors.New("browser: Google 拒绝该浏览器（signin/rejected）——需要 CloakBrowser 这类源码级补丁的 Chromium")
+		}
+		if !strings.Contains(u, "challenge/recaptcha") && !strings.Contains(u, "/identifier") {
+			break
+		}
+		time.Sleep(3 * time.Second)
+	}
+
+	// 密码
+	if pw, e := page.Element(`input[type="password"]`); e == nil && pw != nil {
+		_ = pw.Input(password)
+		if btn, e2 := page.Element("#passwordNext"); e2 == nil && btn != nil {
+			_ = btn.Click(proto.InputMouseButtonLeft, 1)
+		}
+		time.Sleep(6 * time.Second)
+	} else {
+		log.Printf("[browser] 无密码框（当前 %s）", safeURL(page))
+	}
+
+	// 2FA：切到 Authenticator
+	u := safeURL(page)
+	if strings.Contains(u, "challenge/selection") || strings.Contains(u, "challenge/skotp") || strings.Contains(u, "challenge/dp") {
+		clickByText(page, "Try another way")
+		time.Sleep(3 * time.Second)
+		if !clickByText(page, "Get a verification code from the Google Authenticator app") {
+			clickByText(page, "Authenticator")
+		}
+		time.Sleep(3 * time.Second)
+	}
+
+	if strings.Contains(safeURL(page), "challenge/totp") {
+		if secret == "" {
+			return "", errors.New("browser: 该账号需要 TOTP，导入格式应为 账号----密码----2FA密钥")
+		}
+		code, cerr := TOTP(secret, time.Now())
+		if cerr != nil {
+			return "", cerr
+		}
+		if el, e := page.Element(`input[type="tel"]`); e == nil && el != nil {
+			_ = el.Input(code)
+		}
+		clickByText(page, "Next")
+		time.Sleep(6 * time.Second)
+	}
+	log.Printf("[browser] 登录后 url=%s", safeURL(page))
+
+	if err := page.Navigate("https://flow.google.com/projects"); err != nil {
+		return "", err
+	}
+	safeWaitLoad(page)
+	time.Sleep(5 * time.Second)
+	finalURL := safeURL(page)
+	log.Printf("[browser] flow url=%s", finalURL)
+	if strings.Contains(finalURL, "accounts.google.com") {
+		return "", fmt.Errorf("browser: 登录未完成（停在 %s；可能要求短信/手机验证，本方案只支持 TOTP）", finalURL)
+	}
+
+	cookies, err := page.Browser().GetCookies()
+	if err != nil {
+		return "", err
+	}
+	parts := make([]string, 0, len(cookies))
+	for _, c := range cookies {
+		if c.Value == "" {
+			continue
+		}
+		parts = append(parts, c.Name+"="+c.Value)
+	}
+	header := strings.Join(parts, ";")
+	if !strings.Contains(header, "OSID=") {
+		return "", fmt.Errorf("browser: 未拿到 OSID（cookie %d 条），Flow 会话无效", len(cookies))
+	}
+	log.Printf("[browser] 登录成功 cookie=%d", len(cookies))
+	return header, nil
+}
+
+func safeURL(page *rod.Page) string {
+	info, err := page.Info()
+	if err != nil || info == nil {
+		return ""
+	}
+	return info.URL
+}
+
+func safeWaitLoad(page *rod.Page) {
+	defer func() { _ = recover() }()
+	page.WaitLoad()
+}

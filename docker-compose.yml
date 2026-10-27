@@ -20,17 +20,13 @@ services:
         RUN npm run build
 
         FROM nginx:1.27-alpine
-        # Chromium 用 Alpine 自带包：rod 下载的是 glibc 版，在 musl 镜像里
-        # fork/exec 会报 "no such file or directory"（缺 ld-linux）。
-        RUN apk add --no-cache ca-certificates tzdata chromium chromium-swiftshader \
-                font-noto-cjk ttf-freefont nss freetype harfbuzz
+        RUN apk add --no-cache ca-certificates tzdata
         COPY --from=app /out/server /app/server
         COPY --from=web /src/dist /usr/share/nginx/html
         COPY deploy/nginx.conf /etc/nginx/conf.d/default.conf
         COPY deploy/entrypoint.sh /entrypoint.sh
         RUN chmod +x /entrypoint.sh && mkdir -p /data
-        ENV PORT=8080 SQLITE_PATH=/data/vivid2api.db \
-            FLOW_BROWSER_BIN=/usr/bin/chromium-browser
+        ENV PORT=8080 SQLITE_PATH=/data/vivid2api.db
         EXPOSE 80
         HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
           CMD wget -qO- http://127.0.0.1/livez >/dev/null 2>&1 || exit 1
@@ -50,12 +46,13 @@ services:
       FLOW_DIRECT: "1"
       # CapMonster 打码 key（系统设置里也可改，环境变量作为默认值）
       FLOW_CAPMONSTER_KEY: "9e1e8c151b97520c61887fd754d233e9"
+      # 登录用 CloakBrowser（源码级指纹补丁的 Chromium）：普通 Chromium 会被
+      # Google 判 signin/rejected；2api 通过 CDP 连它完成 Google 登录
+      FLOW_BROWSER_CDP: "http://cloakbrowser:9222"
     volumes:
       # sqlite 持久化：号池凭据/设置/日志全在里面，容器重建不丢
       - app-data:/data
     networks:
-      # Dokploy 共享网络：面板域名绑定也会注入一组 web/websecure labels,
-      # 与下面手写的共存（router 名不同不冲突），手动 compose up 也有路由。
       - dokploy-network
       - default
     labels:
@@ -70,9 +67,25 @@ services:
       - traefik.http.routers.vivid2api-http.entrypoints=web
       - traefik.http.routers.vivid2api-http.middlewares=redirect-to-https@file
 
+  # 反检测浏览器（C++ 源级指纹补丁）：2api 通过 CDP 连它做 Google 登录。
+  # 只在内网暴露 9222；headed 模式在容器内用 Xvfb 渲染。
+  cloakbrowser:
+    image: cloakhq/cloakbrowser
+    command: cloakserve --headless=false --idle-timeout=600
+    restart: unless-stopped
+    expose:
+      - "9222"
+    volumes:
+      - cloak-profile:/profile
+    environment:
+      CLOAKBROWSER_SUPPRESS_FONT_WARNING: "1"
+    networks:
+      - default
+
 networks:
   dokploy-network:
     external: true
 
 volumes:
   app-data:
+  cloak-profile:
