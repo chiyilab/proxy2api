@@ -79,6 +79,22 @@ func (s *FlowSvc) Config() (dto.FlowConfigView, error) {
 	return view, nil
 }
 
+// Balance 查询打码服务余额（CapMonster，USD）。
+func (s *FlowSvc) Balance() (dto.FlowBalanceView, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, _, ck, _, _ := flowConfig(ctx, s.DB.Q)
+	if strings.TrimSpace(ck) == "" {
+		return dto.FlowBalanceView{OK: false, Msg: "未配置 CapMonster Key"}, nil
+	}
+	cm := flow.NewCapMonster(ck, "")
+	bal, err := cm.Balance(ctx)
+	if err != nil {
+		return dto.FlowBalanceView{OK: false, Msg: err.Error()}, nil
+	}
+	return dto.FlowBalanceView{OK: true, Balance: bal}, nil
+}
+
 // SaveConfig 保存设置；同时把 CapMonster key 推给引擎（/api/captcha/config）。
 func (s *FlowSvc) SaveConfig(d dto.FlowConfigDto) (dto.FlowConfigView, error) {
 	ctx := context.Background()

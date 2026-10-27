@@ -54,6 +54,7 @@ export const client = {
   flowSvc: {
     config: () => wrap(call<{ engineUrl: string; engineKey: string; captchaKey: string; engineAdmin: string; engineReachable: boolean; captchaPushed: boolean }>('FlowSvc', 'Config')),
     saveConfig: (d: unknown) => wrap(call('FlowSvc', 'SaveConfig', d)),
+    balance: () => wrap(call<{ ok: boolean; balance: number; msg: string }>('FlowSvc', 'Balance')),
   },
   logSvc: {
     list: (d: unknown) => wrap(call('LogSvc', 'List', d)),

@@ -141,11 +141,11 @@ const addProviders = [
   { value: 'aistudio', label: 'Google（Cookie）' },
 ]
 const credentialPlaceholder = computed(() => ({
-  aistudio: '每行一条 Google Cookie（浏览器 F12 复制 aistudio.google.com 的 Cookie 头）',
-}[addForm.value.provider] || '每行一个 OpenAI JWT'))
+  aistudio: '账号----密码----2FA密钥\n（也支持直接粘贴 Google Cookie）',
+}[addForm.value.provider] || '账号----密码----2FA----accesstoken'))
 const credentialHint = computed(() => ({
-  aistudio: '每行一条完整 Cookie 头（需含 SAPISID）；导入后自动探测权益层，凭据密文存储不回显。',
-}[addForm.value.provider] || '每行一个 JWT；不符合规则的行不会提交。导入时自动校验会话并同步额度，凭据密文存储不回显。'))
+  aistudio: '格式：账号----密码----2FA密钥（无 2FA 可留空）。后端用无头浏览器登录换取 Cookie；也支持直接粘贴 Cookie。凭据密文存储不回显。',
+}[addForm.value.provider] || '格式：账号----密码----2FA----accesstoken。accesstoken 过期或留空时，后端自动登录换新；token 到期前 30 分钟自动刷新。凭据密文存储不回显。'))
 const provider = ref('')
 const st = ref("")
 const page = ref(1)
@@ -204,6 +204,8 @@ function validJWTShape(line) {
   } catch (_) { return false }
 }
 function validOpenAICredential(line) {
+  // 新的登录型格式：账号----密码----2FA----accesstoken
+  if (String(line || '').includes('----')) return validLoginCredential(line, true)
   if (!validJWTShape(line)) return false
   const parts = String(line || '').trim().split('.')
   try {
@@ -217,10 +219,26 @@ function validOpenAICredential(line) {
   } catch (_) { return false }
 }
 
-// AI Studio 凭据：一行一条 Google Cookie 头串，必须含 SAPISID 系列
+// 登录型导入：账号----密码----2FA[----accesstoken]
+function validLoginCredential(line, needToken) {
+  const parts = String(line || '').trim().split('----')
+  if (needToken ? parts.length < 4 : parts.length < 2) return false
+  const email = (parts[0] || '').trim()
+  const pass = (parts[1] || '').trim()
+  if (!email.includes('@') || !pass) return false
+  if (needToken) {
+    const token = (parts[3] || '').trim()
+    // accesstoken 可留空（后端会登录换取）
+    if (token && token.split('.').length !== 3) return false
+  }
+  return true
+}
+
+// AI Studio 凭据：Cookie 头，或 账号----密码----2FA
 function validAIStudioCredential(line) {
   const s = String(line || '')
-  return s.includes('SAPISID=') || s.includes('__Secure-1PAPISID=')
+  if (s.includes('SAPISID=') || s.includes('__Secure-1PAPISID=')) return true
+  return validLoginCredential(s, false)
 }
 
 function recognitionItems(provider, raw) {

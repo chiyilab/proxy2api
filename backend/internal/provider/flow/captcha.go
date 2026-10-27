@@ -123,6 +123,22 @@ func (c *CapMonster) Solve(ctx context.Context, action string) (string, string, 
 	return "", "", errors.New("capmonster: 打码超时")
 }
 
+// Balance 查询 CapMonster 账户余额（USD）。
+func (c *CapMonster) Balance(ctx context.Context) (float64, error) {
+	var out struct {
+		ErrorID  int     `json:"errorId"`
+		ErrorMsg string  `json:"errorDescription"`
+		Balance  float64 `json:"balance"`
+	}
+	if err := c.post(ctx, "/getBalance", map[string]any{"clientKey": c.APIKey}, &out); err != nil {
+		return 0, err
+	}
+	if out.ErrorID != 0 {
+		return 0, fmt.Errorf("capmonster: %s", out.ErrorMsg)
+	}
+	return out.Balance, nil
+}
+
 func (c *CapMonster) post(ctx context.Context, path string, payload any, out any) error {
 	body, err := json.Marshal(payload)
 	if err != nil {

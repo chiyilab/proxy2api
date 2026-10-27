@@ -18,10 +18,27 @@ const proxyTesting = ref(false)
 const proxyMsg = ref<{ ok: boolean; text: string } | null>(null)
 const proxyTest = ref<ProxyTest | null>(null)
 
-// ---- Flow 渠道（Google 视频）----
+// ---- 打码配置（Google 视频 / CapMonster）----
 const flowCfg = ref({ engineUrl: '', engineKey: '', captchaKey: '', engineAdmin: '' })
 const flowBusy = ref(false)
 const flowMsg = ref<{ ok: boolean; text: string } | null>(null)
+// CapMonster 余额
+const capBalance = ref<number | null>(null)
+const capBusy = ref(false)
+
+async function refreshBalance() {
+  capBusy.value = true
+  try {
+    const r = await client.flowSvc.balance()
+    if (r.status === 0 && r.data) {
+      const d = r.data as { ok: boolean; balance: number; msg: string }
+      capBalance.value = d.ok ? d.balance : null
+      if (!d.ok && d.msg) flowMsg.value = { ok: false, text: d.msg }
+    }
+  } finally {
+    capBusy.value = false
+  }
+}
 
 async function loadFlow() {
   const r = await client.flowSvc.config()
@@ -57,6 +74,7 @@ async function load() {
   const pr = await client.systemSvc.getProxy()
   if (pr.status === 0 && pr.data) proxySpec.value = pr.data.proxy
   await loadFlow()
+  await refreshBalance()
 }
 
 async function saveProxy() {
@@ -193,7 +211,7 @@ onMounted(load)
       <section class="panel">
         <div class="panel-head">
           <div>
-            <div class="panel-title">Flow 渠道</div>
+            <div class="panel-title">打码配置</div>
             <div class="panel-sub">Google 视频 · reCAPTCHA 打码走 CapMonster</div>
           </div>
         </div>
@@ -201,6 +219,11 @@ onMounted(load)
           <div class="field">
             <span>CapMonster Key</span>
             <input v-model="flowCfg.captchaKey" type="password" placeholder="打码 API key" />
+          </div>
+          <div class="info-row">
+            <dt>余额</dt>
+            <dd class="mono">{{ capBalance === null ? '—' : capBalance.toFixed(3) + ' USD' }}</dd>
+            <button class="btn-ghost" :disabled="capBusy" @click="refreshBalance">{{ capBusy ? '查询中…' : '刷新' }}</button>
           </div>
           <div v-if="flowMsg" class="pw-msg" :class="{ ok: flowMsg.ok }">{{ flowMsg.text }}</div>
           <button class="btn-ink" :disabled="flowBusy" @click="saveFlow">{{ flowBusy ? '保存中…' : '保存' }}</button>

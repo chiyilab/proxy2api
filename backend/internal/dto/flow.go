@@ -20,3 +20,10 @@ type FlowConfigView struct {
 	EngineReachable bool   `json:"engineReachable"`
 	CaptchaPushed   bool   `json:"captchaPushed"`
 }
+
+// FlowBalanceView 打码服务余额（CapMonster，USD）。
+type FlowBalanceView struct {
+	OK      bool    `json:"ok"`
+	Balance float64 `json:"balance"`
+	Msg     string  `json:"msg"`
+}
