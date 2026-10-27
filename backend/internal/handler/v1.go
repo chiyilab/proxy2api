@@ -465,9 +465,18 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 		}
 		// 文本不消耗 image_gen 额度桶：挑号不看配额、流程不预扣/退还。
 		imageCall := kind != "text"
+		// Flow（Veo）视频：额度就是 Flow 积分，不掺 AI Studio 的每日/分钟限额。
+		// 只要积分 > 0 就能调度；积分未知（nil）也算可用，由引擎侧再判。
+		isFlowVideo := flow.IsSupportedModel(mapping.UpstreamModel) || flow.IsSupportedModel(d.Model)
 		dispatchable := func(a *store.ProviderAccount) bool {
 			if a.RunningCount >= a.Concurrency {
 				return false
+			}
+			if isFlowVideo {
+				if a.Provider != "aistudio" {
+					return false
+				}
+				return a.QuotaRemaining == nil || *a.QuotaRemaining > 0
 			}
 			if imageCall && a.QuotaRemaining != nil && *a.QuotaRemaining <= 0 {
 				return false

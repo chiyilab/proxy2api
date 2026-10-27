@@ -13,6 +13,7 @@ import (
 	"github.com/cyi-cc/fun"
 
 	"github.com/cyi-cc/vivid2api/backend/internal/config"
+	"github.com/cyi-cc/vivid2api/backend/internal/browserx"
 	"github.com/cyi-cc/vivid2api/backend/internal/dto"
 	"github.com/cyi-cc/vivid2api/backend/internal/platform"
 	"github.com/cyi-cc/vivid2api/backend/internal/provider/aistudio"
@@ -189,11 +190,28 @@ func (s *AccountSvc) Add(d dto.AccountAddDto) (dto.AccountAddView, error) {
 	}
 	lines := strings.Split(strings.ReplaceAll(d.Credentials, "\r\n", "\n"), "\n")
 	var imported, skipped int64
+	var lastImportErr error
 	var created []dto.AccountView
 	for _, raw := range lines {
 		line := strings.TrimSpace(raw)
 		if line == "" {
 			continue
+		}
+		// 新导入格式：账号----密码----2FA密钥（只支持 TOTP）
+		// 由无头浏览器（rod）真实登录 Google 换取 cookie；浏览器不可用时拒绝导入。
+		if d.Provider == "aistudio" {
+			if email, pass, totp, isLogin := parseLoginFormat(line); isLogin {
+				if ok, msg := browserx.Status(); !ok {
+					return dto.AccountAddView{}, fun.Error(5031, "浏览器未就绪，拒绝导入："+msg)
+				}
+				cookie, lerr := browserx.LoginTOTP(ctx, email, pass, totp)
+				if lerr != nil {
+					skipped++
+					lastImportErr = lerr
+					continue
+				}
+				line = cookie
+			}
 		}
 		cred, name, ok := recognize(d.Provider, line)
 		if !ok {
@@ -243,7 +261,27 @@ func (s *AccountSvc) Add(d dto.AccountAddDto) (dto.AccountAddView, error) {
 	if created == nil {
 		created = []dto.AccountView{} // nil slice 序列化成 null,前端 created.length 会崩
 	}
+	if imported == 0 && lastImportErr != nil {
+		return dto.AccountAddView{}, fun.Error(5032, "导入失败："+lastImportErr.Error())
+	}
 	return dto.AccountAddView{Imported: imported, Skipped: skipped, Accounts: created}, nil
+}
+
+// parseLoginFormat 解析「账号----密码----2FA密钥」；2FA 允许为空（无 2FA 的号）。
+func parseLoginFormat(line string) (email, pass, totp string, ok bool) {
+	parts := strings.Split(line, "----")
+	if len(parts) < 2 {
+		return "", "", "", false
+	}
+	email = strings.TrimSpace(parts[0])
+	pass = strings.TrimSpace(parts[1])
+	if len(parts) >= 3 {
+		totp = strings.TrimSpace(parts[2])
+	}
+	if !strings.Contains(email, "@") || pass == "" {
+		return "", "", "", false
+	}
+	return email, pass, totp, true
 }
 
 func (s *AccountSvc) Update(d dto.AccountUpdateDto) error {

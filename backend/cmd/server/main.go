@@ -10,6 +10,7 @@ import (
 
 	"github.com/cyi-cc/fun"
 
+	"github.com/cyi-cc/vivid2api/backend/internal/browserx"
 	"github.com/cyi-cc/vivid2api/backend/internal/config"
 	"github.com/cyi-cc/vivid2api/backend/internal/handler"
 	"github.com/cyi-cc/vivid2api/backend/internal/platform"
@@ -96,6 +97,14 @@ func main() {
 	// AI Studio 巡检:limited 号过太平洋零点探测恢复;normal 号定时 cookie 续期
 	go service.RunAIStudioMaintenance(context.Background(), db.Q, cfg.DataSecret)
 
+	// 无头浏览器（rod）：启动即准备 Chromium；缺失则拒绝账号导入/模型测试。
+	browserx.Configure(
+		envOr("CAPMONSTER_EXT_DIR", "/root/capext"),
+		envOr("FLOW_CAPMONSTER_KEY", os.Getenv("CAPMONSTER_KEY")),
+		envOr("FLOW_PROXY", ""),
+	)
+	browserx.EnsureAsync()
+
 	addr := ":" + cfg.Port
 	log.Printf("server starting on %s", addr)
 	go f.StartOn(addr)
@@ -109,4 +118,11 @@ func main() {
 	if err := f.Shutdown(ctx); err != nil {
 		log.Printf("shutdown: %v", err)
 	}
+}
+
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
 }

@@ -66,12 +66,21 @@ func (s *ModelSvc) Test(d dto.ModelTestDto) (dto.ModelTestView, error) {
 		return dto.ModelTestView{}, err
 	}
 	imageCall := kind != "text"
+	// Flow（Veo）视频只看 Flow 积分，不受 AI Studio 限额影响
+	isFlowVideo := flow.IsSupportedModel(m.UpstreamModel) || flow.IsSupportedModel(m.PublicName)
 	candidates := make([]store.ProviderAccount, 0, 3)
 	for _, a := range accounts {
 		if a.RunningCount >= a.Concurrency {
 			continue
 		}
-		if imageCall && a.QuotaRemaining != nil && *a.QuotaRemaining <= 0 {
+		if isFlowVideo {
+			if a.Provider != "aistudio" {
+				continue
+			}
+			if a.QuotaRemaining != nil && *a.QuotaRemaining <= 0 {
+				continue
+			}
+		} else if imageCall && a.QuotaRemaining != nil && *a.QuotaRemaining <= 0 {
 			continue
 		}
 		candidates = append(candidates, a)
