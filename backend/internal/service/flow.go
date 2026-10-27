@@ -271,7 +271,15 @@ func flowDirectVideo(ctx context.Context, q *store.Queries, accountID int64, coo
 	}
 	// 提交走 upstream_proxy（住宅出口）：数据中心直连会被判 UNUSUAL_ACTIVITY。
 	proxy, _ := ResolveUpstreamProxy(ctx, q)
-	captcha := flow.NewCapMonster(captchaKey, "")
+	// 打码：优先 YesCaptcha，并把同一条代理交给它，保证 token 与请求同出口 IP。
+	var solver flow.CaptchaSolver
+	if yesKey := settingValue(ctx, q, "flow_yescaptcha_key", "YESCAPTCHA_KEY", ""); yesKey != "" {
+		yes := flow.NewYesCaptcha(yesKey)
+		yes.Proxy = settingValue(ctx, q, "flow_captcha_proxy", "FLOW_CAPTCHA_PROXY", proxy)
+		solver = yes
+	} else {
+		solver = flow.NewCapMonster(captchaKey, "")
+	}
 	aspect := "LANDSCAPE"
 	if strings.TrimSpace(ratio) == "9:16" {
 		aspect = "PORTRAIT"
@@ -279,7 +287,7 @@ func flowDirectVideo(ctx context.Context, q *store.Queries, accountID int64, coo
 	data, mime, err := flow.Generate(ctx, flow.DirectRequest{
 		Cookie: flowCookieHeader(cookie, "https://flow.google.com/"),
 		Email:  email, Model: model, Prompt: prompt,
-		Aspect: aspect, Duration: int(duration), Captcha: captcha, Proxy: proxy,
+		Aspect: aspect, Duration: int(duration), Captcha: solver, Proxy: proxy,
 	})
 	if err != nil {
 		return nil, "", err
