@@ -32,8 +32,8 @@ const emit = defineEmits(['close'])
 </script>
 
 <style scoped>
-.modal-mask { position: fixed; inset: 0; z-index: 90; background: rgba(0, 0, 0, 0.3); display: grid; place-items: start center; overflow-y: auto; padding: 40px 16px; }
-.modal { width: min(520px, 100%); padding: 22px; border-radius: 18px; background: var(--surface); border: 1px solid var(--surface-3); box-shadow: var(--shadow-lg); }
+.modal-mask { position: fixed; inset: 0; z-index: 90; background: rgba(36, 33, 67, 0.32); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); display: grid; place-items: start center; overflow-y: auto; padding: 40px 16px; }
+.modal { width: min(520px, 100%); padding: 22px; border-radius: 22px; background: rgba(255,255,255,0.72); border: 1px solid var(--glass-border); backdrop-filter: blur(24px) saturate(170%); -webkit-backdrop-filter: blur(24px) saturate(170%); box-shadow: var(--glass-shadow); }
 .modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
 .modal-head h2 { font-size: 16px; font-weight: 800; color: var(--fg); }
 .modal-close { width: 30px; height: 30px; border: none; border-radius: 8px; background: var(--surface-2); color: var(--fg-3); display: grid; place-items: center; cursor: pointer; }

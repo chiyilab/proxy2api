@@ -99,9 +99,9 @@ const pages = computed(() => {
   color: var(--fg);
 }
 .page-btn.active {
-  color: #f5f3ef;
+  color: #fff;
   background: var(--grad-ink);
-  box-shadow: 0 2px 8px rgba(23, 21, 17, 0.25);
+  box-shadow: 0 2px 8px rgba(85, 96, 232, 0.35);
 }
 .page-btn:disabled {
   opacity: 0.35;

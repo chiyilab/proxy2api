@@ -240,12 +240,12 @@ onMounted(async () => {
 .key-btn {
   display: inline-flex; align-items: center; gap: 6px;
   padding: 8px 16px; border: none; border-radius: 10px;
-  color: #f5f3ef; background: var(--grad-ink);
+  color: #fff; background: var(--grad-ink);
   font-family: inherit; font-size: 13px; font-weight: 700; cursor: pointer;
-  box-shadow: 0 1px 3px rgba(23, 21, 17, 0.25);
+  box-shadow: 0 1px 3px rgba(85, 96, 232, 0.35);
   transition: transform 0.15s ease, box-shadow 0.15s ease; flex-shrink: 0;
 }
-.key-btn:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 4px 14px rgba(23, 21, 17, 0.3); }
+.key-btn:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 4px 14px rgba(85, 96, 232, 0.42); }
 .key-btn.ghost { background: var(--surface); color: var(--fg-2); border: 1px solid var(--hairline); box-shadow: none; }
 .key-btn.ghost:hover:not(:disabled) { border-color: var(--hairline-2); color: var(--fg); transform: none; box-shadow: none; }
 .key-btn:disabled { opacity: 0.55; cursor: not-allowed; }
