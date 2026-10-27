@@ -62,16 +62,25 @@ func OpenAICredentialExpiry(cred string) time.Time {
 
 // parseOpenAIFormat 解析「账号----密码----2FA----accesstoken」。
 // 2FA / accesstoken 允许为空。
+// 从右往左识别 token / 2FA，这样密码里带 "----" 也能正确解析。
 func parseOpenAIFormat(line string) (email, pass, totp, token string, ok bool) {
-	parts := strings.Split(line, "----")
+	parts := strings.Split(strings.TrimSpace(line), "----")
 	if len(parts) < 4 {
 		return "", "", "", "", false
 	}
-	email = strings.TrimSpace(parts[0])
-	pass = strings.TrimSpace(parts[1])
-	totp = strings.TrimSpace(parts[2])
-	token = strings.TrimSpace(parts[3])
+	clean := make([]string, 0, len(parts))
+	for _, p := range parts {
+		clean = append(clean, strings.TrimSpace(p))
+	}
+	token = clean[len(clean)-1]
+	totp = clean[len(clean)-2]
+	email = clean[0]
+	pass = strings.Join(clean[1:len(clean)-2], "----")
 	if !strings.Contains(email, "@") || pass == "" {
+		return "", "", "", "", false
+	}
+	// token 必须是 JWT 或空
+	if token != "" && strings.Count(token, ".") != 2 {
 		return "", "", "", "", false
 	}
 	return email, pass, totp, token, true

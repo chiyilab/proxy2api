@@ -283,7 +283,12 @@ func (s *AccountSvc) Add(d dto.AccountAddDto) (dto.AccountAddView, error) {
 			if pendingExp != nil {
 				_ = s.DB.Q.SetAccountTokenExpiry(ctx, newest.ID, *pendingExp, cipher)
 			}
-			go probeAccount(s.DB.Q, s.Cfg.DataSecret, newest.ID, cred, "", d.Provider)
+			// 探测要拿纯 token（信封 JSON 会被上游判 401）
+			probeCred := cred
+			if d.Provider == "openai" {
+				probeCred = OpenAIAccessToken(cred)
+			}
+			go probeAccount(s.DB.Q, s.Cfg.DataSecret, newest.ID, probeCred, "", d.Provider)
 		}
 	}
 	if created == nil {
@@ -420,6 +425,15 @@ func probeAccount(q *store.Queries, secret string, id int64, cred, proxy, provid
 func ptr[T any](v T) *T { return &v }
 
 // DecryptAccount 解密账号凭据明文（仅调度/转发内部使用）。
+// OpenAI 登录型凭据是 JSON 信封，这里统一还原成 accessToken，
+// 否则探测/配额/测试/生成都会把整段 JSON 当 token 发给上游（401）。
 func DecryptAccount(secret string, a store.ProviderAccount) (string, error) {
-	return DecryptKey(secret, a.Credential)
+	plain, err := DecryptKey(secret, a.Credential)
+	if err != nil {
+		return "", err
+	}
+	if a.Provider == "openai" {
+		return OpenAIAccessToken(plain), nil
+	}
+	return plain, nil
 }
