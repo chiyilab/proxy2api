@@ -22,6 +22,9 @@ func main() {
 	if len(os.Args) > 4 {
 		out = os.Args[4]
 	}
+	// 让登录流程能把 EZCaptcha key 写进 cloak 里加载的扩展
+	browserx.Configure("", os.Getenv("EZCAPTCHA_KEY"), "")
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 

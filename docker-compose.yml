@@ -52,7 +52,7 @@ services:
     volumes:
       # sqlite 持久化：号池凭据/设置/日志全在里面，容器重建不丢
       - app-data:/data
-      # 内置 CapMonster 扩展解到这里， cloak 容器只读挂载
+      # 内置 EZCaptcha 扩展解到这里， cloak 容器只读挂载
       - cloak-ext:/app-ext
     networks:
       - dokploy-network
@@ -75,14 +75,14 @@ services:
     image: cloakhq/cloakbrowser
     command: >
       cloakserve --headless=false --idle-timeout=600
-      --load-extension=/ext/capext
-      --disable-extensions-except=/ext/capext
+      --load-extension=/ext/ezcap
+      --disable-extensions-except=/ext/ezcap
     restart: unless-stopped
     expose:
       - "9222"
     volumes:
       - cloak-profile:/profile
-      # 2api 启动时把内置 CapMonster 扩展解到这个卷，cloak 从这里加载
+      # 2api 启动时把内置 EZCaptcha 扩展解到这个卷，cloak 从这里加载
       - cloak-ext:/ext:ro
     environment:
       CLOAKBROWSER_SUPPRESS_FONT_WARNING: "1"

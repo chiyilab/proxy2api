@@ -98,15 +98,16 @@ func main() {
 	go service.RunAIStudioMaintenance(context.Background(), db.Q, cfg.DataSecret)
 
 	// 无头浏览器（rod）：启动即准备 Chromium；缺失则拒绝账号导入/模型测试。
-	// 打码统一走 EZCaptcha（服务端 API），浏览器里不再装打码扩展。
+	// 出片打码走 EZCaptcha 服务端 API；登录偶发的 reCAPTCHA 用 cloak 里加载的
+	// EZCaptcha 扩展，key 由 ConfigureCloakExtension 写进扩展 storage。
 	browserx.Configure(
 		envOr("CAPMONSTER_EXT_DIR", ""),
-		"",
+		envOr("EZCAPTCHA_KEY", ""),
 		envOr("FLOW_PROXY", ""),
 	)
 	browserx.EnsureAsync()
-	// 把内置 CapMonster 扩展解到共享卷：cloakbrowser 容器从这里
-	// --load-extension 加载，个别账号登录弹 reCAPTCHA 时可用它打码。
+	// 把内置 EZCaptcha 扩展解到共享卷：cloakbrowser 容器从这里
+	// --load-extension 加载，登录弹 reCAPTCHA 时由扩展打码。
 	if shareDir := envOr("FLOW_EXT_SHARE_DIR", "/app-ext"); shareDir != "" {
 		if p, err := browserx.ExtractExtTo(shareDir); err != nil {
 			log.Printf("ext share: %v", err)

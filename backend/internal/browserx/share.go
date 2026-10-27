@@ -10,21 +10,20 @@ import (
 	"strings"
 )
 
-// 内置的 CapMonster Cloud 扩展（tar.gz），用于：
-//   - 本地 Chromium 路径：直接加载
-//   - CloakBrowser 路径：解到共享卷，由 cloak 容器 --load-extension 加载
+// 内置浏览器扩展（tar.gz）：EZCaptcha 打码扩展，用于登录时偶发的 reCAPTCHA。
+// CloakBrowser 路径：解到共享卷，由 cloak 容器 --load-extension 加载。
 //
-//go:embed assets/capext.tgz
+//go:embed assets/ezcap.tgz
 var extAssets embed.FS
 
-// ExtractExtTo 把内置扩展解压到 dir/capext（已存在则跳过），返回扩展目录。
+// ExtractExtTo 把内置 EZCaptcha 扩展解压到 dir/ezcap（已存在则跳过），返回扩展目录。
 // 供容器启动时写入共享卷，让外部浏览器（CloakBrowser）也能加载。
 func ExtractExtTo(dir string) (string, error) {
-	target := filepath.Join(dir, "capext")
+	target := filepath.Join(dir, "ezcap")
 	if _, err := os.Stat(filepath.Join(target, "manifest.json")); err == nil {
 		return target, nil
 	}
-	raw, err := extAssets.ReadFile("assets/capext.tgz")
+	raw, err := extAssets.ReadFile("assets/ezcap.tgz")
 	if err != nil {
 		return "", err
 	}

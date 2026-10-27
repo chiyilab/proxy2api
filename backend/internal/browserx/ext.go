@@ -14,10 +14,10 @@ import (
 	"sync"
 )
 
-// CapMonster Cloud 扩展打包进二进制：运行时解包到缓存目录再交给 Chrome 加载，
+// EZCaptcha 扩展打包进二进制：运行时解包到缓存目录再交给 Chrome 加载，
 // 这样部署时不需要额外文件（CAPMONSTER_EXT_DIR 可覆盖）。
 //
-//go:embed assets/capext.tgz
+//go:embed assets/ezcap.tgz
 var extFS embed.FS
 
 var (
@@ -29,7 +29,7 @@ var (
 // EmbeddedExtDir 解包内置扩展到缓存目录并返回路径。
 func EmbeddedExtDir() (string, error) {
 	extOnce.Do(func() {
-		raw, err := extFS.ReadFile("assets/capext.tgz")
+		raw, err := extFS.ReadFile("assets/ezcap.tgz")
 		if err != nil {
 			extErr = err
 			return
@@ -38,7 +38,7 @@ func EmbeddedExtDir() (string, error) {
 		base := filepath.Join(os.TempDir(), "vivid2api-ext-"+hex.EncodeToString(sum[:6]))
 		marker := filepath.Join(base, ".ok")
 		if _, err := os.Stat(marker); err == nil {
-			extPath = filepath.Join(base, "capext")
+			extPath = filepath.Join(base, "ezcap")
 			return
 		}
 		if err := os.MkdirAll(base, 0o755); err != nil {
@@ -50,7 +50,7 @@ func EmbeddedExtDir() (string, error) {
 			return
 		}
 		_ = os.WriteFile(marker, []byte("ok"), 0o644)
-		dir := filepath.Join(base, "capext")
+		dir := filepath.Join(base, "ezcap")
 		if _, statErr := os.Stat(filepath.Join(dir, "manifest.json")); statErr != nil {
 			extErr = fmt.Errorf("browserx: 内置扩展解包异常: %w", statErr)
 			return
