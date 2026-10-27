@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -44,6 +46,15 @@ func Generate(ctx context.Context, req DirectRequest) ([]byte, string, error) {
 			return nil, "", err
 		}
 	}
+	// 项目 id 必须落盘：出问题时可以用它单独回查/续轮询，不必重新提交
+	if os.Getenv("FLOW_POLL_DEBUG") == "1" {
+		dir := os.Getenv("FLOW_POLL_DEBUG_DIR")
+		if dir == "" {
+			dir = os.TempDir()
+		}
+		_ = os.WriteFile(filepath.Join(dir, "_project.txt"), []byte(projectID), 0o644)
+	}
+	fmt.Printf("project=%s\n", projectID)
 	modelKey, err := flowModelKey(req.Model, req.Duration)
 	if err != nil {
 		return nil, "", err

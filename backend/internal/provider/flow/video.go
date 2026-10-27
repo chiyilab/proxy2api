@@ -66,12 +66,19 @@ func (c *ProtoClient) PollVideo(ctx context.Context, projectID string, operation
 	}
 	// 引擎的轮询参数是“每个 operation id 各自包一层”：[[id1],[id2]]，
 	// 扁平数组会被服务端判 [3]。
-	opLists := make([][]string, 0, len(operationIDs))
+	ready := make([]string, 0, len(operationIDs))
 	for _, id := range operationIDs {
-		opLists = append(opLists, []string{id})
+		ready = append(ready, id)
 	}
-	arg := []any{nil, nil, opLists}
-	deadline := time.Now().Add(10 * time.Minute)
+	buildArg := func(ids []string) []any {
+		lists := make([][]string, 0, len(ids))
+		for _, id := range ids {
+			lists = append(lists, []string{id})
+		}
+		return []any{nil, nil, lists}
+	}
+	arg := buildArg(ready)
+	deadline := time.Now().Add(20 * time.Minute)
 	for i := 0; time.Now().Before(deadline); i++ {
 		resp, err := c.CallRPC(ctx, info, "/project/"+projectID, "jwpduf", arg)
 		if err != nil {
@@ -87,6 +94,31 @@ func (c *ProtoClient) PollVideo(ctx context.Context, projectID string, operation
 		}
 		if url := reVideoURL.FindString(resp); url != "" {
 			return strings.ReplaceAll(url, `\/`, `/`), nil
+		}
+		// 提交响应里会有多个 UUID，其中只有 media id 有效；把返回
+		// “Media not found” 的 id 剔除，后面只轮询真正存在的那些。
+		if strings.Contains(resp, "Media not found") && len(ready) > 1 {
+			kept := make([]string, 0, len(ready))
+			for _, id := range ready {
+				marker := fmt.Sprintf("\"%s\"", id)
+				idx := strings.Index(resp, marker)
+				if idx < 0 {
+					kept = append(kept, id)
+					continue
+				}
+				tail := resp[idx:]
+				if cut := strings.Index(tail, "\"generic\""); cut > 0 {
+					tail = tail[:cut]
+				}
+				if strings.Contains(tail, "Media not found") {
+					continue
+				}
+				kept = append(kept, id)
+			}
+			if len(kept) > 0 && len(kept) < len(ready) {
+				ready = kept
+				arg = buildArg(ready)
+			}
 		}
 		select {
 		case <-ctx.Done():
