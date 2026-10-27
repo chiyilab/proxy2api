@@ -220,25 +220,48 @@ func loginOnPage(page *rod.Page, email, password, secret string) (string, error)
 		return "", fmt.Errorf("browser: 登录未完成（停在 %s；可能要求短信/手机验证，本方案只支持 TOTP）", finalURL)
 	}
 
-	// 优先取当前页面（独立 context）的 cookie；拿不到再退回浏览器级
-	var parts []string
-	if got, cerr := (proto.NetworkGetCookies{}).Call(page); cerr == nil && len(got.Cookies) > 0 {
-		for _, c := range got.Cookies {
-			if c.Value == "" {
+	// 合并两处 cookie：
+	//   Network.getCookies       —— 当前页面（flow.google.com）
+	//   Network.getAllCookies    —— 整个浏览器上下文（含 .google.com 的 SAPISID 系列）
+	// 只取页面那份会缺 SAPISID，导致后端识别不出是 Google 凭据。
+	jar := map[string]string{}
+	add := func(list []*proto.NetworkCookie) {
+		for _, c := range list {
+			if c == nil || c.Value == "" || c.Name == "" {
 				continue
 			}
-			parts = append(parts, c.Name+"="+c.Value)
+			if _, ok := jar[c.Name]; !ok {
+				jar[c.Name] = c.Value
+			}
 		}
 	}
-	cookies, err := page.Browser().GetCookies()
-	if err != nil && len(parts) == 0 {
-		return "", err
+	if got, cerr := (proto.NetworkGetCookies{}).Call(page); cerr == nil {
+		add(got.Cookies)
+	}
+	if all, aerr := (proto.NetworkGetAllCookies{}).Call(page); aerr == nil {
+		add(all.Cookies)
+	}
+	if len(jar) == 0 {
+		if bc, berr := page.Browser().GetCookies(); berr == nil {
+			for _, c := range bc {
+				if c.Value != "" && jar[c.Name] == "" {
+					jar[c.Name] = c.Value
+				}
+			}
+		}
+	}
+	parts := make([]string, 0, len(jar))
+	for k, v := range jar {
+		parts = append(parts, k+"="+v)
 	}
 	header := strings.Join(parts, ";")
 	if !strings.Contains(header, "OSID=") {
-		return "", fmt.Errorf("browser: 未拿到 OSID（cookie %d 条），Flow 会话无效", len(cookies))
+		return "", fmt.Errorf("browser: 未拿到 OSID（cookie %d 条），Flow 会话无效", len(jar))
 	}
-	log.Printf("[browser] 登录成功 cookie=%d", len(cookies))
+	if !strings.Contains(header, "SAPISID=") && !strings.Contains(header, "__Secure-1PAPISID=") {
+		return "", fmt.Errorf("browser: 缺少 SAPISID（cookie %d 条），无法作为 Google 凭据入库", len(jar))
+	}
+	log.Printf("[browser] 登录成功 cookie=%d", len(jar))
 	return header, nil
 }
 
