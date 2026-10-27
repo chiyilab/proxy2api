@@ -42,10 +42,14 @@ func LoginTOTP(ctx context.Context, email, password, secret string) (cookie stri
 		if cerr := browser.Connect(); cerr != nil {
 			return "", fmt.Errorf("browser: CDP 初始化失败: %w", cerr)
 		}
-		page, perr := browser.Page(proto.TargetCreateTarget{URL: "about:blank"})
+		// 每次登录用独立 browser context：避免复用上一次已登录的会话
+		// （否则访问 signin 会被直接跳到 myaccount，找不到输入框），
+		// 同时多账号之间不会串 cookie。
+		page, cleanup, perr := newIsolatedPage(ctx, browser)
 		if perr != nil {
 			return "", perr
 		}
+		defer cleanup()
 		return loginOnPage(page.Context(ctx).Timeout(4*time.Minute), email, password, secret)
 	}
 
@@ -123,13 +127,14 @@ func loginOnPage(page *rod.Page, email, password, secret string) (string, error)
 	safeWaitLoad(page)
 	time.Sleep(3 * time.Second)
 
-	if el, e := page.Element("#identifierId"); e == nil && el != nil {
+	if el := waitElement(page, "#identifierId", 20*time.Second); el != nil {
 		_ = el.Input(email)
-		if btn, e2 := page.Element("#identifierNext"); e2 == nil && btn != nil {
+		if btn := waitElement(page, "#identifierNext", 8*time.Second); btn != nil {
 			_ = btn.Click(proto.InputMouseButtonLeft, 1)
 		}
+		log.Printf("[browser] 已填邮箱")
 	} else {
-		log.Printf("[browser] 未找到邮箱输入框: %v", e)
+		log.Printf("[browser] 未找到邮箱输入框（当前 %s）", safeURL(page))
 	}
 
 	// 等打码通过（本地扩展 / CloakBrowser 自身），最多 2 分钟
@@ -150,13 +155,24 @@ func loginOnPage(page *rod.Page, email, password, secret string) (string, error)
 		time.Sleep(3 * time.Second)
 	}
 
-	// 密码
-	if pw, e := page.Element(`input[type="password"]`); e == nil && pw != nil {
+	// 密码：页面可能还在渲染，等输入框出现（最多 20 秒）
+	if pw := waitElement(page, `input[type="password"]`, 20*time.Second); pw != nil {
 		_ = pw.Input(password)
-		if btn, e2 := page.Element("#passwordNext"); e2 == nil && btn != nil {
+		log.Printf("[browser] 已填密码")
+		if btn := waitElement(page, "#passwordNext", 8*time.Second); btn != nil {
 			_ = btn.Click(proto.InputMouseButtonLeft, 1)
 		}
-		time.Sleep(6 * time.Second)
+		// 等 URL 离开密码页（最多 30 秒），而不是死等 6 秒
+		prev := safeURL(page)
+		for i := 0; i < 15; i++ {
+			time.Sleep(2 * time.Second)
+			cur := safeURL(page)
+			if cur != prev && !strings.Contains(cur, "challenge/pwd") {
+				break
+			}
+			prev = cur
+		}
+		log.Printf("[browser] 密码后 url=%s", safeURL(page))
 	} else {
 		log.Printf("[browser] 无密码框（当前 %s）", safeURL(page))
 	}
@@ -199,16 +215,19 @@ func loginOnPage(page *rod.Page, email, password, secret string) (string, error)
 		return "", fmt.Errorf("browser: 登录未完成（停在 %s；可能要求短信/手机验证，本方案只支持 TOTP）", finalURL)
 	}
 
-	cookies, err := page.Browser().GetCookies()
-	if err != nil {
-		return "", err
-	}
-	parts := make([]string, 0, len(cookies))
-	for _, c := range cookies {
-		if c.Value == "" {
-			continue
+	// 优先取当前页面（独立 context）的 cookie；拿不到再退回浏览器级
+	var parts []string
+	if got, cerr := (proto.NetworkGetCookies{}).Call(page); cerr == nil && len(got.Cookies) > 0 {
+		for _, c := range got.Cookies {
+			if c.Value == "" {
+				continue
+			}
+			parts = append(parts, c.Name+"="+c.Value)
 		}
-		parts = append(parts, c.Name+"="+c.Value)
+	}
+	cookies, err := page.Browser().GetCookies()
+	if err != nil && len(parts) == 0 {
+		return "", err
 	}
 	header := strings.Join(parts, ";")
 	if !strings.Contains(header, "OSID=") {
