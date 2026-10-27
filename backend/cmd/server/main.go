@@ -105,6 +105,19 @@ func main() {
 		envOr("FLOW_PROXY", ""),
 	)
 	browserx.EnsureAsync()
+	// 设置页里存过的 CapMonster key 优先于环境变量
+	if v, err := db.Q.GetSetting(context.Background(), "flow_captcha_key"); err == nil && v.Value != "" {
+		browserx.SetExtKey(v.Value)
+	}
+	// 把内置 CapMonster 扩展解到共享卷：cloakbrowser 容器从这里
+	// --load-extension 加载，个别账号登录弹 reCAPTCHA 时可用它打码。
+	if shareDir := envOr("FLOW_EXT_SHARE_DIR", "/app-ext"); shareDir != "" {
+		if p, err := browserx.ExtractExtTo(shareDir); err != nil {
+			log.Printf("ext share: %v", err)
+		} else {
+			log.Printf("ext shared at %s", p)
+		}
+	}
 	// OpenAI 登录型账号：accessToken 到期前 30 分钟自动重新登录
 	go service.RunOpenAITokenRefresh(context.Background(), db, cfg.DataSecret)
 

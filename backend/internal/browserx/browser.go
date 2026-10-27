@@ -141,3 +141,10 @@ func TOTP(secret string, now time.Time) (string, error) {
 	code := (uint32(sum[off]&0x7f)<<24 | uint32(sum[off+1])<<16 | uint32(sum[off+2])<<8 | uint32(sum[off+3])) % 1000000
 	return fmt.Sprintf("%06d", code), nil
 }
+
+// SetExtKey 更新 CapMonster key（设置页保存后调用），下次登录会写进扩展。
+func SetExtKey(key string) {
+	Default.mu.Lock()
+	Default.extKey = key
+	Default.mu.Unlock()
+}

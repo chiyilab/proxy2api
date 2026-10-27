@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cyi-cc/vivid2api/backend/internal/browserx"
 	"github.com/cyi-cc/vivid2api/backend/internal/dto"
 	"github.com/cyi-cc/vivid2api/backend/internal/platform"
 	"github.com/cyi-cc/vivid2api/backend/internal/provider/aistudio"
@@ -137,6 +138,9 @@ func (s *FlowSvc) SaveConfig(d dto.FlowConfigDto) (dto.FlowConfigView, error) {
 	url, key, ck, admin, passwd := flowConfig(ctx, s.DB.Q)
 	view := dto.FlowConfigView{EngineURL: url, EngineKey: maskSecret(key), CaptchaKey: maskSecret(ck), EngineAdmin: admin}
 	if ck != "" {
+		// 更新内存里的 key，并立即推到 CloakBrowser 里的 CapMonster 扩展
+		browserx.SetExtKey(ck)
+		browserx.PushExtKeyToCloakAsync(ck)
 		if err := pushCaptchaConfig(ctx, url, admin, passwd, ck); err == nil {
 			view.CaptchaPushed = true
 		}

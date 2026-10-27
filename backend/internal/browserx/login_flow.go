@@ -42,6 +42,11 @@ func LoginTOTP(ctx context.Context, email, password, secret string) (cookie stri
 		if cerr := browser.Connect(); cerr != nil {
 			return "", fmt.Errorf("browser: CDP 初始化失败: %w", cerr)
 		}
+		// 个别账号登录会弹 reCAPTCHA：把 key 写进 cloak 里加载的 CapMonster 扩展
+		Default.mu.Lock()
+		extKey := Default.extKey
+		Default.mu.Unlock()
+		ConfigureCloakExtension(browser, extKey)
 		// 每次登录用独立 browser context：避免复用上一次已登录的会话
 		// （否则访问 signin 会被直接跳到 myaccount，找不到输入框），
 		// 同时多账号之间不会串 cookie。
