@@ -25,7 +25,8 @@ import (
 const (
 	settingFlowEngineURL  = "flow_engine_url"
 	settingFlowEngineKey  = "flow_engine_key"
-	settingFlowCaptchaKey = "flow_captcha_key"
+	// 打码服务换成 EZCaptcha（CapMonster 已下线）
+	settingFlowCaptchaKey = "flow_ezcaptcha_key"
 	settingFlowEngineUser = "flow_engine_admin"
 	settingFlowEnginePass = "flow_engine_password"
 
@@ -58,7 +59,7 @@ func putSetting(ctx context.Context, q *store.Queries, key, value string) error 
 func flowConfig(ctx context.Context, q *store.Queries) (engineURL, engineKey, captchaKey, admin, passwd string) {
 	engineURL = settingValue(ctx, q, settingFlowEngineURL, "FLOW_ENGINE_URL", defaultFlowEngineURL)
 	engineKey = settingValue(ctx, q, settingFlowEngineKey, "FLOW_ENGINE_KEY", defaultFlowEngineKey)
-	captchaKey = settingValue(ctx, q, settingFlowCaptchaKey, "FLOW_CAPMONSTER_KEY", "")
+	captchaKey = settingValue(ctx, q, settingFlowCaptchaKey, "EZCAPTCHA_KEY", "")
 	admin = settingValue(ctx, q, settingFlowEngineUser, "", "admin")
 	passwd = settingValue(ctx, q, settingFlowEnginePass, "", "admin")
 	return
@@ -93,16 +94,15 @@ func (s *FlowSvc) Config() (dto.FlowConfigView, error) {
 	return view, nil
 }
 
-// Balance 查询打码服务余额（CapMonster，USD）。
+// Balance 查询打码服务余额（EZCaptcha，USD）。
 func (s *FlowSvc) Balance() (dto.FlowBalanceView, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	_, _, ck, _, _ := flowConfig(ctx, s.DB.Q)
 	if strings.TrimSpace(ck) == "" {
-		return dto.FlowBalanceView{OK: false, Msg: "未配置 CapMonster Key"}, nil
+		return dto.FlowBalanceView{OK: false, Msg: "未配置 EZCaptcha Key"}, nil
 	}
-	cm := flow.NewCapMonster(ck, "")
-	bal, err := cm.Balance(ctx)
+	bal, err := flow.NewEZCaptcha(ck).Balance(ctx)
 	if err != nil {
 		return dto.FlowBalanceView{OK: false, Msg: err.Error()}, nil
 	}
@@ -298,30 +298,18 @@ func FlowVideo(ctx context.Context, q *store.Queries, accountID int64, cookie, e
 
 // flowDirectVideo 纯 Go 直连出片：不依赖 flow2api 引擎。
 func flowDirectVideo(ctx context.Context, q *store.Queries, accountID int64, cookie, email, model, prompt string, duration int64, ratio string) ([]byte, string, error) {
-	_, _, captchaKey, _, _ := flowConfig(ctx, q)
-	// 打码服务：EZCaptcha → YesCaptcha → CapMonster，任一有 key 即可用。
-	ezKey := settingValue(ctx, q, "flow_ezcaptcha_key", "EZCAPTCHA_KEY", "")
-	yesKey := settingValue(ctx, q, "flow_yescaptcha_key", "YESCAPTCHA_KEY", "")
-	if captchaKey == "" && yesKey == "" && ezKey == "" {
-		return nil, "", errors.New("flow: 未配置打码 key（EZCaptcha / YesCaptcha / CapMonster 任一）")
+	// 打码统一走 EZCaptcha（CapMonster 已下线）。
+	ezKey := settingValue(ctx, q, settingFlowCaptchaKey, "EZCAPTCHA_KEY", "")
+	if strings.TrimSpace(ezKey) == "" {
+		return nil, "", errors.New("flow: 未配置 EZCaptcha key")
 	}
 	// 提交走 upstream_proxy（住宅出口）：数据中心直连会被判 UNUSUAL_ACTIVITY。
 	proxy, _ := ResolveUpstreamProxy(ctx, q)
 	// 打码：同一条代理交给打码服务，保证 token 与请求同出口 IP。
-	var solver flow.CaptchaSolver
 	captchaProxy := settingValue(ctx, q, "flow_captcha_proxy", "FLOW_CAPTCHA_PROXY", proxy)
-	switch {
-	case ezKey != "":
-		ez := flow.NewEZCaptcha(ezKey)
-		ez.Proxy = captchaProxy
-		solver = ez
-	case yesKey != "":
-		yes := flow.NewYesCaptcha(yesKey)
-		yes.Proxy = captchaProxy
-		solver = yes
-	default:
-		solver = flow.NewCapMonster(captchaKey, "")
-	}
+	ez := flow.NewEZCaptcha(ezKey)
+	ez.Proxy = captchaProxy
+	var solver flow.CaptchaSolver = ez
 	aspect := "LANDSCAPE"
 	if strings.TrimSpace(ratio) == "9:16" {
 		aspect = "PORTRAIT"

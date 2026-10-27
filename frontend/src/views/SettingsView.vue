@@ -18,11 +18,11 @@ const proxyTesting = ref(false)
 const proxyMsg = ref<{ ok: boolean; text: string } | null>(null)
 const proxyTest = ref<ProxyTest | null>(null)
 
-// ---- 打码配置（Google 视频 / CapMonster）----
+// ---- 打码配置（Google 视频 / EZCaptcha）----
 const flowCfg = ref({ engineUrl: '', engineKey: '', captchaKey: '', engineAdmin: '' })
 const flowBusy = ref(false)
 const flowMsg = ref<{ ok: boolean; text: string } | null>(null)
-// CapMonster 余额（后端以字符串返回，fun 不支持 float64）
+// EZCaptcha 余额（后端以字符串返回，fun 不支持 float64）
 const capBalance = ref<string>('')
 const capBusy = ref(false)
 
@@ -219,12 +219,12 @@ onMounted(load)
         <div class="panel-head">
           <div>
             <div class="panel-title">打码配置</div>
-            <div class="panel-sub">Google 视频 · reCAPTCHA 打码走 CapMonster</div>
+            <div class="panel-sub">Google 视频 · reCAPTCHA 打码走 EZCaptcha</div>
           </div>
         </div>
         <div class="panel-body">
           <div class="field">
-            <span>CapMonster Key</span>
+            <span>EZCaptcha Key</span>
             <input v-model="flowCfg.captchaKey" type="password" placeholder="打码 API key" />
           </div>
           <div class="info-row">

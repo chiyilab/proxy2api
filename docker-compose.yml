@@ -44,8 +44,6 @@ services:
       LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-3}
       # Flow（Google Veo）直连出视频：不依赖 flow2api 引擎
       FLOW_DIRECT: "1"
-      # CapMonster 打码 key（系统设置里也可改，环境变量作为默认值）
-      FLOW_CAPMONSTER_KEY: "9e1e8c151b97520c61887fd754d233e9"
       # EZCaptcha 打码 key（有值则优先于 YesCaptcha / CapMonster）
       EZCAPTCHA_KEY: "a0c3a410f7d94b13bc58cfa08f2f6ec6025159"
       # 登录用 CloakBrowser（源码级指纹补丁的 Chromium）：普通 Chromium 会被

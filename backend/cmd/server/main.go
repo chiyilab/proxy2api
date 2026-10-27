@@ -98,17 +98,13 @@ func main() {
 	go service.RunAIStudioMaintenance(context.Background(), db.Q, cfg.DataSecret)
 
 	// 无头浏览器（rod）：启动即准备 Chromium；缺失则拒绝账号导入/模型测试。
-	// 打码扩展默认用二进制内置的 CapMonster（CAPMONSTER_EXT_DIR 可覆盖）。
+	// 打码统一走 EZCaptcha（服务端 API），浏览器里不再装打码扩展。
 	browserx.Configure(
 		envOr("CAPMONSTER_EXT_DIR", ""),
-		envOr("FLOW_CAPMONSTER_KEY", os.Getenv("CAPMONSTER_KEY")),
+		"",
 		envOr("FLOW_PROXY", ""),
 	)
 	browserx.EnsureAsync()
-	// 设置页里存过的 CapMonster key 优先于环境变量
-	if v, err := db.Q.GetSetting(context.Background(), "flow_captcha_key"); err == nil && v.Value != "" {
-		browserx.SetExtKey(v.Value)
-	}
 	// 把内置 CapMonster 扩展解到共享卷：cloakbrowser 容器从这里
 	// --load-extension 加载，个别账号登录弹 reCAPTCHA 时可用它打码。
 	if shareDir := envOr("FLOW_EXT_SHARE_DIR", "/app-ext"); shareDir != "" {
