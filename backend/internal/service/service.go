@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -371,6 +372,12 @@ func (s *ChannelSvc) ImportModels(d dto.ImportChannelModelsDto) error {
 		return errNotFound
 	}
 	for _, m := range d.Models {
+		// 时长模式只接受 options / range（fixed 已废弃，固定时长用 options+单值）。
+		if m.Duration != nil {
+			if err := normalizeDuration(m.Duration); err != nil {
+				return fmt.Errorf("模型 %s: %w", m.Id, err)
+			}
+		}
 		public := strings.TrimSpace(m.Alias)
 		if public == "" {
 			public = m.Id
@@ -651,4 +658,25 @@ func (s *UserSvc) List() ([]dto.UserView, error) {
 		})
 	}
 	return out, nil
+}
+
+// normalizeDuration 校验/规整时长模式：只允许 options / range；
+// 单值固定时长必须写成 options（[n]），fixed 已废弃。
+func normalizeDuration(d *dto.V1ModelDur) error {
+	switch strings.ToLower(strings.TrimSpace(d.Mode)) {
+	case "options":
+		if len(d.Options) == 0 {
+			return fmt.Errorf("时长模式 options 需要至少一个时长值")
+		}
+		d.Mode = "options"
+		return nil
+	case "range":
+		if d.Min <= 0 || d.Max <= 0 || d.Max < d.Min {
+			return fmt.Errorf("时长模式 range 需要合法 min/max")
+		}
+		d.Mode = "range"
+		return nil
+	default:
+		return fmt.Errorf("时长模式仅支持 options / range")
+	}
 }

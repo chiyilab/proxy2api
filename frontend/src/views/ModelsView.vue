@@ -89,6 +89,7 @@ function fmtTestMs(ms: number) {
 function durationText(m: ModelRow) {
   if (m.durationMode === 'options') return (m.durationOptions || []).join(' / ') + ' s'
   if (m.durationMode === 'range') return `${m.durationMin}-${m.durationMax} s`
+  // fixed 已废弃：单一固定时长统一用 options + 一个值表达
   if (m.durationMode === 'fixed') return `${m.durationMin} s`
   return '—'
 }

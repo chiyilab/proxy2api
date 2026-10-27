@@ -343,6 +343,16 @@ func v1Models(v1 *V1) func(*fun.RouteCtx) error {
 			if spec.Duration != nil {
 				item.Duration = spec.Duration
 			}
+			// 协议只允许 options / range：历史/上游的 fixed 统一改写成 options+单值
+			if item.Duration != nil && strings.EqualFold(item.Duration.Mode, "fixed") {
+				secs := item.Duration.Seconds
+				if secs <= 0 {
+					secs = item.Duration.Min
+				}
+				if secs > 0 {
+					item.Duration = &dto.V1ModelDur{Mode: "options", Options: []int64{secs}}
+				}
+			}
 			out = append(out, item)
 		}
 		v1JSON(c, http.StatusOK, out)
