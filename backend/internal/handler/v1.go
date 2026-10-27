@@ -469,7 +469,8 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 		// 只要积分 > 0 就能调度；积分未知（nil）也算可用，由引擎侧再判。
 		isFlowVideo := flow.IsSupportedModel(mapping.UpstreamModel) || flow.IsSupportedModel(d.Model)
 		dispatchable := func(a *store.ProviderAccount) bool {
-			if a.RunningCount >= a.Concurrency {
+			// 并发按通道独立：Flow 与 AI Studio 各算各的，互不占用
+			if int64(service.ChannelRunning(a.ID, isFlowVideo)) >= a.Concurrency {
 				return false
 			}
 			if isFlowVideo {
@@ -773,6 +774,12 @@ func v1Generate(v1 *V1) func(*fun.RouteCtx) error {
 // text → ChatTextStream 收全文存桶。返回给调用方的产物地址 + 是否值得换号。
 // 代理只在下单会话生效（Generate/ChatTextStream）；产物下载直连。
 func (v1 *V1) runAccount(ctx context.Context, c *fun.RouteCtx, account *store.ProviderAccount, cred, kind, model string, d dto.GenerateDto, refs []dto.RefData) (string, bool, error) {
+	// 并发按通道独立：Flow（Veo）与 AI Studio 各占各的名额，
+	// 「并发数=3」表示两边各自最多 3 个，互不挤占。
+	isFlow := flow.IsSupportedModel(model) || flow.IsSupportedModel(d.Model)
+	service.IncrChannelRunning(account.ID, isFlow)
+	defer service.DecrChannelRunning(account.ID, isFlow)
+
 	proxy, perr := service.ResolveProviderProxy(ctx, v1.Q, account.Provider)
 	if perr != nil {
 		return "", true, fmt.Errorf("代理提取失败: %w", perr)

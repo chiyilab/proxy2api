@@ -70,7 +70,8 @@ func (s *ModelSvc) Test(d dto.ModelTestDto) (dto.ModelTestView, error) {
 	isFlowVideo := flow.IsSupportedModel(m.UpstreamModel) || flow.IsSupportedModel(m.PublicName)
 	candidates := make([]store.ProviderAccount, 0, 3)
 	for _, a := range accounts {
-		if a.RunningCount >= a.Concurrency {
+		// 并发按通道独立（Flow 与 AI Studio 各算各的）
+		if int64(ChannelRunning(a.ID, isFlowVideo)) >= a.Concurrency {
 			continue
 		}
 		if isFlowVideo {
