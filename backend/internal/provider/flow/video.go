@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -44,6 +45,13 @@ func (c *ProtoClient) SubmitVideo(ctx context.Context, projectID, prompt, modelK
 	if len(ids) == 0 {
 		return nil, fmt.Errorf("flow: 提交未返回 operation id: %s", truncateFlow(fmt.Sprint(payload), 400))
 	}
+	if os.Getenv("FLOW_POLL_DEBUG") == "1" {
+		dir := os.Getenv("FLOW_POLL_DEBUG_DIR")
+		if dir == "" {
+			dir = os.TempDir()
+		}
+		_ = os.WriteFile(filepath.Join(dir, "_submit.txt"), []byte(fmt.Sprintf("%v\n\n%s", ids, truncateFlow(fmt.Sprint(payload), 4000))), 0o644)
+	}
 	return ids, nil
 }
 
@@ -56,7 +64,13 @@ func (c *ProtoClient) PollVideo(ctx context.Context, projectID string, operation
 	if err != nil {
 		return "", err
 	}
-	arg := []any{nil, nil, operationIDs}
+	// 引擎的轮询参数是“每个 operation id 各自包一层”：[[id1],[id2]]，
+	// 扁平数组会被服务端判 [3]。
+	opLists := make([][]string, 0, len(operationIDs))
+	for _, id := range operationIDs {
+		opLists = append(opLists, []string{id})
+	}
+	arg := []any{nil, nil, opLists}
 	deadline := time.Now().Add(10 * time.Minute)
 	for i := 0; time.Now().Before(deadline); i++ {
 		resp, err := c.CallRPC(ctx, info, "/project/"+projectID, "jwpduf", arg)
@@ -65,7 +79,11 @@ func (c *ProtoClient) PollVideo(ctx context.Context, projectID string, operation
 		}
 		// 调试：把前几次轮询响应落盘，便于对齐结构（FLOW_POLL_DEBUG=1）
 		if os.Getenv("FLOW_POLL_DEBUG") == "1" && i < 3 {
-			_ = os.WriteFile(fmt.Sprintf("F:/_poll%d.txt", i+1), []byte(resp), 0o644)
+			dir := os.Getenv("FLOW_POLL_DEBUG_DIR")
+			if dir == "" {
+				dir = os.TempDir()
+			}
+			_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("_poll%d.txt", i+1)), []byte(resp), 0o644)
 		}
 		if url := reVideoURL.FindString(resp); url != "" {
 			return strings.ReplaceAll(url, `\/`, `/`), nil
