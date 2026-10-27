@@ -1,7 +1,8 @@
 package browserx
 
 import (
-	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -11,8 +12,8 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// cloakWS 是 rod 的 WebSocketable 实现：在握手时带上 Origin，
-// 因为 cloakserve 有 WS Origin 校验，rod 自带的 dialer 不带 Origin 会 400。
+// cloakWS 是 rod 的 WebSocketable 实现：握手时带 Origin，
+// 因为 cloakserve 有 WS Origin 校验，rod 自带 dialer 不带 Origin 会被 400。
 type cloakWS struct {
 	conn *websocket.Conn
 }
@@ -33,7 +34,11 @@ func (w *cloakWS) Read() ([]byte, error) {
 	}
 }
 
-// dialCloakWS 连 cloakserve 的浏览器 ws 地址，尝试多种 Origin 直到握手上。
+// dialCloakWS 连 cloakserve 的浏览器 ws 地址。
+// cloakserve 启动需要时间，且对 Origin 有校验，这里会：
+//   - 最多重试 60 秒（等浏览器起来）
+//   - 逐个尝试多种 Origin
+//   - 失败时把 HTTP 状态与响应体带进错误里，便于定位
 func dialCloakWS(wsURL string) (*cloakWS, error) {
 	u, err := url.Parse(wsURL)
 	if err != nil {
@@ -43,30 +48,38 @@ func dialCloakWS(wsURL string) (*cloakWS, error) {
 		"http://" + u.Host,
 		"http://localhost:9222",
 		"http://127.0.0.1:9222",
+		"http://localhost",
 		"devtools://devtools",
 	}
+	deadline := time.Now().Add(60 * time.Second)
 	var lastErr error
-	for _, origin := range origins {
-		d := websocket.Dialer{HandshakeTimeout: 15 * time.Second}
-		h := http.Header{}
-		h.Set("Origin", origin)
-		h.Set("User-Agent", "Mozilla/5.0")
-		conn, _, derr := d.Dial(wsURL, h)
-		if derr == nil {
-			return &cloakWS{conn: conn}, nil
+	for attempt := 0; time.Now().Before(deadline); attempt++ {
+		for _, origin := range origins {
+			d := websocket.Dialer{HandshakeTimeout: 15 * time.Second}
+			h := http.Header{}
+			h.Set("Origin", origin)
+			h.Set("User-Agent", "Mozilla/5.0")
+			conn, resp, derr := d.Dial(wsURL, h)
+			if derr == nil {
+				return &cloakWS{conn: conn}, nil
+			}
+			if resp != nil {
+				body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+				resp.Body.Close()
+				lastErr = fmt.Errorf("origin=%s status=%d body=%s", origin, resp.StatusCode, strings.TrimSpace(string(body)))
+			} else {
+				lastErr = fmt.Errorf("origin=%s %w", origin, derr)
+			}
 		}
-		lastErr = derr
-		if !strings.Contains(derr.Error(), "400") && !strings.Contains(derr.Error(), "403") {
-			break
-		}
+		time.Sleep(3 * time.Second)
 	}
 	if lastErr == nil {
-		lastErr = errors.New("unknown handshake error")
+		lastErr = fmt.Errorf("cloakserve 无响应")
 	}
 	return nil, lastErr
 }
 
-// NewCloakClient 返回一个已连接外部反检测浏览器的 rod client（带 Origin 握手）。
+// dialCloakCDP 用带 Origin 的 WS 传输构造 rod 的 CDP 客户端。
 func dialCloakCDP(wsURL string) (*cdp.Client, error) {
 	ws, err := dialCloakWS(wsURL)
 	if err != nil {
