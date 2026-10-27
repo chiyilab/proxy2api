@@ -215,7 +215,15 @@ func (s *AccountSvc) Add(d dto.AccountAddDto) (dto.AccountAddView, error) {
 					lastImportErr = lerr
 					continue
 				}
-				cred, name, ok = cookie, email, true
+				// 浏览器给的是 Cookie 头，AI Studio 探测/运行时要的是 storage state JSON，
+				// 这里必须转换（否则探测报 invalid character 'S'）。
+				state, serr := aistudio.StorageStateFromCookieHeader(cookie)
+				if serr != nil {
+					skipped++
+					lastImportErr = fmt.Errorf("登录成功但 Cookie 转换失败: %w", serr)
+					continue
+				}
+				cred, name, ok = string(state), email, true
 			}
 		} else if d.Provider == "openai" {
 			if email, pass, totp, token, isLogin := parseOpenAIFormat(line); isLogin {
