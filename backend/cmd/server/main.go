@@ -105,6 +105,8 @@ func main() {
 		envOr("FLOW_PROXY", ""),
 	)
 	browserx.EnsureAsync()
+	// OpenAI 登录型账号：accessToken 到期前 30 分钟自动重新登录
+	go service.RunOpenAITokenRefresh(context.Background(), db, cfg.DataSecret)
 
 	addr := ":" + cfg.Port
 	log.Printf("server starting on %s", addr)

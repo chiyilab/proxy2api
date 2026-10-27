@@ -197,11 +197,16 @@ func (s *AccountSvc) Add(d dto.AccountAddDto) (dto.AccountAddView, error) {
 		if line == "" {
 			continue
 		}
-		// 新导入格式：账号----密码----2FA密钥（只支持 TOTP）
-		// 由无头浏览器（rod）真实登录 Google 换取 cookie；浏览器不可用时拒绝导入。
+		var cred, name string
+		var ok bool
+		var pendingExp *int64
+		// 新导入格式（浏览器登录型）：
+		//   Google/Flow  : 账号----密码----2FA
+		//   OpenAI       : 账号----密码----2FA----accesstoken
+		// 浏览器不可用时拒绝导入，不静默降级。
 		if d.Provider == "aistudio" {
 			if email, pass, totp, isLogin := parseLoginFormat(line); isLogin {
-				if ok, msg := browserx.Status(); !ok {
+				if ready, msg := browserx.Status(); !ready {
 					return dto.AccountAddView{}, fun.Error(5031, "浏览器未就绪，拒绝导入："+msg)
 				}
 				cookie, lerr := browserx.LoginTOTP(ctx, email, pass, totp)
@@ -210,10 +215,29 @@ func (s *AccountSvc) Add(d dto.AccountAddDto) (dto.AccountAddView, error) {
 					lastImportErr = lerr
 					continue
 				}
-				line = cookie
+				cred, name, ok = cookie, email, true
+			}
+		} else if d.Provider == "openai" {
+			if email, pass, totp, token, isLogin := parseOpenAIFormat(line); isLogin {
+				if token == "" {
+					if ready, msg := browserx.Status(); !ready {
+						return dto.AccountAddView{}, fun.Error(5031, "浏览器未就绪，拒绝导入："+msg)
+					}
+				}
+				accProxy, _ := ResolveUpstreamProxy(ctx, s.DB.Q)
+				env, exp, lerr := buildOpenAICredential(ctx, accProxy, email, pass, totp, token)
+				if lerr != nil {
+					skipped++
+					lastImportErr = lerr
+					continue
+				}
+				cred, name, ok = env, email, true
+				pendingExp = &exp
 			}
 		}
-		cred, name, ok := recognize(d.Provider, line)
+		if !ok {
+			cred, name, ok = recognize(d.Provider, line)
+		}
 		if !ok {
 			skipped++
 			continue
@@ -255,6 +279,10 @@ func (s *AccountSvc) Add(d dto.AccountAddDto) (dto.AccountAddView, error) {
 		}
 		if newest != nil {
 			created = append(created, s.viewOf(*newest))
+			// 登录型 OpenAI 凭据：落 token 到期时间，供提前 30 分钟刷新
+			if pendingExp != nil {
+				_ = s.DB.Q.SetAccountTokenExpiry(ctx, newest.ID, *pendingExp, cipher)
+			}
 			go probeAccount(s.DB.Q, s.Cfg.DataSecret, newest.ID, cred, "", d.Provider)
 		}
 	}

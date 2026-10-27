@@ -1,0 +1,166 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/cyi-cc/vivid2api/backend/internal/platform"
+	"github.com/cyi-cc/vivid2api/backend/internal/provider/chatgpt"
+	"github.com/cyi-cc/vivid2api/backend/internal/store"
+)
+
+// openAILogin 是「账号----密码----2FA----accesstoken」导入后落库的凭据信封。
+// 既保存可直接使用的 accessToken，也保存可重新登录所需的账号密码与 TOTP。
+type openAILogin struct {
+	Kind        string `json:"kind"` // 固定 "openai-login"
+	Email       string `json:"email,omitempty"`
+	Password    string `json:"password,omitempty"`
+	TOTP        string `json:"totp,omitempty"`
+	AccessToken string `json:"accessToken"`
+	ExpiresAt   int64  `json:"expiresAt"` // Unix 秒
+}
+
+const openAILoginKind = "openai-login"
+
+func parseOpenAILogin(cred string) (*openAILogin, bool) {
+	c := strings.TrimSpace(cred)
+	if !strings.HasPrefix(c, "{") {
+		return nil, false
+	}
+	var l openAILogin
+	if err := json.Unmarshal([]byte(c), &l); err != nil || l.Kind != openAILoginKind {
+		return nil, false
+	}
+	return &l, true
+}
+
+func encodeOpenAILogin(l *openAILogin) string {
+	l.Kind = openAILoginKind
+	b, _ := json.Marshal(l)
+	return string(b)
+}
+
+// OpenAIAccessToken 把落库凭据还原成 chatgpt 客户端要的 accessToken。
+// 兼容历史纯 JWT 凭据。
+func OpenAIAccessToken(cred string) string {
+	if l, ok := parseOpenAILogin(cred); ok && l.AccessToken != "" {
+		return l.AccessToken
+	}
+	return cred
+}
+
+// OpenAICredentialExpiry 返回凭据信封的到期时间（非信封返回零值）。
+func OpenAICredentialExpiry(cred string) time.Time {
+	if l, ok := parseOpenAILogin(cred); ok && l.ExpiresAt > 0 {
+		return time.Unix(l.ExpiresAt, 0)
+	}
+	return time.Time{}
+}
+
+// parseOpenAIFormat 解析「账号----密码----2FA----accesstoken」。
+// 2FA / accesstoken 允许为空。
+func parseOpenAIFormat(line string) (email, pass, totp, token string, ok bool) {
+	parts := strings.Split(line, "----")
+	if len(parts) < 4 {
+		return "", "", "", "", false
+	}
+	email = strings.TrimSpace(parts[0])
+	pass = strings.TrimSpace(parts[1])
+	totp = strings.TrimSpace(parts[2])
+	token = strings.TrimSpace(parts[3])
+	if !strings.Contains(email, "@") || pass == "" {
+		return "", "", "", "", false
+	}
+	return email, pass, totp, token, true
+}
+
+// buildOpenAICredential 校验现有 token；过期则用浏览器重新登录。
+func buildOpenAICredential(ctx context.Context, proxy, email, pass, totp, token string) (string, int64, error) {
+	now := time.Now()
+	if token != "" {
+		exp := chatgpt.JWTLifetime(token)
+		if exp.IsZero() || exp.Sub(now) > 30*time.Minute {
+			// token 仍可用（或无法判定到期），直接落库
+			expUnix := int64(0)
+			if !exp.IsZero() {
+				expUnix = exp.Unix()
+			}
+			return encodeOpenAILogin(&openAILogin{
+				Email: email, Password: pass, TOTP: totp,
+				AccessToken: token, ExpiresAt: expUnix,
+			}), expUnix, nil
+		}
+	}
+	// 过期/缺失 → 纯 HTTP 登录（tls-client 指纹，不需要浏览器）
+	res, err := chatgpt.Login(ctx, email, pass, totp, proxy)
+	if err != nil {
+		return "", 0, err
+	}
+	newToken, exp := res.AccessToken, res.ExpiresAt
+	expUnix := int64(0)
+	if !exp.IsZero() {
+		expUnix = exp.Unix()
+	}
+	return encodeOpenAILogin(&openAILogin{
+		Email: email, Password: pass, TOTP: totp,
+		AccessToken: newToken, ExpiresAt: expUnix,
+	}), expUnix, nil
+}
+
+// RunOpenAITokenRefresh 每 10 分钟检查一次：到期时间在 30 分钟内的 OpenAI 登录型
+// 账号自动重新登录换 token。失败只记状态，不把号判死。
+func RunOpenAITokenRefresh(ctx context.Context, db *platform.DB, secret string) {
+	ticker := time.NewTicker(10 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		accounts, err := db.Q.ListProviderAccounts(ctx)
+		if err != nil {
+			continue
+		}
+		now := time.Now()
+		for _, a := range accounts {
+			if a.Provider != "openai" {
+				continue
+			}
+			plain, derr := DecryptKey(secret, a.Credential)
+			if derr != nil {
+				continue
+			}
+			l, ok := parseOpenAILogin(plain)
+			if !ok || l.Email == "" || l.Password == "" {
+				continue
+			}
+			if l.ExpiresAt > 0 && time.Unix(l.ExpiresAt, 0).Sub(now) > 30*time.Minute {
+				continue
+			}
+			proxy, _ := ResolveUpstreamProxy(ctx, db.Q)
+			rctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+			newCred, exp, lerr := buildOpenAICredential(rctx, proxy, l.Email, l.Password, l.TOTP, "")
+			cancel()
+			if lerr != nil {
+				_ = db.Q.SetAccountStatus(ctx, store.SetAccountStatusParams{
+					Status: a.Status, Note: "token 刷新失败: " + truncateStr(lerr.Error(), 120), ID: a.ID,
+				})
+				continue
+			}
+			cipher, cerr := EncryptKey(secret, newCred)
+			if cerr != nil {
+				continue
+			}
+			_ = db.Q.SetAccountTokenExpiry(ctx, a.ID, exp, cipher)
+			_ = db.Q.SetAccountStatus(ctx, store.SetAccountStatusParams{
+				Status: "normal", Note: "", ID: a.ID,
+			})
+		}
+	}
+}
+
+var errNoBrowser = errors.New("浏览器未就绪")

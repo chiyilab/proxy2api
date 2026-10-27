@@ -842,6 +842,8 @@ func (v1 *V1) runAccount(ctx context.Context, c *fun.RouteCtx, account *store.Pr
 		}
 		return "", false, errors.New("上游未返回产物")
 	}
+	// 登录型凭据是 JSON 信封，客户端只认 accessToken
+	cred = service.OpenAIAccessToken(cred)
 	p := &chatgpt.Client{}
 	switch kind {
 	case "text":
