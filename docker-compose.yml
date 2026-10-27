@@ -44,8 +44,10 @@ services:
       LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-3}
       # Flow（Google Veo）直连出视频：不依赖 flow2api 引擎
       FLOW_DIRECT: "1"
-      # EZCaptcha 打码 key（有值则优先于 YesCaptcha / CapMonster）
+      # EZCaptcha 打码 key（出片走 API；登录时写进 cloak 里的 EZ 扩展）
       EZCAPTCHA_KEY: "a0c3a410f7d94b13bc58cfa08f2f6ec6025159"
+      # cloak 容器里扩展的绝对路径（用于计算 unpacked 扩展 ID）
+      FLOW_EXT_PATH: "/ext/ezcap"
       # 登录用 CloakBrowser（源码级指纹补丁的 Chromium）：普通 Chromium 会被
       # Google 判 signin/rejected；2api 通过 CDP 连它完成 Google 登录
       FLOW_BROWSER_CDP: "http://cloakbrowser:9222"
