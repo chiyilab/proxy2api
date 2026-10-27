@@ -76,6 +76,19 @@ func (s *FlowSvc) Config() (dto.FlowConfigView, error) {
 		resp.Body.Close()
 		view.EngineReachable = resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusUnauthorized
 	}
+	// 余额随配置一起返回：设置页一打开就有数字，失败也带回原因
+	if strings.TrimSpace(ck) == "" {
+		view.CaptchaBalanceMsg = "未配置 CapMonster Key"
+	} else {
+		bctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		bal, berr := flow.NewCapMonster(ck, "").Balance(bctx)
+		cancel()
+		if berr != nil {
+			view.CaptchaBalanceMsg = berr.Error()
+		} else {
+			view.CaptchaBalance = fmt.Sprintf("%.3f", bal)
+		}
+	}
 	return view, nil
 }
 

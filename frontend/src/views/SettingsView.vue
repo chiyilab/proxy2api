@@ -33,7 +33,9 @@ async function refreshBalance() {
     if (r.status === 0 && r.data) {
       const d = r.data as { ok: boolean; balance: string; msg: string }
       capBalance.value = d.ok ? d.balance : ''
-      if (!d.ok && d.msg) flowMsg.value = { ok: false, text: d.msg }
+      if (!d.ok) flowMsg.value = { ok: false, text: d.msg || '余额查询失败' }
+    } else {
+      flowMsg.value = { ok: false, text: r.msg || '余额查询失败' }
     }
   } finally {
     capBusy.value = false
@@ -50,6 +52,11 @@ async function loadFlow() {
       captchaKey: d.captchaKey || '',
       engineAdmin: d.engineAdmin || '',
     }
+    // 余额随配置返回，打开设置页即可见
+    capBalance.value = d.captchaBalance || ''
+    if (d.captchaBalanceMsg) flowMsg.value = { ok: false, text: d.captchaBalanceMsg }
+  } else if (r.msg) {
+    flowMsg.value = { ok: false, text: r.msg }
   }
 }
 

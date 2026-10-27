@@ -19,6 +19,9 @@ type FlowConfigView struct {
 	EngineAdmin     string `json:"engineAdmin"`
 	EngineReachable bool   `json:"engineReachable"`
 	CaptchaPushed   bool   `json:"captchaPushed"`
+	// 打码服务余额（随配置一起返回，设置页打开即可见）
+	CaptchaBalance    string `json:"captchaBalance"`
+	CaptchaBalanceMsg string `json:"captchaBalanceMsg"`
 }
 
 // FlowBalanceView 打码服务余额（CapMonster，USD）。
