@@ -39,6 +39,10 @@ type DashboardStatsView struct {
 	ActiveAccounts int64 `json:"activeAccounts"`
 	TotalAccounts  int64 `json:"totalAccounts"`
 	QuotaRemaining int64 `json:"quotaRemaining"`
-	ModelCount     int64 `json:"modelCount"`
-	EnabledModels  int64 `json:"enabledModels"`
+	// QuotaKnown/QuotaUnknown：可用账号里已探测到额度 / 额度未知的数量。
+	// 上游没返回 image_gen 桶时 quota_remaining 为 NULL，不能当成 0。
+	QuotaKnown    int64 `json:"quotaKnown"`
+	QuotaUnknown  int64 `json:"quotaUnknown"`
+	ModelCount    int64 `json:"modelCount"`
+	EnabledModels int64 `json:"enabledModels"`
 }

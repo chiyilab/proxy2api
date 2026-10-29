@@ -14,6 +14,8 @@ interface Stats {
   activeAccounts: number
   totalAccounts: number
   quotaRemaining: number
+  quotaKnown: number
+  quotaUnknown: number
   modelCount: number
   enabledModels: number
 }
@@ -73,13 +75,24 @@ async function copyField(text: string) {
 
 const pct = (a: number, b: number) => (b > 0 ? Math.min(100, Math.round((a / b) * 100)) : 0)
 
+// 额度未知的账号不参与求和：已知为 0 时显示「未知」，避免 107 个号却显示 0。
+const quotaKnown = () => stats.value?.quotaKnown ?? 0
+const quotaUnknown = () => stats.value?.quotaUnknown ?? 0
+const quotaValue = () => (quotaKnown() === 0 && quotaUnknown() > 0
+  ? '未知'
+  : (stats.value?.quotaRemaining ?? 0).toLocaleString())
+const quotaSuffix = () => {
+  if (quotaUnknown() === 0) return ''
+  return quotaKnown() > 0 ? `（另有 ${quotaUnknown()} 个未探测）` : `（${quotaUnknown()} 个账号未探测）`
+}
+
 const cards = () => [
   { label: '今日调用', value: stats.value?.todayCalls ?? 0, suffix: '次', icon: PulseOutline, tone: '', meter: -1, meterTone: '' },
   {
     label: '可用账号', value: stats.value?.activeAccounts ?? 0, suffix: `/ ${stats.value?.totalAccounts ?? 0}`, icon: LayersOutline, tone: 'ok',
     meter: pct(stats.value?.activeAccounts ?? 0, stats.value?.totalAccounts ?? 0), meterTone: 'ok',
   },
-  { label: '池内剩余配额', value: (stats.value?.quotaRemaining ?? 0).toLocaleString(), suffix: '', icon: WalletOutline, tone: 'info', meter: -1, meterTone: '' },
+  { label: '池内剩余配额', value: quotaValue(), suffix: quotaSuffix(), icon: WalletOutline, tone: 'info', meter: -1, meterTone: '' },
   {
     label: '上架模型', value: stats.value?.enabledModels ?? 0, suffix: `/ ${stats.value?.modelCount ?? 0}`, icon: CubeOutline, tone: 'warn',
     meter: pct(stats.value?.enabledModels ?? 0, stats.value?.modelCount ?? 0), meterTone: '',

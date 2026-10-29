@@ -34,10 +34,21 @@ func recoverLimitedAccounts(ctx context.Context, db *platform.DB, secret, proxy 
 	if resolveProxy == "" {
 		resolveProxy = proxy
 	}
-	accounts, err := db.Q.ListLimitedAccounts(ctx, "openai")
+	all, err := db.Q.ListProviderAccounts(ctx)
 	if err != nil {
-		log.Printf("quota: list limited accounts failed: %v", err)
+		log.Printf("quota: list accounts failed: %v", err)
 		return
+	}
+	// limited 之外还要覆盖 normal + 额度 0：本地成功调用会把 quota_remaining
+	// 减到 0 但不翻状态，不主动巡检就永远不会回池。
+	accounts := make([]store.ProviderAccount, 0)
+	for _, a := range all {
+		if a.Provider != "openai" {
+			continue
+		}
+		if a.Status == "limited" || (a.Status == "normal" && a.QuotaRemaining != nil && *a.QuotaRemaining == 0) {
+			accounts = append(accounts, a)
+		}
 	}
 	p := &chatgpt.Client{}
 	for _, a := range accounts {

@@ -68,14 +68,22 @@ func (s *DashboardSvc) Stats() (dto.DashboardStatsView, error) {
 	if err != nil {
 		return dto.DashboardStatsView{}, err
 	}
-	quota, err := s.DB.Q.SumAccountQuota(ctx)
-	if err != nil {
-		return dto.DashboardStatsView{}, err
-	}
-	var active, enabled int64
+	var active, enabled, quotaSum, quotaKnown, quotaUnknown int64
 	for _, a := range accounts {
-		if a.Status == "normal" && a.Active == 1 {
-			active++
+		// 与调度口径一致：normal + 启用 + 额度未知或仍有余额才算可用。
+		// quota_remaining=0 说明已耗尽（本地消耗后不会自动翻 limited）。
+		if a.Status != "normal" || a.Active != 1 {
+			continue
+		}
+		if a.QuotaRemaining != nil && *a.QuotaRemaining <= 0 {
+			continue
+		}
+		active++
+		if a.QuotaRemaining != nil {
+			quotaSum += *a.QuotaRemaining
+			quotaKnown++
+		} else {
+			quotaUnknown++
 		}
 	}
 	for _, m := range models {
@@ -84,7 +92,6 @@ func (s *DashboardSvc) Stats() (dto.DashboardStatsView, error) {
 		}
 	}
 	failedF, _ := stats.Failed.(float64)
-	quotaF, _ := quota.(float64)
 	var failBp int64
 	if stats.Calls > 0 {
 		failBp = int64(failedF) * 10000 / stats.Calls
@@ -95,7 +102,9 @@ func (s *DashboardSvc) Stats() (dto.DashboardStatsView, error) {
 		FailureRateBp:  failBp,
 		ActiveAccounts: active,
 		TotalAccounts:  int64(len(accounts)),
-		QuotaRemaining: int64(quotaF),
+		QuotaRemaining: quotaSum,
+		QuotaKnown:     quotaKnown,
+		QuotaUnknown:   quotaUnknown,
 		ModelCount:     int64(len(models)),
 		EnabledModels:  enabled,
 	}, nil
