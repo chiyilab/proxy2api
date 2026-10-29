@@ -12,7 +12,7 @@ import (
 	"github.com/cyi-cc/fun"
 )
 
-//go:embed dist
+//go:embed all:dist
 var distFS embed.FS
 
 const indexFile = "dist/index.html"

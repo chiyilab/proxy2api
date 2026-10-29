@@ -1,5 +1,5 @@
 <template>
-  <!-- proxy2api 字标：手写笔画,「proxy」深靛墨,「2api」靛蓝→薄荷渐变,i 点珊瑚 -->
+  <!-- proxy2api 字标：手写笔画,「proxy」墨黑,「2api」靛蓝渐变,i 点靛蓝 -->
   <svg
     :height="height"
     :width="(height * 448) / 136"
@@ -12,8 +12,8 @@
   >
     <defs>
       <linearGradient id="wm-g" x1="250" y1="80" x2="405" y2="20" gradientUnits="userSpaceOnUse">
-        <stop offset="0" stop-color="#6B79FF" />
-        <stop offset="1" stop-color="#66E3CD" />
+        <stop offset="0" stop-color="#4f46e5" />
+        <stop offset="1" stop-color="#818cf8" />
       </linearGradient>
     </defs>
     <g transform="skewX(-10) translate(18 0)">
@@ -33,7 +33,7 @@
           <path d="M347 48 C345 62 343 80 345 98 M347 52 C359 42 373 48 373 62 C373 76 359 82 349 74" />
           <path d="M385 44 C380 60 377 72 381 80 C385 86 395 76 399 68" />
         </g>
-        <circle cx="390" cy="22" r="9.5" fill="#FF9B8B" stroke="none" />
+        <circle cx="390" cy="22" r="9.5" fill="#4f46e5" stroke="none" />
       </g>
     </g>
   </svg>
@@ -49,6 +49,6 @@ defineProps({
 
 <style scoped>
 .wm { display: block; }
-.wm-ink { stroke: #242143; }
-.wm.dark .wm-ink { stroke: #eceafc; }
+.wm-ink { stroke: #18181b; }
+.wm.dark .wm-ink { stroke: #fafafa; }
 </style>

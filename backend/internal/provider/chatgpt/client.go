@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -93,11 +94,15 @@ func classifyStatusError(code int, body string) error {
 // Client ChatGPT 渠道生成器
 type Client struct{}
 
-// imageModelSlug 对外模型代号 → 上游 slug（对齐 image2api：gpt-image-2 走带图像
-// 能力的思考模型，其余交给 auto）。
+// imageModelSlug 对外模型代号 → 上游 slug（对齐 chatgpt2api：gpt-image-2 钉死
+// gpt-5-3，2.5 及其余交给 auto）。CHATGPT_IMAGE_SLUG 环境变量可强制覆盖，
+// 用于灰度测试新 slug。
 func imageModelSlug(model string) string {
+	if s := strings.TrimSpace(os.Getenv("CHATGPT_IMAGE_SLUG")); s != "" {
+		return s
+	}
 	if strings.EqualFold(strings.TrimSpace(model), "gpt-image-2") {
-		return "gpt-5-5-thinking"
+		return "gpt-5-3"
 	}
 	return "auto"
 }

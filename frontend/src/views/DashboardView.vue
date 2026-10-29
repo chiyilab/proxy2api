@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { NIcon } from 'naive-ui'
 import { PulseOutline, LayersOutline, WalletOutline, AlertCircleOutline, CubeOutline } from '@vicons/ionicons5'
@@ -71,12 +71,24 @@ async function copyField(text: string) {
   }
 }
 
+const pct = (a: number, b: number) => (b > 0 ? Math.min(100, Math.round((a / b) * 100)) : 0)
+
 const cards = () => [
-  { label: '今日调用', value: stats.value?.todayCalls ?? 0, suffix: '次', icon: PulseOutline, tone: '' },
-  { label: '可用账号', value: stats.value?.activeAccounts ?? 0, suffix: `/ ${stats.value?.totalAccounts ?? 0}`, icon: LayersOutline, tone: 'ok' },
-  { label: '池内剩余配额', value: (stats.value?.quotaRemaining ?? 0).toLocaleString(), suffix: '', icon: WalletOutline, tone: 'info' },
-  { label: '上架模型', value: stats.value?.enabledModels ?? 0, suffix: `/ ${stats.value?.modelCount ?? 0}`, icon: CubeOutline, tone: 'warn' },
-  { label: '今日失败率', value: ((stats.value?.failureRateBp ?? 0) / 100).toFixed(1), suffix: '%', icon: AlertCircleOutline, tone: (stats.value?.failureRateBp ?? 0) > 500 ? 'err' : '' },
+  { label: '今日调用', value: stats.value?.todayCalls ?? 0, suffix: '次', icon: PulseOutline, tone: '', meter: -1, meterTone: '' },
+  {
+    label: '可用账号', value: stats.value?.activeAccounts ?? 0, suffix: `/ ${stats.value?.totalAccounts ?? 0}`, icon: LayersOutline, tone: 'ok',
+    meter: pct(stats.value?.activeAccounts ?? 0, stats.value?.totalAccounts ?? 0), meterTone: 'ok',
+  },
+  { label: '池内剩余配额', value: (stats.value?.quotaRemaining ?? 0).toLocaleString(), suffix: '', icon: WalletOutline, tone: 'info', meter: -1, meterTone: '' },
+  {
+    label: '上架模型', value: stats.value?.enabledModels ?? 0, suffix: `/ ${stats.value?.modelCount ?? 0}`, icon: CubeOutline, tone: 'warn',
+    meter: pct(stats.value?.enabledModels ?? 0, stats.value?.modelCount ?? 0), meterTone: '',
+  },
+  {
+    label: '今日失败率', value: ((stats.value?.failureRateBp ?? 0) / 100).toFixed(1), suffix: '%', icon: AlertCircleOutline,
+    tone: (stats.value?.failureRateBp ?? 0) > 500 ? 'err' : '',
+    meter: Math.min(100, Math.round((stats.value?.failureRateBp ?? 0) / 100)), meterTone: (stats.value?.failureRateBp ?? 0) > 500 ? 'err' : 'ok',
+  },
 ]
 
 function fmtTime(t: string) {
@@ -116,15 +128,16 @@ onMounted(async () => {
           <span class="stat-icon" :class="c.tone"><n-icon :size="17" :component="c.icon" /></span>
         </div>
         <div class="stat-value">{{ c.value }}<small>{{ c.suffix }}</small></div>
+        <div v-if="c.meter >= 0" class="stat-meter" :class="c.meterTone"><i :style="{ width: c.meter + '%' }"></i></div>
       </div>
     </section>
 
-    <!-- 接入密钥：单密钥制，OpenAI 兼容渠道配置从这里抄 -->
+    <!-- 接入密钥：单密钥制，proxy2api 渠道配置从这里抄 -->
     <section class="panel key-panel">
       <div class="panel-head">
         <div>
           <div class="panel-title">接入密钥</div>
-          <div class="panel-sub">OpenAI 渠道 → Base URL 填 本站点/v1，API Key 填此密钥</div>
+          <div class="panel-sub">proxy2api 渠道 → 上游地址填 本站点/v1，Bearer 填此密钥</div>
         </div>
       </div>
       <div class="key-body">
@@ -208,8 +221,12 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.more-link { font-size: 12.5px; color: var(--fg-3); text-decoration: none; }
-.more-link:hover { color: var(--fg); }
+.more-link {
+  font-size: 12.5px; font-weight: 600; color: var(--ink); text-decoration: none;
+  padding: 5px 12px; border-radius: 999px; background: var(--ink-soft);
+  transition: background var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+.more-link:hover { background: rgba(79, 70, 229, 0.14); transform: translateX(2px); }
 
 .key-panel { margin-bottom: 16px; }
 .key-body { padding: 16px 20px; display: flex; flex-direction: column; gap: 10px; }
@@ -217,8 +234,8 @@ onMounted(async () => {
 /* vivid API Key 区块：标签 + 值 + 复制/生成按钮同行 */
 .key-box {
   display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
-  padding: 14px 16px; border-radius: 12px;
-  background: var(--surface-2); border: 1px solid var(--hairline);
+  padding: 16px 18px; border-radius: 12px;
+  background: linear-gradient(135deg, #f8f9ff, #f5faff); border: 1px solid #e3e7fb;
 }
 .key-label { font-size: 12.5px; font-weight: 700; color: var(--fg-3); flex-shrink: 0; }
 .key-empty { flex: 1; font-size: 13px; color: var(--fg-3); }
@@ -242,13 +259,14 @@ onMounted(async () => {
   padding: 8px 16px; border: none; border-radius: 10px;
   color: #fff; background: var(--grad-ink);
   font-family: inherit; font-size: 13px; font-weight: 700; cursor: pointer;
-  box-shadow: 0 1px 3px rgba(85, 96, 232, 0.35);
+  box-shadow: 0 1px 3px rgba(79, 70, 229, 0.28);
   transition: transform 0.15s ease, box-shadow 0.15s ease; flex-shrink: 0;
 }
-.key-btn:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 4px 14px rgba(85, 96, 232, 0.42); }
+.key-btn:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 4px 14px rgba(79, 70, 229, 0.36); }
 .key-btn.ghost { background: var(--surface); color: var(--fg-2); border: 1px solid var(--hairline); box-shadow: none; }
 .key-btn.ghost:hover:not(:disabled) { border-color: var(--hairline-2); color: var(--fg); transform: none; box-shadow: none; }
 .key-btn:disabled { opacity: 0.55; cursor: not-allowed; }
 
 .key-note { margin: 2px 0 0; font-size: 12.5px; line-height: 1.6; color: var(--fg-3); }
 </style>
+
