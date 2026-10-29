@@ -52,11 +52,12 @@ services:
       - traefik.enable=true
       - traefik.docker.network=dokploy-network
       - traefik.http.services.proxy2api.loadbalancer.server.port=80
-      - traefik.http.routers.proxy2api.rule=Host(`proxy2api.cyi.cc`)
+      # 域名可通过 APP_DOMAIN 覆盖；Dokploy 面板里配了同名域名时保持一致
+      - traefik.http.routers.proxy2api.rule=Host(`${APP_DOMAIN:-proxy1.cyi.cc}`)
       - traefik.http.routers.proxy2api.entrypoints=websecure
       - traefik.http.routers.proxy2api.tls=true
       - traefik.http.routers.proxy2api.tls.certresolver=letsencrypt
-      - traefik.http.routers.proxy2api-http.rule=Host(`proxy2api.cyi.cc`)
+      - traefik.http.routers.proxy2api-http.rule=Host(`${APP_DOMAIN:-proxy1.cyi.cc}`)
       - traefik.http.routers.proxy2api-http.entrypoints=web
       - traefik.http.routers.proxy2api-http.middlewares=redirect-to-https@file
 
