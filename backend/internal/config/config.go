@@ -32,7 +32,7 @@ func (c *Config) New() {
 	}
 	c.SQLitePath = strings.TrimSpace(os.Getenv("SQLITE_PATH"))
 	if c.SQLitePath == "" {
-		c.SQLitePath = "vivid2api.db"
+		c.SQLitePath = "proxy2api.db"
 	}
 
 	c.JWTSecret = strings.TrimSpace(os.Getenv("JWT_SECRET"))

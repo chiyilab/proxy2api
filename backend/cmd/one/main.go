@@ -6,9 +6,9 @@
 //
 //	cd frontend && npm run build
 //	robocopy frontend/dist backend/internal/web/dist /MIR
-//	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-s -w" -o vivid2api ./cmd/one
+//	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-s -w" -o proxy2api ./cmd/one
 //
-// 运行:PORT=8080 SQLITE_PATH=/data/vivid2api.db ./vivid2api
+// 运行:PORT=8080 SQLITE_PATH=/data/proxy2api.db ./proxy2api
 package main
 
 import (
@@ -21,11 +21,11 @@ import (
 
 	"github.com/cyi-cc/fun"
 
-	"github.com/cyi-cc/vivid2api/backend/internal/config"
-	"github.com/cyi-cc/vivid2api/backend/internal/handler"
-	"github.com/cyi-cc/vivid2api/backend/internal/platform"
-	"github.com/cyi-cc/vivid2api/backend/internal/service"
-	"github.com/cyi-cc/vivid2api/backend/internal/web"
+	"github.com/cyi-cc/proxy2api/backend/internal/config"
+	"github.com/cyi-cc/proxy2api/backend/internal/handler"
+	"github.com/cyi-cc/proxy2api/backend/internal/platform"
+	"github.com/cyi-cc/proxy2api/backend/internal/service"
+	"github.com/cyi-cc/proxy2api/backend/internal/web"
 )
 
 func mustWired[T any](v *T, err error) *T {

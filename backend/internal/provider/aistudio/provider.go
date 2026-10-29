@@ -31,7 +31,7 @@ type GenerateResult struct {
 	Usage Usage
 }
 
-// Client vivid2api 侧门面:每账户一个 VM 池,目录/权益按账户缓存
+// Client proxy2api 侧门面:每账户一个 VM 池,目录/权益按账户缓存
 type Client struct {
 	mu        sync.Mutex
 	pools     map[int64]*Pool

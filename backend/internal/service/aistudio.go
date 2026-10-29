@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cyi-cc/vivid2api/backend/internal/config"
-	"github.com/cyi-cc/vivid2api/backend/internal/provider/aistudio"
-	"github.com/cyi-cc/vivid2api/backend/internal/store"
+	"github.com/cyi-cc/proxy2api/backend/internal/config"
+	"github.com/cyi-cc/proxy2api/backend/internal/provider/aistudio"
+	"github.com/cyi-cc/proxy2api/backend/internal/store"
 )
 
 // AIStudioClient 全局 aistudio 门面:VM 池按账号常驻,cookie 轮转实时回写库。

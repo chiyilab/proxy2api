@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/cyi-cc/vivid2api/backend/internal/browser"
+	"github.com/cyi-cc/proxy2api/backend/internal/browser"
 )
 
 // ChromeUA 与 chrome_151 指纹配套的 UA（指纹与 UA 不一致同样会被识别）

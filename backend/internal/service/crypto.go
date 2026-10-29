@@ -14,8 +14,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/cyi-cc/vivid2api/backend/internal/config"
-	"github.com/cyi-cc/vivid2api/backend/internal/store"
+	"github.com/cyi-cc/proxy2api/backend/internal/config"
+	"github.com/cyi-cc/proxy2api/backend/internal/store"
 )
 
 // AES-256-GCM：key = sha256(DATA_SECRET)。渠道 API Key / 账号凭据密文落库，

@@ -14,12 +14,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cyi-cc/vivid2api/backend/internal/browserx"
-	"github.com/cyi-cc/vivid2api/backend/internal/dto"
-	"github.com/cyi-cc/vivid2api/backend/internal/platform"
-	"github.com/cyi-cc/vivid2api/backend/internal/provider/aistudio"
-	"github.com/cyi-cc/vivid2api/backend/internal/provider/flow"
-	"github.com/cyi-cc/vivid2api/backend/internal/store"
+	"github.com/cyi-cc/proxy2api/backend/internal/browserx"
+	"github.com/cyi-cc/proxy2api/backend/internal/dto"
+	"github.com/cyi-cc/proxy2api/backend/internal/platform"
+	"github.com/cyi-cc/proxy2api/backend/internal/provider/aistudio"
+	"github.com/cyi-cc/proxy2api/backend/internal/provider/flow"
+	"github.com/cyi-cc/proxy2api/backend/internal/store"
 )
 
 const (

@@ -124,7 +124,7 @@ func dumpFailure(page *rod.Page) {
 		}
 	}
 	if png, err := page.Screenshot(false, nil); err == nil {
-		path := "/tmp/vivid-login-fail.png"
+		path := "/tmp/proxy2api-login-fail.png"
 		if werr := os.WriteFile(path, png, 0o644); werr == nil {
 			log.Printf("[browser] 失败截图: %s (%d bytes)", path, len(png))
 		}

@@ -7,4 +7,4 @@ dist/
 .env
 _*
 graphify-out/
-vivid2api-*-amd64
+proxy2api-*-amd64

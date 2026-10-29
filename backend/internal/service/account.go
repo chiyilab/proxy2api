@@ -12,13 +12,13 @@ import (
 
 	"github.com/cyi-cc/fun"
 
-	"github.com/cyi-cc/vivid2api/backend/internal/config"
-	"github.com/cyi-cc/vivid2api/backend/internal/browserx"
-	"github.com/cyi-cc/vivid2api/backend/internal/dto"
-	"github.com/cyi-cc/vivid2api/backend/internal/platform"
-	"github.com/cyi-cc/vivid2api/backend/internal/provider/aistudio"
-	"github.com/cyi-cc/vivid2api/backend/internal/provider/chatgpt"
-	"github.com/cyi-cc/vivid2api/backend/internal/store"
+	"github.com/cyi-cc/proxy2api/backend/internal/config"
+	"github.com/cyi-cc/proxy2api/backend/internal/browserx"
+	"github.com/cyi-cc/proxy2api/backend/internal/dto"
+	"github.com/cyi-cc/proxy2api/backend/internal/platform"
+	"github.com/cyi-cc/proxy2api/backend/internal/provider/aistudio"
+	"github.com/cyi-cc/proxy2api/backend/internal/provider/chatgpt"
+	"github.com/cyi-cc/proxy2api/backend/internal/store"
 )
 
 // ---- 凭据识别（与前端 AccountsView 的规则逐条对齐；号池只收 OpenAI）----

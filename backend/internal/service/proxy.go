@@ -11,9 +11,9 @@ import (
 
 	"github.com/cyi-cc/fun"
 
-	"github.com/cyi-cc/vivid2api/backend/internal/dto"
-	"github.com/cyi-cc/vivid2api/backend/internal/provider/chatgpt"
-	"github.com/cyi-cc/vivid2api/backend/internal/store"
+	"github.com/cyi-cc/proxy2api/backend/internal/dto"
+	"github.com/cyi-cc/proxy2api/backend/internal/provider/chatgpt"
+	"github.com/cyi-cc/proxy2api/backend/internal/store"
 )
 
 // 上游代理只在「下单」链路生效：Generate/ChatTextStream 的提交会话

@@ -10,10 +10,10 @@ import (
 	"github.com/valyala/fasthttp"
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/cyi-cc/vivid2api/backend/internal/config"
-	"github.com/cyi-cc/vivid2api/backend/internal/dto"
-	"github.com/cyi-cc/vivid2api/backend/internal/platform"
-	"github.com/cyi-cc/vivid2api/backend/internal/store"
+	"github.com/cyi-cc/proxy2api/backend/internal/config"
+	"github.com/cyi-cc/proxy2api/backend/internal/dto"
+	"github.com/cyi-cc/proxy2api/backend/internal/platform"
+	"github.com/cyi-cc/proxy2api/backend/internal/store"
 )
 
 // 会话策略（JWT 无状态）：签发 24h；token 签发满 2h 仍在有效期内时，

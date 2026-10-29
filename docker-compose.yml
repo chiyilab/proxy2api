@@ -1,7 +1,7 @@
 # 单容器全量部署：Dokploy 选 Compose 类型直接吃本文件，无需独立 Dockerfile。
 # 构建步骤内嵌在 dockerfile_inline——源码仓库即全部部署输入。
 services:
-  vivid2api:
+  proxy2api:
     build:
       context: .
       dockerfile_inline: |
@@ -26,12 +26,12 @@ services:
         COPY deploy/nginx.conf /etc/nginx/conf.d/default.conf
         COPY deploy/entrypoint.sh /entrypoint.sh
         RUN chmod +x /entrypoint.sh && mkdir -p /data
-        ENV PORT=8080 SQLITE_PATH=/data/vivid2api.db
+        ENV PORT=8080 SQLITE_PATH=/data/proxy2api.db
         EXPOSE 80
         HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
           CMD wget -qO- http://127.0.0.1/livez >/dev/null 2>&1 || exit 1
         ENTRYPOINT ["/entrypoint.sh"]
-    image: vivid2api:local
+    image: proxy2api:local
     restart: unless-stopped
     ports:
       - "8080:80"
@@ -62,14 +62,14 @@ services:
     labels:
       - traefik.enable=true
       - traefik.docker.network=dokploy-network
-      - traefik.http.services.vivid2api.loadbalancer.server.port=80
-      - traefik.http.routers.vivid2api.rule=Host(`vivid2api.cyi.cc`)
-      - traefik.http.routers.vivid2api.entrypoints=websecure
-      - traefik.http.routers.vivid2api.tls=true
-      - traefik.http.routers.vivid2api.tls.certresolver=letsencrypt
-      - traefik.http.routers.vivid2api-http.rule=Host(`vivid2api.cyi.cc`)
-      - traefik.http.routers.vivid2api-http.entrypoints=web
-      - traefik.http.routers.vivid2api-http.middlewares=redirect-to-https@file
+      - traefik.http.services.proxy2api.loadbalancer.server.port=80
+      - traefik.http.routers.proxy2api.rule=Host(`proxy2api.cyi.cc`)
+      - traefik.http.routers.proxy2api.entrypoints=websecure
+      - traefik.http.routers.proxy2api.tls=true
+      - traefik.http.routers.proxy2api.tls.certresolver=letsencrypt
+      - traefik.http.routers.proxy2api-http.rule=Host(`proxy2api.cyi.cc`)
+      - traefik.http.routers.proxy2api-http.entrypoints=web
+      - traefik.http.routers.proxy2api-http.middlewares=redirect-to-https@file
 
   # 反检测浏览器（C++ 源级指纹补丁）：2api 通过 CDP 连它做 Google 登录。
   # 只在内网暴露 9222；headed 模式在容器内用 Xvfb 渲染。

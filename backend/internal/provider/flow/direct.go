@@ -41,7 +41,7 @@ func Generate(ctx context.Context, req DirectRequest) ([]byte, string, error) {
 	}
 	projectID := strings.TrimSpace(req.ProjectID)
 	if projectID == "" {
-		projectID, err = c.CreateProject(ctx, "vivid2api")
+		projectID, err = c.CreateProject(ctx, "proxy2api")
 		if err != nil {
 			return nil, "", err
 		}

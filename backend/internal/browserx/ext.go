@@ -35,7 +35,7 @@ func EmbeddedExtDir() (string, error) {
 			return
 		}
 		sum := sha256.Sum256(raw)
-		base := filepath.Join(os.TempDir(), "vivid2api-ext-"+hex.EncodeToString(sum[:6]))
+		base := filepath.Join(os.TempDir(), "proxy2api-ext-"+hex.EncodeToString(sum[:6]))
 		marker := filepath.Join(base, ".ok")
 		if _, err := os.Stat(marker); err == nil {
 			extPath = filepath.Join(base, "ezcap")

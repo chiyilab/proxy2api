@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cyi-cc/vivid2api/backend/internal/platform"
-	"github.com/cyi-cc/vivid2api/backend/internal/provider/chatgpt"
-	"github.com/cyi-cc/vivid2api/backend/internal/store"
+	"github.com/cyi-cc/proxy2api/backend/internal/platform"
+	"github.com/cyi-cc/proxy2api/backend/internal/provider/chatgpt"
+	"github.com/cyi-cc/proxy2api/backend/internal/store"
 )
 
 // openAILogin 是「账号----密码----2FA----accesstoken」导入后落库的凭据信封。

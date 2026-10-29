@@ -15,12 +15,12 @@ import (
 
 	"github.com/cyi-cc/fun"
 
-	"github.com/cyi-cc/vivid2api/backend/internal/dto"
-	"github.com/cyi-cc/vivid2api/backend/internal/provider"
-	"github.com/cyi-cc/vivid2api/backend/internal/provider/aistudio"
-	"github.com/cyi-cc/vivid2api/backend/internal/provider/chatgpt"
-	"github.com/cyi-cc/vivid2api/backend/internal/provider/flow"
-	"github.com/cyi-cc/vivid2api/backend/internal/store"
+	"github.com/cyi-cc/proxy2api/backend/internal/dto"
+	"github.com/cyi-cc/proxy2api/backend/internal/provider"
+	"github.com/cyi-cc/proxy2api/backend/internal/provider/aistudio"
+	"github.com/cyi-cc/proxy2api/backend/internal/provider/chatgpt"
+	"github.com/cyi-cc/proxy2api/backend/internal/provider/flow"
+	"github.com/cyi-cc/proxy2api/backend/internal/store"
 )
 
 // Test 模型后台试跑：与 /v1/generate 同一套调度（轮询挑号 + 并发位 +

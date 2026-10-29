@@ -5,9 +5,9 @@ import (
 	"log"
 	"time"
 
-	"github.com/cyi-cc/vivid2api/backend/internal/platform"
-	"github.com/cyi-cc/vivid2api/backend/internal/provider/chatgpt"
-	"github.com/cyi-cc/vivid2api/backend/internal/store"
+	"github.com/cyi-cc/proxy2api/backend/internal/platform"
+	"github.com/cyi-cc/proxy2api/backend/internal/provider/chatgpt"
+	"github.com/cyi-cc/proxy2api/backend/internal/store"
 )
 
 // RunQuotaMaintenance 周期巡检 status=limited 的 OpenAI 账号：配额恢复即

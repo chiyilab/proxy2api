@@ -10,11 +10,11 @@ import (
 
 	"github.com/cyi-cc/fun"
 
-	"github.com/cyi-cc/vivid2api/backend/internal/browserx"
-	"github.com/cyi-cc/vivid2api/backend/internal/config"
-	"github.com/cyi-cc/vivid2api/backend/internal/handler"
-	"github.com/cyi-cc/vivid2api/backend/internal/platform"
-	"github.com/cyi-cc/vivid2api/backend/internal/service"
+	"github.com/cyi-cc/proxy2api/backend/internal/browserx"
+	"github.com/cyi-cc/proxy2api/backend/internal/config"
+	"github.com/cyi-cc/proxy2api/backend/internal/handler"
+	"github.com/cyi-cc/proxy2api/backend/internal/platform"
+	"github.com/cyi-cc/proxy2api/backend/internal/service"
 )
 
 // mustWired 装配失败即退出:基础设施缺一不可,粘性错误由 fun 容器返回。

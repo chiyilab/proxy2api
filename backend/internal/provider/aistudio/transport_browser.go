@@ -15,7 +15,7 @@ import (
 	"github.com/bogdanfinn/fhttp/http2"
 	"github.com/bogdanfinn/tls-client/profiles"
 	tls "github.com/bogdanfinn/utls"
-	"github.com/cyi-cc/vivid2api/backend/internal/proxydial"
+	"github.com/cyi-cc/proxy2api/backend/internal/proxydial"
 	"golang.org/x/net/proxy"
 )
 

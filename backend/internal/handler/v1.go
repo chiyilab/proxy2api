@@ -22,14 +22,14 @@ import (
 
 	"github.com/cyi-cc/fun"
 
-	"github.com/cyi-cc/vivid2api/backend/internal/config"
-	"github.com/cyi-cc/vivid2api/backend/internal/dto"
-	"github.com/cyi-cc/vivid2api/backend/internal/provider"
-	"github.com/cyi-cc/vivid2api/backend/internal/provider/aistudio"
-	"github.com/cyi-cc/vivid2api/backend/internal/provider/chatgpt"
-	"github.com/cyi-cc/vivid2api/backend/internal/provider/flow"
-	"github.com/cyi-cc/vivid2api/backend/internal/service"
-	"github.com/cyi-cc/vivid2api/backend/internal/store"
+	"github.com/cyi-cc/proxy2api/backend/internal/config"
+	"github.com/cyi-cc/proxy2api/backend/internal/dto"
+	"github.com/cyi-cc/proxy2api/backend/internal/provider"
+	"github.com/cyi-cc/proxy2api/backend/internal/provider/aistudio"
+	"github.com/cyi-cc/proxy2api/backend/internal/provider/chatgpt"
+	"github.com/cyi-cc/proxy2api/backend/internal/provider/flow"
+	"github.com/cyi-cc/proxy2api/backend/internal/service"
+	"github.com/cyi-cc/proxy2api/backend/internal/store"
 )
 
 // /v1 协议面（号池对 vividai 渠道暴露的标准上游契约）：

@@ -16,9 +16,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cyi-cc/vivid2api/backend/internal/dto"
-	providererr "github.com/cyi-cc/vivid2api/backend/internal/provider"
-	"github.com/cyi-cc/vivid2api/backend/internal/util"
+	"github.com/cyi-cc/proxy2api/backend/internal/dto"
+	providererr "github.com/cyi-cc/proxy2api/backend/internal/provider"
+	"github.com/cyi-cc/proxy2api/backend/internal/util"
 )
 
 // ChatTextResult 单轮文本对话结果

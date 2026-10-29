@@ -72,7 +72,7 @@ async function login() {
             </li>
           </ul>
         </div>
-        <p class="brand-foot">vivid2api · 凭据转发号池</p>
+        <p class="brand-foot">proxy2api · 凭据转发号池</p>
       </div>
     </aside>
 

@@ -1,5 +1,5 @@
 <template>
-  <!-- vivid2api 吉祥物标识：长春花蓝→薄荷底板 + 深靛小机器人 -->
+  <!-- proxy2api 吉祥物标识：长春花蓝→薄荷底板 + 深靛小机器人 -->
   <svg
     :width="size"
     :height="size"

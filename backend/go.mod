@@ -1,4 +1,4 @@
-module github.com/cyi-cc/vivid2api/backend
+module github.com/cyi-cc/proxy2api/backend
 
 go 1.27
 

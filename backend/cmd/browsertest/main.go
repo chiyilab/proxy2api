@@ -7,7 +7,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/cyi-cc/vivid2api/backend/internal/browserx"
+	"github.com/cyi-cc/proxy2api/backend/internal/browserx"
 )
 
 func main() {

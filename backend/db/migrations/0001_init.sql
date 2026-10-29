@@ -1,4 +1,4 @@
--- vivid2api 初始 schema(SQLite)
+-- proxy2api 初始 schema(SQLite)
 
 -- 用户
 CREATE TABLE users (

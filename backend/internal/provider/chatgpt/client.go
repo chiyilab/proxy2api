@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cyi-cc/vivid2api/backend/internal/browser"
+	"github.com/cyi-cc/proxy2api/backend/internal/browser"
 
-	"github.com/cyi-cc/vivid2api/backend/internal/dto"
+	"github.com/cyi-cc/proxy2api/backend/internal/dto"
 )
 
 // Package chatgpt 对接 chatgpt.com/backend-api 渠道（纯 provider，不依赖 service/store），

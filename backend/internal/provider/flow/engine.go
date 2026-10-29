@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// Engine 是 flow2api 进程的 HTTP 客户端。vivid2api 持有账号池（Google cookie），
+// Engine 是 flow2api 进程的 HTTP 客户端。proxy2api 持有账号池（Google cookie），
 // 每次生成前把该账号的 cookie 同步到引擎（幂等），再调 /v1/chat/completions。
 type Engine struct {
 	BaseURL  string // http://127.0.0.1:8010

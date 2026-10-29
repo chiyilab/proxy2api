@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cyi-cc/vivid2api/backend/internal/provider/aistudio/waa"
+	"github.com/cyi-cc/proxy2api/backend/internal/provider/aistudio/waa"
 )
 
 const (
@@ -133,7 +133,7 @@ func newGoWAARuntime(ctx context.Context, options Options) (*goWAARuntime, error
 		workDir = filepath.Dir(filepath.Dir(options.StorageStatePath))
 	}
 	if workDir == "" {
-		workDir = filepath.Join(os.TempDir(), "vivid2api-aistudio")
+		workDir = filepath.Join(os.TempDir(), "proxy2api-aistudio")
 	}
 	runtime.cacheDirectory = filepath.Join(workDir, ".waa-interpreters")
 	reportGoStartup(options, StartupLoadingAIStudio)

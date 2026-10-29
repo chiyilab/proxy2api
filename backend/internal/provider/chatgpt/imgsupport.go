@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cyi-cc/vivid2api/backend/internal/util"
+	"github.com/cyi-cc/proxy2api/backend/internal/util"
 )
 
 // image2api 同源常量：SSE 空闲看门狗、picture_v2 生态指令、提交重试。
