@@ -73,20 +73,4 @@ export const client = {
     me: () => wrap(call('AuthSvc', 'Me')),
     changePassword: (d: unknown) => wrap(call('AuthSvc', 'ChangePassword', d)),
   },
-  licenseSvc: {
-    status: () =>
-      wrap(
-        call<{
-          licensed: boolean
-          msg: string
-          domain: string
-          expiresAt: number
-          card: string
-          appid: string
-          checkedAt: number
-        }>('LicenseSvc', 'Status'),
-      ),
-    activate: (d: { card: string; domain?: string }) =>
-      wrap(call<{ licensed: boolean; msg: string; domain: string; expiresAt: number; card: string }>('LicenseSvc', 'Activate', d)),
-  },
 }

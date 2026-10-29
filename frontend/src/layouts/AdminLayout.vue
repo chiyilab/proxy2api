@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, h, onMounted, onUnmounted, ref } from 'vue'
+import { computed, h } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NIcon, NAvatar, NDropdown } from 'naive-ui'
 import {
@@ -15,7 +15,6 @@ import {
 } from '@vicons/ionicons5'
 
 import { call, clearSession, getUser } from '../api/client'
-import { client } from '../api/svc'
 import BrandWordmark from '../components/BrandWordmark.vue'
 
 const route = useRoute()
@@ -60,57 +59,6 @@ async function onUserSelect(key: string) {
   }
 }
 
-// ---- 授权卡密：5s 轮询状态,未授权全屏激活界面 ----
-
-const licChecking = ref(true)
-const licensed = ref(true)
-const licMsg = ref('')
-const licDomain = ref('')
-const licExpiresAt = ref(0)
-const licCard = ref('')
-const cardInput = ref('')
-const activating = ref(false)
-const activateError = ref('')
-let licTimer: ReturnType<typeof setInterval> | undefined
-
-async function refreshLicense() {
-  const res = await client.licenseSvc.status()
-  licChecking.value = false
-  if (res.status === 0 && res.data) {
-    licensed.value = res.data.licensed
-    licMsg.value = res.data.msg
-    licDomain.value = res.data.domain
-    licExpiresAt.value = res.data.expiresAt
-    licCard.value = res.data.card
-  }
-}
-
-const expiresText = computed(() =>
-  licExpiresAt.value > 0 ? new Date(licExpiresAt.value * 1000).toLocaleString('zh-CN') : '永久',
-)
-
-async function onActivate() {
-  if (!cardInput.value.trim() || activating.value) return
-  activating.value = true
-  activateError.value = ''
-  const res = await client.licenseSvc.activate({ card: cardInput.value.trim() })
-  activating.value = false
-  if (res.status === 0 && res.data?.licensed) {
-    licensed.value = true
-    licMsg.value = res.data.msg
-    licCard.value = res.data.card
-    cardInput.value = ''
-    void refreshLicense()
-  } else {
-    activateError.value = res.msg || res.message || '激活失败'
-  }
-}
-
-onMounted(() => {
-  void refreshLicense()
-  licTimer = setInterval(refreshLicense, 5000)
-})
-onUnmounted(() => clearInterval(licTimer))
 </script>
 
 <template>
@@ -170,33 +118,6 @@ onUnmounted(() => clearInterval(licTimer))
       </div>
     </nav>
 
-    <!-- 授权未激活/失效:全屏激活界面 -->
-    <div v-if="!licChecking && !licensed" class="lic-overlay">
-      <div class="lic-card">
-        <div class="lic-brand"><BrandWordmark :height="30" /></div>
-        <h2 class="lic-title">服务未授权</h2>
-        <p class="lic-sub">
-          {{ licMsg || '请输入卡密激活服务' }}
-          <template v-if="licDomain"> · 绑定域名 {{ licDomain }}</template>
-        </p>
-
-        <div class="lic-field">
-          <input
-            v-model="cardInput"
-            class="lic-input"
-            placeholder="XXXX-XXXX-XXXX-XXXX"
-            spellcheck="false"
-            @keyup.enter="onActivate"
-          />
-        </div>
-        <p v-if="activateError" class="lic-error">{{ activateError }}</p>
-        <button class="lic-btn" :disabled="activating || !cardInput.trim()" @click="onActivate">
-          {{ activating ? '校验中…' : '激活' }}
-        </button>
-        <p v-if="licCard" class="lic-meta">已绑卡密 {{ licCard }} · 到期 {{ expiresText }}</p>
-        <p class="lic-meta dim">每 5 秒自动复查授权状态</p>
-      </div>
-    </div>
   </div>
 </template>
 
@@ -401,48 +322,6 @@ onUnmounted(() => clearInterval(licTimer))
   .dock-item { width: var(--dock-item-w); height: 52px; }
   .dock-icon { font-size: 18px; }
 }
-
-/* ── 授权激活浮层 ── */
-.lic-overlay {
-  position: fixed; inset: 0; z-index: 1000;
-  background:
-    radial-gradient(900px 500px at 80% 0%, rgba(107, 121, 255, 0.25), transparent 60%),
-    radial-gradient(700px 500px at 10% 100%, rgba(102, 227, 205, 0.2), transparent 60%),
-    #e9e7fb;
-  display: flex; align-items: center; justify-content: center;
-}
-.lic-card {
-  width: 380px; padding: 36px 32px; border-radius: 24px;
-  background: var(--glass-surface); border: 1px solid var(--glass-border);
-  backdrop-filter: blur(var(--glass-blur)) saturate(160%);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(160%);
-  box-shadow: var(--glass-shadow); text-align: center;
-}
-.lic-brand { display: flex; justify-content: center; margin-bottom: 18px; }
-.lic-title { font-size: 19px; font-weight: 700; color: var(--fg); margin: 0 0 6px; }
-.lic-sub { font-size: 12.5px; color: var(--fg-3); margin: 0 0 20px; }
-.lic-input {
-  width: 100%; box-sizing: border-box; padding: 11px 14px;
-  border: 1px solid var(--hairline-2); border-radius: 12px;
-  font-size: 14px; letter-spacing: 0.08em; text-align: center;
-  background: var(--glass-surface-2); color: var(--fg); outline: none;
-  transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
-}
-.lic-input:focus { border-color: var(--ink); box-shadow: 0 0 0 3px var(--ink-soft); }
-.lic-error { font-size: 12px; color: var(--err); margin: 8px 0 0; }
-.lic-btn {
-  width: 100%; margin-top: 14px; padding: 11px 0;
-  border: none; border-radius: 12px; cursor: pointer;
-  background: var(--grad-ink); color: #fff;
-  font-size: 14px; font-weight: 600; letter-spacing: 0.05em;
-  box-shadow: 0 6px 20px rgba(85, 96, 232, 0.4);
-  transition: opacity var(--dur) var(--ease), transform 0.1s var(--ease);
-}
-.lic-btn:hover:not(:disabled) { opacity: 0.92; }
-.lic-btn:active:not(:disabled) { transform: scale(0.98); }
-.lic-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.lic-meta { font-size: 11.5px; color: var(--fg-3); margin: 12px 0 0; }
-.lic-meta.dim { color: var(--fg-faint); margin-top: 4px; }
 
 @media (prefers-reduced-motion: reduce) {
   .dock-pill, .dock-icon, .page-fade-enter-active, .page-fade-leave-active { transition: none; }

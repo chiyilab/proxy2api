@@ -122,9 +122,6 @@ func truncErrMsg(s string, max int) string {
 }
 
 func (v1 *V1) authenticate(c *fun.RouteCtx) (*store.Token, int, string) {
-	if !service.Licensed() {
-		return nil, http.StatusServiceUnavailable, "服务未授权"
-	}
 	parts := strings.Fields(string(c.RequestCtx.Request.Header.Peek("Authorization")))
 	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || parts[1] == "" {
 		return nil, http.StatusUnauthorized, "无效的 API Key"

@@ -48,7 +48,6 @@ func main() {
 		f.BindService(&service.LogSvc{}),
 		f.BindService(&service.UserSvc{}),
 		f.BindService(&service.SystemSvc{}),
-		f.BindService(&service.LicenseSvc{}),
 	} {
 		if binding != nil {
 			log.Fatal(binding)
@@ -64,8 +63,6 @@ func main() {
 	// 落库数据加密密钥：独立于 JWT_SECRET，未配置时持久化到 settings，
 	// 否则重启换密钥、已存账号凭据全部解不开。
 	cfg.DataSecret = service.ResolveDataSecret(db.Q, cfg)
-	// 授权卡密复查循环:5s 一次,未激活时整站拒用(守卫+/v1 共用 Licensed())
-	service.StartLicenseLoop(db)
 	// 注册机内存态不落库：重启后把中断的“注册中”邮箱恢复为可注册。
 	service.RecoverOutlookJobs(db)
 	if err := handler.RegisterV1Routes(f, &handler.V1{

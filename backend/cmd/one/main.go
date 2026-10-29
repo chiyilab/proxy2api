@@ -62,7 +62,6 @@ func main() {
 		f.BindService(&service.LogSvc{}),
 		f.BindService(&service.UserSvc{}),
 		f.BindService(&service.SystemSvc{}),
-		f.BindService(&service.LicenseSvc{}),
 	} {
 		if binding != nil {
 			log.Fatal(binding)
@@ -75,7 +74,6 @@ func main() {
 
 	db := mustWired(fun.Wired[platform.DB]())
 	cfg.DataSecret = service.ResolveDataSecret(db.Q, cfg)
-	service.StartLicenseLoop(db)
 	service.RecoverOutlookJobs(db)
 	if err := handler.RegisterV1Routes(f, &handler.V1{
 		Q:   db.Q,
