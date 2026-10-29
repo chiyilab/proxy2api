@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
 	"time"
 
@@ -172,4 +171,10 @@ func RunOpenAITokenRefresh(ctx context.Context, db *platform.DB, secret string) 
 	}
 }
 
-var errNoBrowser = errors.New("浏览器未就绪")
+func truncateStr(s string, max int) string {
+	r := []rune(s)
+	if len(r) > max {
+		return string(r[:max]) + "…"
+	}
+	return s
+}

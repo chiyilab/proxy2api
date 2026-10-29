@@ -22,7 +22,7 @@ type Config struct {
 
 	// 上游代理唯一来源为 settings.upstream_proxy（管理台设置页），不走环境变量。
 
-	LogRetentionDays int // request_logs 保留天数；≤0 不清理
+	LogRetentionDays int // request_logs 保留天数；默认 1 天（24 小时），≤0 不清理
 }
 
 func (c *Config) New() {
@@ -42,7 +42,7 @@ func (c *Config) New() {
 		c.JWTSecret = hex.EncodeToString(b)
 		log.Println("config: JWT_SECRET not set, generated ephemeral secret (sessions reset on restart)")
 	}
-	c.LogRetentionDays = 3
+	c.LogRetentionDays = 1
 	if days, err := strconv.Atoi(strings.TrimSpace(os.Getenv("LOG_RETENTION_DAYS"))); err == nil {
 		c.LogRetentionDays = days
 	}

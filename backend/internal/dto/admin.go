@@ -1,66 +1,11 @@
 package dto
 
-// 管理端 DTO：字段名对齐前端（vivid 渠道/模型页契约）。
+// 管理端 DTO：字段名对齐前端（渠道/模型页契约）。
 // fun 不支持 float64——金额/配额一律"分"(int64)，比率"基点"(1/100%)。
 
-// ---- 账号（渠道）----
+// ---- 模型 ----
 
-// ChannelView 账号行：本端统计 + 实时上游余额（拉不到为 null，前端显 "-"）。
-type ChannelView struct {
-	Id              int64    `json:"id"`
-	Name            string   `json:"name"`
-	BaseUrl         string   `json:"baseUrl"`
-	KeyMask         string   `json:"keyMask"`
-	Enabled         bool     `json:"enabled"`
-	Priority        int64    `json:"priority"`
-	Models          []string `json:"models"`
-	SuccessCount    int64    `json:"successCount"`
-	FailedCount     int64    `json:"failedCount"`
-	UsedCredits     int64    `json:"usedCredits"`
-	UpstreamBalance *int64   `json:"upstreamBalance"`
-	CreatedAt       int64    `json:"createdAt"`  // Unix 秒
-	LastUsedAt      int64    `json:"lastUsedAt"` // Unix 秒，0=未调用
-}
-
-// ChannelListDto 账号列表过滤（对齐老账号池：search/status/分页）。
-// fun 约束：可省略字段一律指针。
-type ChannelListDto struct {
-	Search   *string `json:"search"`
-	Enabled  *bool   `json:"enabled"`
-	Page     *int64  `json:"page"`
-	PageSize *int64  `json:"pageSize"`
-}
-
-// ChannelListView 分页回包。
-type ChannelListView struct {
-	Total    int64         `json:"total"`
-	Accounts []ChannelView `json:"accounts"`
-}
-
-// SaveChannelDto 新增/编辑账号；ID=0 新增。ApiKey 留空 = 编辑时保持原值。
-type SaveChannelDto struct {
-	Id       int64  `json:"id"`
-	Name     string `json:"name"`
-	BaseUrl  string `json:"baseUrl"`
-	ApiKey   string `json:"apiKey"`
-	Priority int64  `json:"priority"`
-	Enabled  bool   `json:"enabled"`
-}
-
-type DeleteChannelDto struct {
-	Id int64 `json:"id"`
-}
-
-// FetchChannelModelsDto 拉上游模型：Id>0 读库内渠道密钥，
-// 否则用表单 BaseUrl+ApiKey 预览（新增保存前）。
-// fun 约束：可能被前端省略的字段必须是指针。
-type FetchChannelModelsDto struct {
-	Id      *int64  `json:"id"`
-	BaseUrl *string `json:"baseUrl"`
-	ApiKey  *string `json:"apiKey"`
-}
-
-// ChannelModelSpec 上游模型规格（/v1/models 透传 + 别名/已导入标记）。
+// ChannelModelSpec 模型规格：kind/档位/参考素材上限（库内 spec 快照）。
 type ChannelModelSpec struct {
 	Id              string      `json:"id"`
 	Kind            string      `json:"kind"`
@@ -71,17 +16,7 @@ type ChannelModelSpec struct {
 	RefAudios       int64       `json:"refAudios"`
 	RefVideoSeconds int64       `json:"refVideoSeconds"`
 	RefAudioSeconds int64       `json:"refAudioSeconds"`
-	Alias           string      `json:"alias"`
-	Imported        bool        `json:"imported"`
 }
-
-// ImportChannelModelsDto 勾选导入：models 为 FetchChannelModels 返回的子集（含 Alias）。
-type ImportChannelModelsDto struct {
-	Id     int64              `json:"id"`
-	Models []ChannelModelSpec `json:"models"`
-}
-
-// ---- 模型 ----
 
 // ModelPrice 单档售价：每消耗 1 上游积分收 price 积分。
 type ModelPrice struct {
@@ -126,7 +61,7 @@ type ModelTestDto struct {
 	Prompt string `json:"prompt"`
 }
 
-// ModelTestView 试跑回包：image 为本端 /v1/file 签名地址，text 为全文。
+// ModelTestView 试跑回包：image 为 data URI（base64），text 为全文。
 type ModelTestView struct {
 	Kind       string `json:"kind"`
 	Result     string `json:"result"`

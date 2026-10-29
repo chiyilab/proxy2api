@@ -5,6 +5,7 @@ import { NIcon, NAvatar, NDropdown } from 'naive-ui'
 import {
   GridOutline,
   LayersOutline,
+  MailOutline,
   CubeOutline,
   DocumentTextOutline,
   SettingsOutline,
@@ -26,6 +27,7 @@ const renderIcon = (icon: unknown) => () => h(NIcon, { size: 18 }, { default: ()
 const navItems = [
   { label: '仪表盘', key: 'dashboard', icon: GridOutline },
   { label: '号池', key: 'pool', icon: LayersOutline },
+  { label: '邮箱', key: 'outlooks', icon: MailOutline },
   { label: '模型', key: 'models', icon: CubeOutline },
   { label: '日志', key: 'logs', icon: DocumentTextOutline },
   { label: '设置', key: 'settings', icon: SettingsOutline },

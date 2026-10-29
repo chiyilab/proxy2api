@@ -24,12 +24,22 @@ export const client = {
     delete: (d: unknown) => wrap(call('AccountSvc', 'Delete', d)),
     deleteBatch: (d: unknown) => wrap(call<{ message: string }>('AccountSvc', 'DeleteBatch', d)),
   },
-  channelSvc: {
-    list: (d?: unknown) => wrap(call<unknown[]>('ChannelSvc', 'List', d)),
-    save: (d: unknown) => wrap(call('ChannelSvc', 'Save', d)),
-    delete: (d: unknown) => wrap(call('ChannelSvc', 'Delete', d)),
-    fetchModels: (d: unknown) => wrap(call<unknown[]>('ChannelSvc', 'FetchModels', d)),
-    importModels: (d: unknown) => wrap(call('ChannelSvc', 'ImportModels', d)),
+  outlookSvc: {
+    import: (d: { raw: string }) => wrap(call<{ imported: number; skipped: number }>('OutlookSvc', 'Import', d)),
+    list: (d: unknown) => wrap(call<{ items: unknown[]; total: number; counts: unknown }>('OutlookSvc', 'List', d)),
+    delete: (d: { id: number }) => wrap(call('OutlookSvc', 'Delete', d)),
+    deleteMany: (d: { ids: number[] }) => wrap(call('OutlookSvc', 'DeleteMany', d)),
+    verify: (d: { id: number }) => wrap(call('OutlookSvc', 'Verify', d)),
+    verifyMany: (d: { ids: number[] }) => wrap(call<{ ok: number; fail: number }>('OutlookSvc', 'VerifyMany', d)),
+    reset: (d: { ids: number[] }) => wrap(call('OutlookSvc', 'Reset', d)),
+    mails: (d: { id: number }) => wrap(call<{ items: unknown[] }>('OutlookSvc', 'Mails', d)),
+    body: (d: { id: number; msgId: string }) => wrap(call<{ content: string }>('OutlookSvc', 'Body', d)),
+  },
+  regSvc: {
+    status: () => wrap(call<unknown>('RegSvc', 'Status')),
+    start: () => wrap(call<unknown>('RegSvc', 'Start')),
+    stop: () => wrap(call<unknown>('RegSvc', 'Stop')),
+    setWorkers: (d: { workers: number }) => wrap(call<unknown>('RegSvc', 'SetWorkers', d)),
   },
   modelSvc: {
     adminList: (d?: unknown) => wrap(call<unknown[]>('ModelSvc', 'List', d)),
@@ -50,11 +60,6 @@ export const client = {
     getProxy: () => wrap(call<{ proxy: string; extract: boolean }>('SystemSvc', 'GetProxy')),
     saveProxy: (d: unknown) => wrap(call('SystemSvc', 'SaveProxy', d)),
     testProxy: (d: unknown) => wrap(call<{ spec: string; resolved: string; exitIp: string; latencyMs: number }>('SystemSvc', 'TestProxy', d)),
-  },
-  flowSvc: {
-    config: () => wrap(call<{ engineUrl: string; engineKey: string; captchaKey: string; engineAdmin: string; engineReachable: boolean; captchaPushed: boolean }>('FlowSvc', 'Config')),
-    saveConfig: (d: unknown) => wrap(call('FlowSvc', 'SaveConfig', d)),
-    balance: () => wrap(call<{ ok: boolean; balance: number; msg: string }>('FlowSvc', 'Balance')),
   },
   logSvc: {
     list: (d: unknown) => wrap(call('LogSvc', 'List', d)),

@@ -40,22 +40,11 @@ services:
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET required}
       # 凭据/APIKey 落库加密密钥：改了旧密文全废，必须固定
       DATA_SECRET: ${DATA_SECRET:?DATA_SECRET required}
-      # 请求日志保留天数：默认 3 天自动清理，0 或负数不清理
-      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-3}
-      # Flow（Google Veo）直连出视频：不依赖 flow2api 引擎
-      FLOW_DIRECT: "1"
-      # EZCaptcha 打码 key（出片走 API；登录时写进 cloak 里的 EZ 扩展）
-      EZCAPTCHA_KEY: "a0c3a410f7d94b13bc58cfa08f2f6ec6025159"
-      # cloak 容器里扩展的绝对路径（用于计算 unpacked 扩展 ID）
-      FLOW_EXT_PATH: "/ext/ezcap"
-      # 登录用 CloakBrowser（源码级指纹补丁的 Chromium）：普通 Chromium 会被
-      # Google 判 signin/rejected；2api 通过 CDP 连它完成 Google 登录
-      FLOW_BROWSER_CDP: "http://cloakbrowser:9222"
+      # 请求日志保留天数：默认 1 天（24 小时）自动清理，0 或负数不清理
+      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-1}
     volumes:
       # sqlite 持久化：号池凭据/设置/日志全在里面，容器重建不丢
       - app-data:/data
-      # 内置 EZCaptcha 扩展解到这里， cloak 容器只读挂载
-      - cloak-ext:/app-ext
     networks:
       - dokploy-network
       - default
@@ -71,31 +60,9 @@ services:
       - traefik.http.routers.proxy2api-http.entrypoints=web
       - traefik.http.routers.proxy2api-http.middlewares=redirect-to-https@file
 
-  # 反检测浏览器（C++ 源级指纹补丁）：2api 通过 CDP 连它做 Google 登录。
-  # 只在内网暴露 9222；headed 模式在容器内用 Xvfb 渲染。
-  cloakbrowser:
-    image: cloakhq/cloakbrowser
-    command: >
-      cloakserve --headless=false --idle-timeout=600
-      --load-extension=/ext/ezcap
-      --disable-extensions-except=/ext/ezcap
-    restart: unless-stopped
-    expose:
-      - "9222"
-    volumes:
-      - cloak-profile:/profile
-      # 2api 启动时把内置 EZCaptcha 扩展解到这个卷，cloak 从这里加载
-      - cloak-ext:/ext:ro
-    environment:
-      CLOAKBROWSER_SUPPRESS_FONT_WARNING: "1"
-    networks:
-      - default
-
 networks:
   dokploy-network:
     external: true
 
 volumes:
   app-data:
-  cloak-profile:
-  cloak-ext:

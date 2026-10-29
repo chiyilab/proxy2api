@@ -18,61 +18,6 @@ const proxyTesting = ref(false)
 const proxyMsg = ref<{ ok: boolean; text: string } | null>(null)
 const proxyTest = ref<ProxyTest | null>(null)
 
-// ---- 打码配置（Google 视频 / EZCaptcha）----
-const flowCfg = ref({ engineUrl: '', engineKey: '', captchaKey: '', engineAdmin: '' })
-const flowBusy = ref(false)
-const flowMsg = ref<{ ok: boolean; text: string } | null>(null)
-// EZCaptcha 余额（后端以字符串返回，fun 不支持 float64）
-const capBalance = ref<string>('')
-const capBusy = ref(false)
-
-async function refreshBalance() {
-  capBusy.value = true
-  try {
-    const r = await client.flowSvc.balance()
-    if (r.status === 0 && r.data) {
-      const d = r.data as { ok: boolean; balance: string; msg: string }
-      capBalance.value = d.ok ? d.balance : ''
-      if (!d.ok) flowMsg.value = { ok: false, text: d.msg || '余额查询失败' }
-    } else {
-      flowMsg.value = { ok: false, text: r.msg || '余额查询失败' }
-    }
-  } finally {
-    capBusy.value = false
-  }
-}
-
-async function loadFlow() {
-  const r = await client.flowSvc.config()
-  if (r.status === 0 && r.data) {
-    const d = r.data as any
-    flowCfg.value = {
-      engineUrl: d.engineUrl || '',
-      engineKey: d.engineKey || '',
-      captchaKey: d.captchaKey || '',
-      engineAdmin: d.engineAdmin || '',
-    }
-    // 余额随配置返回，打开设置页即可见
-    capBalance.value = d.captchaBalance || ''
-    if (d.captchaBalanceMsg) flowMsg.value = { ok: false, text: d.captchaBalanceMsg }
-  } else if (r.msg) {
-    flowMsg.value = { ok: false, text: r.msg }
-  }
-}
-
-async function saveFlow() {
-  flowMsg.value = null
-  flowBusy.value = true
-  const r = await client.flowSvc.saveConfig(flowCfg.value)
-  flowBusy.value = false
-  if (r.status === 0) {
-    flowMsg.value = { ok: true, text: '已保存' }
-  } else {
-    flowMsg.value = { ok: false, text: r.msg || '保存失败' }
-  }
-}
-
-
 const storageText: Record<string, string> = { rustfs: 'RustFS 对象存储', sqlite: '本地 SQLite 兜底' }
 
 async function load() {
@@ -80,8 +25,6 @@ async function load() {
   if (r.status === 0) info.value = r.data as SysInfo
   const pr = await client.systemSvc.getProxy()
   if (pr.status === 0 && pr.data) proxySpec.value = pr.data.proxy
-  await loadFlow()
-  await refreshBalance()
 }
 
 async function saveProxy() {
@@ -180,7 +123,7 @@ onMounted(load)
             <div class="info-row"><dt>存储后端</dt><dd>{{ info ? storageText[info.storage] : '—' }}</dd></div>
             <div class="info-row"><dt>池内账号</dt><dd class="num">{{ info?.accounts ?? '—' }}</dd></div>
             <div class="info-row"><dt>模型目录</dt><dd class="num">{{ info?.models ?? '—' }}</dd></div>
-            <div class="info-row"><dt>对外协议</dt><dd class="mono">/v1（vivid 兼容 · NDJSON）</dd></div>
+            <div class="info-row"><dt>对外协议</dt><dd class="mono">/v1（OpenAI Images）</dd></div>
             <div class="info-row"><dt>转发上游</dt><dd class="mono">chatgpt.com/backend-api</dd></div>
           </dl>
         </div>
@@ -212,28 +155,6 @@ onMounted(load)
             <button class="btn-ink" :disabled="proxyBusy" @click="saveProxy">{{ proxyBusy ? '保存中…' : '保存' }}</button>
             <button class="btn-ghost" :disabled="proxyTesting" @click="testProxy">{{ proxyTesting ? '测试中…' : '测试' }}</button>
           </div>
-        </div>
-      </section>
-
-      <section class="panel">
-        <div class="panel-head">
-          <div>
-            <div class="panel-title">打码配置</div>
-            <div class="panel-sub">Google 视频 · reCAPTCHA 打码走 EZCaptcha</div>
-          </div>
-        </div>
-        <div class="panel-body">
-          <div class="field">
-            <span>EZCaptcha Key</span>
-            <input v-model="flowCfg.captchaKey" type="password" placeholder="打码 API key" />
-          </div>
-          <div class="info-row">
-            <dt>余额</dt>
-            <dd class="mono">{{ capBalance ? capBalance + ' USD' : '—' }}</dd>
-            <button class="btn-ghost" :disabled="capBusy" @click="refreshBalance">{{ capBusy ? '查询中…' : '刷新' }}</button>
-          </div>
-          <div v-if="flowMsg" class="pw-msg" :class="{ ok: flowMsg.ok }">{{ flowMsg.text }}</div>
-          <button class="btn-ink" :disabled="flowBusy" @click="saveFlow">{{ flowBusy ? '保存中…' : '保存' }}</button>
         </div>
       </section>
     </div>

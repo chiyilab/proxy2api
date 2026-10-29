@@ -13,10 +13,8 @@ import (
 	"github.com/cyi-cc/fun"
 
 	"github.com/cyi-cc/proxy2api/backend/internal/config"
-	"github.com/cyi-cc/proxy2api/backend/internal/browserx"
 	"github.com/cyi-cc/proxy2api/backend/internal/dto"
 	"github.com/cyi-cc/proxy2api/backend/internal/platform"
-	"github.com/cyi-cc/proxy2api/backend/internal/provider/aistudio"
 	"github.com/cyi-cc/proxy2api/backend/internal/provider/chatgpt"
 	"github.com/cyi-cc/proxy2api/backend/internal/store"
 )
@@ -67,14 +65,9 @@ func jwtClaims(tok string) map[string]any {
 }
 
 // recognize 返回 (凭据原文, 账号名, 是否有效)。
-// openai: ChatGPT access token JWT;aistudio: Google cookie 头串 → storage state JSON。
+// 号池只收 OpenAI：ChatGPT access token JWT。
 func recognize(provider, line string) (cred, name string, ok bool) {
 	line = strings.TrimSpace(line)
-	// Google/Flow 已不支持粘贴 Cookie 导入：只能用 账号----密码----2FA 登录，
-	// 由 CloakBrowser 换取新鲜 cookie（保证有 SAPISID 且不依赖手工复制）。
-	if provider == "aistudio" {
-		return "", "", false
-	}
 	if provider != "openai" {
 		return "", "", false
 	}
@@ -172,7 +165,10 @@ func (s *AccountSvc) AdminList(d dto.AccountListDto) (dto.AccountListView, error
 // Add 批量导入：识别+去重 → inserting 状态落库 → 本地校验落 normal/failed。
 func (s *AccountSvc) Add(d dto.AccountAddDto) (dto.AccountAddView, error) {
 	ctx := context.Background()
-	if d.Provider == "" || strings.TrimSpace(d.Credentials) == "" {
+	if d.Provider != "openai" {
+		return dto.AccountAddView{}, fun.Error(4001, "只支持 OpenAI（ChatGPT）账号")
+	}
+	if strings.TrimSpace(d.Credentials) == "" {
 		return dto.AccountAddView{}, fun.Error(4001, "凭据不能为空")
 	}
 	weight, conc := d.Weight, d.Concurrency
@@ -194,38 +190,10 @@ func (s *AccountSvc) Add(d dto.AccountAddDto) (dto.AccountAddView, error) {
 		var cred, name string
 		var ok bool
 		var pendingExp *int64
-		// 新导入格式（浏览器登录型）：
-		//   Google/Flow  : 账号----密码----2FA
-		//   OpenAI       : 账号----密码----2FA----accesstoken
-		// 浏览器不可用时拒绝导入，不静默降级。
-		if d.Provider == "aistudio" {
-			if email, pass, totp, isLogin := parseLoginFormat(line); isLogin {
-				if ready, msg := browserx.Status(); !ready {
-					return dto.AccountAddView{}, fun.Error(5031, "浏览器未就绪，拒绝导入："+msg)
-				}
-				cookie, lerr := browserx.LoginTOTP(ctx, email, pass, totp)
-				if lerr != nil {
-					skipped++
-					lastImportErr = lerr
-					continue
-				}
-				// 浏览器给的是 Cookie 头，AI Studio 探测/运行时要的是 storage state JSON，
-				// 这里必须转换（否则探测报 invalid character 'S'）。
-				state, serr := aistudio.StorageStateFromCookieHeader(cookie)
-				if serr != nil {
-					skipped++
-					lastImportErr = fmt.Errorf("登录成功但 Cookie 转换失败: %w", serr)
-					continue
-				}
-				cred, name, ok = string(state), email, true
-			}
-		} else if d.Provider == "openai" {
+		// 导入格式：账号----密码----2FA----accesstoken（token 可留空，
+		// 后端用指纹 HTTP 登录换新；纯 JWT 也直接收）。
+		if d.Provider == "openai" {
 			if email, pass, totp, token, isLogin := parseOpenAIFormat(line); isLogin {
-				if token == "" {
-					if ready, msg := browserx.Status(); !ready {
-						return dto.AccountAddView{}, fun.Error(5031, "浏览器未就绪，拒绝导入："+msg)
-					}
-				}
 				accProxy, _ := ResolveUpstreamProxy(ctx, s.DB.Q)
 				env, exp, lerr := buildOpenAICredential(ctx, accProxy, email, pass, totp, token)
 				if lerr != nil {
@@ -302,23 +270,6 @@ func (s *AccountSvc) Add(d dto.AccountAddDto) (dto.AccountAddView, error) {
 	return dto.AccountAddView{Imported: imported, Skipped: skipped, Accounts: created}, nil
 }
 
-// parseLoginFormat 解析「账号----密码----2FA密钥」；2FA 允许为空（无 2FA 的号）。
-func parseLoginFormat(line string) (email, pass, totp string, ok bool) {
-	parts := strings.Split(line, "----")
-	if len(parts) < 2 {
-		return "", "", "", false
-	}
-	email = strings.TrimSpace(parts[0])
-	pass = strings.TrimSpace(parts[1])
-	if len(parts) >= 3 {
-		totp = strings.TrimSpace(parts[2])
-	}
-	if !strings.Contains(email, "@") || pass == "" {
-		return "", "", "", false
-	}
-	return email, pass, totp, true
-}
-
 func (s *AccountSvc) Update(d dto.AccountUpdateDto) error {
 	if d.Name == nil || strings.TrimSpace(*d.Name) == "" {
 		return fun.Error(4001, "账号名不能为空")
@@ -346,53 +297,25 @@ func (s *AccountSvc) Toggle(d dto.AccountToggleDto) error {
 }
 
 func (s *AccountSvc) Delete(d dto.AccountDeleteDto) error {
-	AIStudio(s.DB.Q, s.Cfg.DataSecret).EvictAccount(d.Id)
+	ResetRunning(d.Id)
 	return s.DB.Q.DeleteProviderAccount(context.Background(), d.Id)
 }
 
 func (s *AccountSvc) DeleteBatch(d dto.AccountDeleteBatchDto) (dto.AccountDeleteBatchView, error) {
 	for _, id := range d.Ids {
-		AIStudio(s.DB.Q, s.Cfg.DataSecret).EvictAccount(id)
+		ResetRunning(id)
 		_ = s.DB.Q.DeleteProviderAccount(context.Background(), id)
 	}
 	return dto.AccountDeleteBatchView{Message: fmt.Sprintf("已删除 %d 个账号", len(d.Ids))}, nil
 }
 
-// probeAccount 导入后真实探测：chatgpt /conversation/init 读 image_gen 配额；
-// aistudio 走免 WAA 的 ListModels+权益层探测。AuthFailed → failed（号死）；
-// 网络错误 → failed 附注（可改回 retry 等下轮）。
+// probeAccount 导入后真实探测：chatgpt /conversation/init 读 image_gen 配额。
+// AuthFailed → failed（号死）；网络错误 → failed 附注（可改回 retry 等下轮）。
 func probeAccount(q *store.Queries, secret string, id int64, cred, proxy, provider string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	if provider == "aistudio" {
-		status, note, email, newCred := ProbeAIStudio(ctx, []byte(cred), proxy)
-		if email != "" {
-			_, _ = q.SetAccountName(ctx, store.SetAccountNameParams{Name: email, ID: id})
-		}
-		if newCred != nil {
-			if enc, err := EncryptKey(secret, string(newCred)); err == nil {
-				_, _ = q.SetAccountCredential(ctx, store.SetAccountCredentialParams{Credential: enc, ID: id, Provider: "aistudio"})
-			}
-		}
-		_ = q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: status, Note: note, ID: id})
-		// 额度列展示 Flow 积分（Google 账号池与 AI Studio 共用；引擎可读时顺手刷新）
-		if email != "" && status == "normal" {
-			credits, flowCred, cerr := FlowRegister(ctx, q, cred, email, proxy)
-			if flowCred != nil {
-				if enc, err := EncryptKey(secret, string(flowCred)); err == nil {
-					_, _ = q.SetAccountCredential(ctx, store.SetAccountCredentialParams{Credential: enc, ID: id, Provider: "aistudio"})
-				}
-			}
-			if cerr == nil {
-				c := int64(credits)
-				_, _ = q.SyncAccountQuota(ctx, store.SyncAccountQuotaParams{ID: id, QuotaRemaining: &c, Provider: "aistudio"})
-			} else {
-				// Flow 绑定失败不影响 AI Studio 可用性，但要把原因写进备注，
-				// 否则额度列只会显示“—”，看不出是引擎没连通还是 cookie 缺 OSID。
-				note = note + " · Flow 未绑定: " + truncateStr(cerr.Error(), 120)
-				_ = q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: status, Note: note, ID: id})
-			}
-		}
+	if provider != "openai" {
+		_ = q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: "failed", Note: "不支持的账号类型", ID: id})
 		return
 	}
 	p := &chatgpt.Client{}

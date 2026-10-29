@@ -3,11 +3,12 @@
     <header class="page-head">
       <div>
         <h1>账号池</h1>
-        <p>ChatGPT 渠道账号 · 凭据直转 chatgpt.com · 最新在前</p>
+        <p>ChatGPT 渠道账号 · 邮箱注册机产出 · 凭据直转 chatgpt.com · 最新在前</p>
       </div>
       <div class="head-actions">
         <button v-if="selected.size" class="btn-danger" @click="delSelected"><AppIcon name="trash" :size="14" />删除选中（{{ selected.size }}）</button>
-        <button class="btn-ink" @click="openAdd"><AppIcon name="plus" :size="14" />添加账号</button>
+        <button class="btn-ghost" @click="$router.push({ name: 'outlooks' })"><AppIcon name="mail" :size="14" />邮箱注册</button>
+        <button class="btn-ink" @click="openAdd"><AppIcon name="plus" :size="14" />手动添加</button>
       </div>
     </header>
 
@@ -64,7 +65,7 @@
               </td>
             </tr>
             <tr v-if="loading"><td colspan="14" class="empty">正在加载账号…</td></tr>
-            <tr v-else-if="!paged.length"><td colspan="14" class="empty">没有账号，点右上角「添加账号」导入</td></tr>
+            <tr v-else-if="!paged.length"><td colspan="14" class="empty">没有账号，去「邮箱」页批量导入邮箱并注册，或点右上角「手动添加」</td></tr>
           </tbody>
         </table>
       </div>
@@ -130,22 +131,16 @@ const credentialLocked = computed(() => !recognizing.value && importStats.value 
 function reRecognize() { importStats.value = null; importSummary.value = null; scheduleRecognition() }
 
 
-const providerText = { openai: 'OpenAI', aistudio: 'Google' }
+const providerText = { openai: 'OpenAI' }
 const providerTabs = [
   { value: '', label: '全部' },
   { value: 'openai', label: 'OpenAI' },
-  { value: 'aistudio', label: 'Google' },
 ]
 const addProviders = [
   { value: 'openai', label: 'OpenAI（ChatGPT）' },
-  { value: 'aistudio', label: 'Google（Cookie）' },
 ]
-const credentialPlaceholder = computed(() => ({
-  aistudio: '账号----密码----2FA密钥',
-}[addForm.value.provider] || '账号----密码----2FA----accesstoken'))
-const credentialHint = computed(() => ({
-  aistudio: '格式：账号----密码----2FA密钥（无 2FA 可留空）。后端用 CloakBrowser 无头登录换取 Cookie，不再支持粘贴 Cookie。凭据密文存储不回显。',
-}[addForm.value.provider] || '格式：账号----密码----2FA----accesstoken。accesstoken 过期或留空时，后端自动登录换新；token 到期前 30 分钟自动刷新。凭据密文存储不回显。'))
+const credentialPlaceholder = computed(() => '账号----密码----2FA----accesstoken')
+const credentialHint = computed(() => '格式：账号----密码----2FA----accesstoken。accesstoken 过期或留空时，后端自动登录换新；token 到期前 30 分钟自动刷新。凭据密文存储不回显。')
 const provider = ref('')
 const st = ref("")
 const page = ref(1)
@@ -234,26 +229,19 @@ function validLoginCredential(line, needToken) {
   return true
 }
 
-// AI Studio 凭据：Cookie 头，或 账号----密码----2FA
-function validAIStudioCredential(line) {
-  // Google/Flow 只支持 账号----密码----2FA 登录导入，不再支持粘贴 Cookie
-  return validLoginCredential(String(line || ''), false)
-}
-
-function recognitionItems(provider, raw) {
+function recognitionItems(raw) {
   return splitLines(raw)
 }
 
 let recognitionSerial = 0
 function recognizeImport(serial = recognitionSerial) {
-  const provider = addForm.value.provider
   const raw = addForm.value.credential
-  const items = recognitionItems(provider, raw)
+  const items = recognitionItems(raw)
   if (!raw.trim()) {
     if (serial === recognitionSerial) importStats.value = null
     return
   }
-  const isValid = provider === 'aistudio' ? validAIStudioCredential : validOpenAICredential
+  const isValid = validOpenAICredential
   const validIndexes = items.reduce((acc, item, index) => { if (isValid(item)) acc.push(index); return acc }, [])
   const validIndexSet = new Set(validIndexes)
   const validItems = items.filter((_, index) => validIndexSet.has(index))
@@ -308,6 +296,7 @@ async function load(silent = false) {
 }
 function openAdd() { addForm.value = { provider: 'openai', credential: '', weight: 1, concurrency: 1 }; importSummary.value = null; importStats.value = null; recognizing.value = false; showAdd.value = true }
 function closeAdd() { showAdd.value = false; importSummary.value = null }
+
 async function add() {
   if (adding.value || recognizing.value) return
   if (!importStats.value || importStats.value.valid === 0) return message.error('没有可提交的有效凭据')

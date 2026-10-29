@@ -119,12 +119,12 @@ onMounted(async () => {
       </div>
     </section>
 
-    <!-- 接入密钥：单密钥制，vivid 渠道配置从这里抄 -->
+    <!-- 接入密钥：单密钥制，OpenAI 兼容渠道配置从这里抄 -->
     <section class="panel key-panel">
       <div class="panel-head">
         <div>
           <div class="panel-title">接入密钥</div>
-          <div class="panel-sub">vivid 渠道 → 上游地址填 本站点/v1，Bearer 填此密钥</div>
+          <div class="panel-sub">OpenAI 渠道 → Base URL 填 本站点/v1，API Key 填此密钥</div>
         </div>
       </div>
       <div class="key-body">

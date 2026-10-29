@@ -23,6 +23,13 @@ type Channel struct {
 	UpdatedAt string `db:"updated_at" json:"updatedAt"`
 }
 
+type ImageResult struct {
+	ID        string `db:"id" json:"id"`
+	B64       string `db:"b64" json:"b64"`
+	Mime      string `db:"mime" json:"mime"`
+	CreatedAt string `db:"created_at" json:"createdAt"`
+}
+
 type Model struct {
 	ID            int64   `db:"id" json:"id"`
 	PublicName    string  `db:"public_name" json:"publicName"`
@@ -48,6 +55,19 @@ type ModelMapping struct {
 	Prices        string  `db:"prices" json:"prices"`
 }
 
+type Outlook struct {
+	ID           int64  `db:"id" json:"id"`
+	Email        string `db:"email" json:"email"`
+	Password     string `db:"password" json:"password"`
+	ClientID     string `db:"client_id" json:"clientId"`
+	RefreshToken string `db:"refresh_token" json:"refreshToken"`
+	Status       string `db:"status" json:"status"`
+	Note         string `db:"note" json:"note"`
+	LastError    string `db:"last_error" json:"lastError"`
+	CreatedAt    string `db:"created_at" json:"createdAt"`
+	UpdatedAt    string `db:"updated_at" json:"updatedAt"`
+}
+
 type ProviderAccount struct {
 	ID              int64    `db:"id" json:"id"`
 	Provider        string   `db:"provider" json:"provider"`
@@ -67,6 +87,7 @@ type ProviderAccount struct {
 	QuotaResetAt    *int64   `db:"quota_reset_at" json:"quotaResetAt"`
 	CreatedAt       string   `db:"created_at" json:"createdAt"`
 	LastUsedAt      *string  `db:"last_used_at" json:"lastUsedAt"`
+	TokenExpiresAt  *int64   `db:"token_expires_at" json:"tokenExpiresAt"`
 }
 
 type RequestLog struct {

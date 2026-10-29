@@ -2,57 +2,40 @@ package service
 
 import "sync"
 
-// 账号并发按通道独立计数：
-//   - flow 通道：Google Flow（Veo）出视频
-//   - ais  通道：其余（AI Studio 图片/文本、OpenAI 对话等）
-//
-// 这样账号「并发数 = 3」表示 Flow 最多 3 个、AI Studio 最多 3 个，
-// 互不占用。数据库里的 running_count 仍作为总进行中数展示。
+// 账号并发只按进程内计数：数据库 running_count 负责展示与跨重启兜底，
+// 这里的 map 负责调度时的实时并发判断（进程重启后自动归零）。
+
 var (
-	chanMu    sync.Mutex
-	chanRun   = map[int64]map[bool]int{} // accountID -> {isFlow: running}
-	chanTotal = map[int64]int{}
+	runningMu sync.Mutex
+	running   = map[int64]int{}
 )
 
-// IncrChannelRunning 占用一个通道并发位。
-func IncrChannelRunning(accountID int64, flow bool) {
-	chanMu.Lock()
-	defer chanMu.Unlock()
-	if chanRun[accountID] == nil {
-		chanRun[accountID] = map[bool]int{}
-	}
-	chanRun[accountID][flow]++
-	chanTotal[accountID]++
+// IncrRunning 占用一个并发位。
+func IncrRunning(accountID int64) {
+	runningMu.Lock()
+	defer runningMu.Unlock()
+	running[accountID]++
 }
 
-// DecrChannelRunning 释放通道并发位。
-func DecrChannelRunning(accountID int64, flow bool) {
-	chanMu.Lock()
-	defer chanMu.Unlock()
-	if chanRun[accountID] != nil {
-		if chanRun[accountID][flow] > 0 {
-			chanRun[accountID][flow]--
-		}
-	}
-	if chanTotal[accountID] > 0 {
-		chanTotal[accountID]--
+// DecrRunning 释放一个并发位。
+func DecrRunning(accountID int64) {
+	runningMu.Lock()
+	defer runningMu.Unlock()
+	if running[accountID] > 0 {
+		running[accountID]--
 	}
 }
 
-// ChannelRunning 返回该账号指定通道当前占用数。
-func ChannelRunning(accountID int64, flow bool) int {
-	chanMu.Lock()
-	defer chanMu.Unlock()
-	if m, ok := chanRun[accountID]; ok {
-		return m[flow]
-	}
-	return 0
+// Running 返回该账号当前在飞的请求数。
+func Running(accountID int64) int {
+	runningMu.Lock()
+	defer runningMu.Unlock()
+	return running[accountID]
 }
 
-// ResetChannelRunning 账号被删除或重启恢复时清空计数。
-func ResetChannelRunning(accountID int64) {
-	chanMu.Lock()
-	defer chanMu.Unlock()
-	delete(chanRun, accountID)
-	delete(chanTotal, accountID)
+// ResetRunning 账号被删除时清空计数。
+func ResetRunning(accountID int64) {
+	runningMu.Lock()
+	defer runningMu.Unlock()
+	delete(running, accountID)
 }

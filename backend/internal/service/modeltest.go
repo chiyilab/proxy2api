@@ -2,13 +2,11 @@ package service
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -17,13 +15,11 @@ import (
 
 	"github.com/cyi-cc/proxy2api/backend/internal/dto"
 	"github.com/cyi-cc/proxy2api/backend/internal/provider"
-	"github.com/cyi-cc/proxy2api/backend/internal/provider/aistudio"
 	"github.com/cyi-cc/proxy2api/backend/internal/provider/chatgpt"
-	"github.com/cyi-cc/proxy2api/backend/internal/provider/flow"
 	"github.com/cyi-cc/proxy2api/backend/internal/store"
 )
 
-// Test 模型后台试跑：与 /v1/generate 同一套调度（轮询挑号 + 并发位 +
+// Test 模型后台试跑：与 /v1/images/* 同一套调度（轮询挑号 + 并发位 +
 // 最多 3 号换号重试 + ErrAuth/ErrLimited 落状态 + 图像成功消额度），
 // 区别在于不写 request_logs、不计 success/failed 计数——纯试跑不留账。
 func (s *ModelSvc) Test(d dto.ModelTestDto) (dto.ModelTestView, error) {
@@ -66,22 +62,12 @@ func (s *ModelSvc) Test(d dto.ModelTestDto) (dto.ModelTestView, error) {
 		return dto.ModelTestView{}, err
 	}
 	imageCall := kind != "text"
-	// Flow（Veo）视频只看 Flow 积分，不受 AI Studio 限额影响
-	isFlowVideo := flow.IsSupportedModel(m.UpstreamModel) || flow.IsSupportedModel(m.PublicName)
 	candidates := make([]store.ProviderAccount, 0, 3)
 	for _, a := range accounts {
-		// 并发按通道独立（Flow 与 AI Studio 各算各的）
-		if int64(ChannelRunning(a.ID, isFlowVideo)) >= a.Concurrency {
+		if int64(Running(a.ID)) >= a.Concurrency {
 			continue
 		}
-		if isFlowVideo {
-			if a.Provider != "aistudio" {
-				continue
-			}
-			if a.QuotaRemaining != nil && *a.QuotaRemaining <= 0 {
-				continue
-			}
-		} else if imageCall && a.QuotaRemaining != nil && *a.QuotaRemaining <= 0 {
+		if imageCall && a.QuotaRemaining != nil && *a.QuotaRemaining <= 0 {
 			continue
 		}
 		candidates = append(candidates, a)
@@ -102,14 +88,17 @@ func (s *ModelSvc) Test(d dto.ModelTestDto) (dto.ModelTestView, error) {
 	for i := range candidates {
 		a := &candidates[i]
 		_ = s.DB.Q.IncrAccountRunning(ctx, a.ID)
+		IncrRunning(a.ID)
 		cred, err := DecryptAccount(s.Cfg.DataSecret, *a)
 		if err != nil {
+			DecrRunning(a.ID)
 			_ = s.DB.Q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: "failed", Note: "凭据解密失败", ID: a.ID})
 			_ = s.DB.Q.AccountOutcome(ctx, store.AccountOutcomeParams{ID: a.ID})
 			lastErr = err
 			continue
 		}
-		res, retryable, rerr := s.testRun(ctx, a.ID, m.Provider, cred, kind, m.UpstreamModel, prompt, quality, proxy)
+		res, retryable, rerr := s.testRun(ctx, a.ID, cred, kind, m.UpstreamModel, prompt, quality, proxy)
+		DecrRunning(a.ID)
 		_ = s.DB.Q.AccountOutcome(ctx, store.AccountOutcomeParams{ID: a.ID})
 		if rerr == nil {
 			if imageCall {
@@ -125,14 +114,6 @@ func (s *ModelSvc) Test(d dto.ModelTestDto) (dto.ModelTestView, error) {
 		switch {
 		case errors.Is(rerr, chatgpt.ErrAuth), errors.Is(rerr, chatgpt.ErrLimited):
 			_ = s.DB.Q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: "failed", Note: "凭据失效（401）", ID: a.ID})
-		case errors.Is(rerr, aistudio.ErrAuth):
-			_ = s.DB.Q.SetAccountStatus(ctx, store.SetAccountStatusParams{Status: "failed", Note: "凭据失效（401）", ID: a.ID})
-		case aistudioQuota(rerr):
-			// aistudio 限额:每日→美西零点,分钟/短期→上游窗口;标 limited 等巡检恢复
-			cd, _ := aistudio.QuotaCooldownForError(rerr, time.Now())
-			resetAt := cd.Until.Unix()
-			_, _ = s.DB.Q.MarkAccountLimited(ctx, store.MarkAccountLimitedParams{
-				QuotaResetAt: &resetAt, Note: cd.Reason, ID: a.ID, Provider: "aistudio"})
 		case retryable:
 		default:
 			return dto.ModelTestView{}, fun.Error(5001, testErrMsg(rerr))
@@ -144,55 +125,7 @@ func (s *ModelSvc) Test(d dto.ModelTestDto) (dto.ModelTestView, error) {
 
 // testRun 单号试跑：text 收全文直返，image 下载产物入本地存储换签名地址。
 // 代理只在下单会话生效，下载直连。
-func (s *ModelSvc) testRun(ctx context.Context, accountID int64, prov, cred, kind, model, prompt, quality, proxy string) (string, bool, error) {
-	if flow.IsSupportedModel(model) {
-		// Flow 视频：与 AI Studio 共用 Google 号池，试跑真打一次（出片较慢）。
-		data, mime, err := FlowVideo(ctx, s.DB.Q, accountID, cred, "", model, prompt, 8, "16:9", nil)
-		if err != nil {
-			return "", true, err
-		}
-		key := fmt.Sprintf("results/test-%s.mp4", randHex(16))
-		if serr := s.putTestBlob(ctx, key, mime, data); serr != nil {
-			return "", false, serr
-		}
-		return s.signTestFileURL("GET", "/v1/file/"+key), false, nil
-	}
-	if prov == "aistudio" {
-		var imgCfg *aistudio.ImageConfig
-		if kind != "text" {
-			imgCfg = &aistudio.ImageConfig{ImageSize: quality}
-		}
-		out, err := AIStudio(s.DB.Q, s.Cfg.DataSecret).Generate(ctx, aistudio.AccountRuntime{
-			ID: accountID, StorageJSON: []byte(cred), Proxy: proxy,
-			WorkDir: AIStudioWorkDir(s.Cfg, accountID),
-		}, model, prompt, kind != "text", nil, imgCfg)
-		if err != nil {
-			return "", aistudioRetryable(err), err
-		}
-		if kind == "text" {
-			return out.Text, false, nil
-		}
-		for _, media := range out.Media {
-			if len(media.Data) == 0 {
-				continue
-			}
-			ext := map[string]string{
-				"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif",
-			}[media.MIME]
-			if ext == "" {
-				ext = "png"
-			}
-			key := fmt.Sprintf("results/test-%s.%s", randHex(16), ext)
-			if serr := s.putTestBlob(ctx, key, media.MIME, media.Data); serr != nil {
-				return "", false, serr
-			}
-			return s.signTestFileURL("GET", "/v1/file/"+key), false, nil
-		}
-		if out.Text != "" {
-			return out.Text, false, nil
-		}
-		return "", false, errors.New("上游未返回产物")
-	}
+func (s *ModelSvc) testRun(ctx context.Context, accountID int64, cred, kind, model, prompt, quality, proxy string) (string, bool, error) {
 	p := &chatgpt.Client{}
 	if kind == "text" {
 		var buf strings.Builder
@@ -213,33 +146,14 @@ func (s *ModelSvc) testRun(ctx context.Context, accountID int64, prov, cred, kin
 		}
 		data, mime, derr := p.Download(ctx, cred, "", r.URL)
 		if derr != nil {
-			return r.URL, false, nil // 下载失败回退上游 URL
+			return r.URL, false, nil // 下载失败回退上游 URL（仅后台试跑展示）
 		}
-		ext := map[string]string{
-			"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif",
-		}[mime]
-		if ext == "" {
-			ext = "png"
+		if mime == "" {
+			mime = http.DetectContentType(data)
 		}
-		key := fmt.Sprintf("results/test-%s.%s", randHex(16), ext)
-		if serr := s.putTestBlob(ctx, key, mime, data); serr != nil {
-			return "", false, serr
-		}
-		return s.signTestFileURL("GET", "/v1/file/"+key), false, nil
+		return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data), false, nil
 	}
 	return "", false, errors.New("上游未返回产物")
-}
-
-func (s *ModelSvc) putTestBlob(ctx context.Context, key, mime string, data []byte) error {
-	return s.DB.Q.PutBlob(ctx, store.PutBlobParams{Key: key, Mime: mime, Data: data})
-}
-
-// signTestFileURL 与 /v1 同一套 HMAC 短链，返回相对路径（前端同源可直连）。
-func (s *ModelSvc) signTestFileURL(method, path string) string {
-	exp := time.Now().Add(30 * time.Minute).Unix()
-	h := hmac.New(sha256.New, []byte(s.Cfg.DataSecret))
-	fmt.Fprintf(h, "%s\n%s\n%d", method, path, exp)
-	return fmt.Sprintf("%s?exp=%d&sig=%s", path, exp, hex.EncodeToString(h.Sum(nil)))
 }
 
 func testErrMsg(err error) string {
@@ -255,10 +169,4 @@ func testErrMsg(err error) string {
 		return ue.Msg
 	}
 	return "上游生成失败：" + err.Error()
-}
-
-func randHex(n int) string {
-	b := make([]byte, n)
-	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
 }

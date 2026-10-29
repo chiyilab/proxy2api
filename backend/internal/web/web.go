@@ -18,28 +18,28 @@ var distFS embed.FS
 const indexFile = "dist/index.html"
 
 var mimeTypes = map[string]string{
-	".html": "text/html; charset=utf-8",
-	".js":   "text/javascript; charset=utf-8",
-	".css":  "text/css; charset=utf-8",
-	".svg":  "image/svg+xml",
-	".png":  "image/png",
-	".jpg":  "image/jpeg",
-	".jpeg": "image/jpeg",
-	".webp": "image/webp",
-	".gif":  "image/gif",
-	".ico":  "image/x-icon",
-	".json": "application/json; charset=utf-8",
-	".txt":  "text/plain; charset=utf-8",
-	".woff": "font/woff",
+	".html":  "text/html; charset=utf-8",
+	".js":    "text/javascript; charset=utf-8",
+	".css":   "text/css; charset=utf-8",
+	".svg":   "image/svg+xml",
+	".png":   "image/png",
+	".jpg":   "image/jpeg",
+	".jpeg":  "image/jpeg",
+	".webp":  "image/webp",
+	".gif":   "image/gif",
+	".ico":   "image/x-icon",
+	".json":  "application/json; charset=utf-8",
+	".txt":   "text/plain; charset=utf-8",
+	".woff":  "font/woff",
 	".woff2": "font/woff2",
-	".mp4":  "video/mp4",
-	".webm": "video/webm",
+	".mp4":   "video/mp4",
+	".webm":  "video/webm",
 }
 
 // spaRoutes 前端 router 的具名页面路径:命中不了 dist 文件时回退 index.html。
 // 与 frontend/src/router/index.ts 的路由表保持同步。
 var spaRoutes = []string{
-	"/login", "/dashboard", "/pool", "/models", "/logs", "/settings",
+	"/login", "/dashboard", "/pool", "/outlooks", "/models", "/logs", "/settings",
 }
 
 // Serve 静态处理器:路径命中 dist 文件直接吐;未命中回退 index.html(SPA 路由)。

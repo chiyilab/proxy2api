@@ -47,7 +47,7 @@ func main() {
 	}
 	cfg := mustWired(fun.Wired[config.Config]())
 	f := fun.GetFun()
-	// /v1/upload 参考图中转可能几十 MB,fasthttp 默认 4MB 会砍断
+	// /v1/images/edits 走 multipart 上传参考图，fasthttp 默认 4MB 会砍断
 	f.SetBodyLimit(64 << 20)
 
 	for _, binding := range []error{
@@ -55,13 +55,13 @@ func main() {
 		f.BindService(&service.AuthSvc{}),
 		f.BindService(&service.DashboardSvc{}),
 		f.BindService(&service.AccountSvc{}),
-		f.BindService(&service.ChannelSvc{}),
+		f.BindService(&service.OutlookSvc{}),
+		f.BindService(&service.RegSvc{}),
 		f.BindService(&service.TokenSvc{}),
 		f.BindService(&service.ModelSvc{}),
 		f.BindService(&service.LogSvc{}),
 		f.BindService(&service.UserSvc{}),
 		f.BindService(&service.SystemSvc{}),
-		f.BindService(&service.FlowSvc{}),
 		f.BindService(&service.LicenseSvc{}),
 	} {
 		if binding != nil {
@@ -76,9 +76,9 @@ func main() {
 	db := mustWired(fun.Wired[platform.DB]())
 	cfg.DataSecret = service.ResolveDataSecret(db.Q, cfg)
 	service.StartLicenseLoop(db)
+	service.RecoverOutlookJobs(db)
 	if err := handler.RegisterV1Routes(f, &handler.V1{
 		Q:   db.Q,
-		Up:  mustWired(fun.Wired[service.UpstreamClient]()),
 		Cfg: mustWired(fun.Wired[config.Config]()),
 	}); err != nil {
 		log.Fatalf("boot: bind v1 routes failed: %v", err)
@@ -90,15 +90,17 @@ func main() {
 		for range ticker.C {
 			cutoff := time.Now().Add(-45 * time.Minute).UTC().Format("2006-01-02 15:04:05")
 			_ = db.Q.DeleteBlobsBefore(context.Background(), cutoff)
+			taskCutoff := time.Now().Add(-24 * time.Hour).UTC().Format("2006-01-02 15:04:05")
+			_ = db.Q.DeleteImageResultsBefore(context.Background(), taskCutoff)
 			if cfg.LogRetentionDays > 0 {
-				logCutoff := time.Now().AddDate(0, 0, -cfg.LogRetentionDays).UTC().Format("2006-01-02 15:04:05")
+				logCutoff := time.Now().Add(-time.Duration(cfg.LogRetentionDays) * 24 * time.Hour).UTC().Format("2006-01-02 15:04:05")
 				_ = db.Q.DeleteLogsBefore(context.Background(), logCutoff)
 			}
 		}
 	}()
 
 	go service.RunQuotaMaintenance(context.Background(), db, cfg.DataSecret, "")
-	go service.RunAIStudioMaintenance(context.Background(), db.Q, cfg.DataSecret)
+	go service.RunOpenAITokenRefresh(context.Background(), db, cfg.DataSecret)
 
 	// 内嵌前端:dist 逐文件精确绑定 + SPA 具名路由回退。
 	// 必须在服务路由之后注册,避免与 /v1/* 等 wildcard 冲突——

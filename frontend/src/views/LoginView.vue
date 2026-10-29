@@ -60,7 +60,7 @@ async function login() {
               <n-icon :component="SwapHorizontalOutline" :size="18" />
               <div>
                 <strong>协议同构</strong>
-                <span>vivid /v1 契约，NDJSON 流逐行返回</span>
+                <span>OpenAI Images 契约，/v1/images/generations 与 edits</span>
               </div>
             </li>
             <li>

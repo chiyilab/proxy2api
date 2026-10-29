@@ -65,7 +65,7 @@ func (q *Queries) DeleteProviderAccount(ctx context.Context, id int64) error {
 }
 
 const getProviderAccount = `-- name: GetProviderAccount :one
-SELECT id, provider, name, credential, credential_hash, weight, concurrency, status, note, active, running_count, success_count, failed_count, points_remaining, quota_remaining, quota_reset_at, created_at, last_used_at FROM provider_accounts WHERE id = ?
+SELECT id, provider, name, credential, credential_hash, weight, concurrency, status, note, active, running_count, success_count, failed_count, points_remaining, quota_remaining, quota_reset_at, created_at, last_used_at, token_expires_at FROM provider_accounts WHERE id = ?
 `
 
 func (q *Queries) GetProviderAccount(ctx context.Context, id int64) (ProviderAccount, error) {
@@ -90,6 +90,7 @@ func (q *Queries) GetProviderAccount(ctx context.Context, id int64) (ProviderAcc
 		&i.QuotaResetAt,
 		&i.CreatedAt,
 		&i.LastUsedAt,
+		&i.TokenExpiresAt,
 	)
 	return i, err
 }
@@ -133,7 +134,7 @@ func (q *Queries) InsertProviderAccount(ctx context.Context, arg InsertProviderA
 }
 
 const listDispatchableAccounts = `-- name: ListDispatchableAccounts :many
-SELECT id, provider, name, credential, credential_hash, weight, concurrency, status, note, active, running_count, success_count, failed_count, points_remaining, quota_remaining, quota_reset_at, created_at, last_used_at FROM provider_accounts
+SELECT id, provider, name, credential, credential_hash, weight, concurrency, status, note, active, running_count, success_count, failed_count, points_remaining, quota_remaining, quota_reset_at, created_at, last_used_at, token_expires_at FROM provider_accounts
 WHERE provider = ? AND status = 'normal' AND active = 1
 ORDER BY last_used_at ASC, id ASC
 `
@@ -168,6 +169,7 @@ func (q *Queries) ListDispatchableAccounts(ctx context.Context, provider string)
 			&i.QuotaResetAt,
 			&i.CreatedAt,
 			&i.LastUsedAt,
+			&i.TokenExpiresAt,
 		); err != nil {
 			return nil, err
 		}
@@ -183,7 +185,7 @@ func (q *Queries) ListDispatchableAccounts(ctx context.Context, provider string)
 }
 
 const listLimitedAccounts = `-- name: ListLimitedAccounts :many
-SELECT id, provider, name, credential, credential_hash, weight, concurrency, status, note, active, running_count, success_count, failed_count, points_remaining, quota_remaining, quota_reset_at, created_at, last_used_at FROM provider_accounts
+SELECT id, provider, name, credential, credential_hash, weight, concurrency, status, note, active, running_count, success_count, failed_count, points_remaining, quota_remaining, quota_reset_at, created_at, last_used_at, token_expires_at FROM provider_accounts
 WHERE status = 'limited' AND provider = ?
 ORDER BY id ASC
 `
@@ -216,6 +218,7 @@ func (q *Queries) ListLimitedAccounts(ctx context.Context, provider string) ([]P
 			&i.QuotaResetAt,
 			&i.CreatedAt,
 			&i.LastUsedAt,
+			&i.TokenExpiresAt,
 		); err != nil {
 			return nil, err
 		}
@@ -231,7 +234,7 @@ func (q *Queries) ListLimitedAccounts(ctx context.Context, provider string) ([]P
 }
 
 const listProviderAccounts = `-- name: ListProviderAccounts :many
-SELECT id, provider, name, credential, credential_hash, weight, concurrency, status, note, active, running_count, success_count, failed_count, points_remaining, quota_remaining, quota_reset_at, created_at, last_used_at FROM provider_accounts ORDER BY id DESC
+SELECT id, provider, name, credential, credential_hash, weight, concurrency, status, note, active, running_count, success_count, failed_count, points_remaining, quota_remaining, quota_reset_at, created_at, last_used_at, token_expires_at FROM provider_accounts ORDER BY id DESC
 `
 
 func (q *Queries) ListProviderAccounts(ctx context.Context) ([]ProviderAccount, error) {
@@ -262,6 +265,7 @@ func (q *Queries) ListProviderAccounts(ctx context.Context) ([]ProviderAccount, 
 			&i.QuotaResetAt,
 			&i.CreatedAt,
 			&i.LastUsedAt,
+			&i.TokenExpiresAt,
 		); err != nil {
 			return nil, err
 		}

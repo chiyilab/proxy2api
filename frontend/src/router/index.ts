@@ -13,6 +13,7 @@ const router = createRouter({
         { path: '', redirect: '/dashboard' },
         { path: 'dashboard', name: 'dashboard', component: () => import('../views/DashboardView.vue'), meta: { title: '仪表盘' } },
         { path: 'pool', name: 'pool', component: () => import('../views/PoolView.vue'), meta: { title: '号池管理' } },
+        { path: 'outlooks', name: 'outlooks', component: () => import('../views/OutlooksView.vue'), meta: { title: '邮箱池' } },
         { path: 'models', name: 'models', component: () => import('../views/ModelsView.vue'), meta: { title: '模型管理' } },
         { path: 'logs', name: 'logs', component: () => import('../views/LogsView.vue'), meta: { title: '调用日志' } },
         { path: 'settings', name: 'settings', component: () => import('../views/SettingsView.vue'), meta: { title: '系统设置' } },
