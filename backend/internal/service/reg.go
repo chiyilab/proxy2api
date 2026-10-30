@@ -166,7 +166,7 @@ func aliasTaken(errMsg string) bool {
 		"already exists", "invalid_auth_step",
 		"收码超时", "deleted or deactivated",
 		"different authentication method", "未获取到凭证",
-		"wrong_code", "too many tries",
+		"验证失败", "wrong_", "too many tries",
 	} {
 		if strings.Contains(l, sig) {
 			return true
