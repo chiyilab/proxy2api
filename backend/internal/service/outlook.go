@@ -163,12 +163,14 @@ func (s *OutlookSvc) List(d dto.OutlookListDto) (dto.OutlookListView, error) {
 		switch o.Status {
 		case "active":
 			counts.Active++
+			counts.Claimable++
 		case "verifying":
 			counts.Verifying++
 		case "registering":
 			counts.Registering++
 		case "used":
 			counts.Used++
+			counts.Claimable++ // 已产出邮箱仍可被裂变领取
 		case "disabled":
 			counts.Disabled++
 		}
@@ -176,7 +178,12 @@ func (s *OutlookSvc) List(d dto.OutlookListDto) (dto.OutlookListView, error) {
 			!strings.Contains(strings.ToLower(o.Email), strings.ToLower(strings.TrimSpace(*d.Email))) {
 			continue
 		}
-		if d.Status != nil && *d.Status != "" && *d.Status != "all" && o.Status != *d.Status {
+		// 状态过滤：active 页签按"可领取"口径（含已产出可裂变）。
+		if d.Status != nil && *d.Status == "active" {
+			if o.Status != "active" && o.Status != "used" {
+				continue
+			}
+		} else if d.Status != nil && *d.Status != "" && *d.Status != "all" && o.Status != *d.Status {
 			continue
 		}
 		filtered = append(filtered, o)

@@ -175,7 +175,7 @@ func (s *RegSvc) status() dto.RegStatusView {
 	scheduler.mu.Unlock()
 	ctx := context.Background()
 	total, _ := s.DB.Q.CountOutlooks(ctx)
-	active, _ := s.DB.Q.CountOutlooksByStatus(ctx, "active")
+	active, _ := s.DB.Q.CountClaimableOutlooks(ctx)
 	used, _ := s.DB.Q.CountOutlooksByStatus(ctx, "used")
 	disabled, _ := s.DB.Q.CountOutlooksByStatus(ctx, "disabled")
 	v.PoolTotal, v.PoolActive, v.PoolUsed, v.PoolDisable = total, active, used, disabled

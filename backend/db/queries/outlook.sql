@@ -39,5 +39,8 @@ DELETE FROM outlooks WHERE id = ?;
 -- name: CountOutlooks :one
 SELECT count(*) FROM outlooks;
 
+-- name: CountClaimableOutlooks :one
+SELECT count(*) FROM outlooks WHERE status IN ('active', 'used');
+
 -- name: CountOutlooksByStatus :one
 SELECT count(*) FROM outlooks WHERE status = ?;

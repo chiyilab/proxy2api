@@ -23,6 +23,17 @@ func (q *Queries) ClaimOutlook(ctx context.Context, id int64) (int64, error) {
 	return result.RowsAffected()
 }
 
+const countClaimableOutlooks = `-- name: CountClaimableOutlooks :one
+SELECT count(*) FROM outlooks WHERE status IN ('active', 'used')
+`
+
+func (q *Queries) CountClaimableOutlooks(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countClaimableOutlooks)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countOutlooks = `-- name: CountOutlooks :one
 SELECT count(*) FROM outlooks
 `

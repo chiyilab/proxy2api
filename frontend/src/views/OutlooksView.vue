@@ -7,8 +7,8 @@
       </div>
       <div class="head-actions">
         <button class="btn-ghost" @click="openImport"><AppIcon name="download" :size="14" />批量导入邮箱</button>
-        <button v-if="!reg.on" class="btn-ink" :disabled="!counts.active || busyStart" @click="startReg">
-          <AppIcon name="zap" :size="14" />{{ busyStart ? '启动中…' : `开始注册${counts.active ? `（${counts.active}）` : ''}` }}
+        <button v-if="!reg.on" class="btn-ink" :disabled="!counts.claimable || busyStart" @click="startReg">
+          <AppIcon name="zap" :size="14" />{{ busyStart ? '启动中…' : `开始注册${counts.claimable ? `（${counts.claimable}）` : ''}` }}
         </button>
         <button v-else class="btn-danger" :disabled="reg.stopping" @click="stopReg">
           <AppIcon name="close" :size="14" />{{ reg.stopping ? '停止中…' : '停止注册' }}
@@ -18,7 +18,7 @@
 
     <section class="overview">
       <div class="ov-card"><span class="ov-label">邮箱总数</span><span class="ov-num">{{ counts.total || 0 }}</span></div>
-      <div class="ov-card"><span class="ov-label">可注册</span><span class="ov-num ok">{{ counts.active || 0 }}</span></div>
+      <div class="ov-card"><span class="ov-label">可注册</span><span class="ov-num ok">{{ counts.claimable || 0 }}</span></div>
       <div class="ov-card"><span class="ov-label">注册中</span><span class="ov-num run">{{ reg.running || 0 }}</span></div>
       <div class="ov-card"><span class="ov-label">已产出</span><span class="ov-num">{{ counts.used || 0 }}</span></div>
       <div class="ov-card"><span class="ov-label">失效</span><span class="ov-num bad">{{ counts.disabled || 0 }}</span></div>
@@ -187,7 +187,7 @@ const statusTabs = [
   { value: 'used', label: '已产出' },
   { value: 'disabled', label: '失效' },
 ]
-const emptyCounts = { total: 0, active: 0, verifying: 0, registering: 0, used: 0, disabled: 0 }
+const emptyCounts = { total: 0, active: 0, claimable: 0, verifying: 0, registering: 0, used: 0, disabled: 0 }
 
 const rows = ref([])
 const counts = ref({ ...emptyCounts })

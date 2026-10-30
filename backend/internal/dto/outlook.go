@@ -41,6 +41,7 @@ type OutlookView struct {
 type OutlookCounts struct {
 	Total       int64 `json:"total"`
 	Active      int64 `json:"active"`
+	Claimable   int64 `json:"claimable"` // 可领取注册（active + 可裂变 used）
 	Verifying   int64 `json:"verifying"`
 	Registering int64 `json:"registering"`
 	Used        int64 `json:"used"`
