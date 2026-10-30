@@ -65,6 +65,10 @@ var (
 // 后处理动态闸门：槽位随容器内存占用伸缩——空着就跑 48 并发吃满
 // CPU，吃紧收到 4 并发保命。轻活（生成会话）涨多少都不怕，重活
 // 只留内存吃得下的数量。cgroup 读不到时退回固定 16。
+// v1LogMu 串行化 request_logs 写入：WAL 只有一个写者，
+// 并发 INSERT/UPDATE 互等 busy_timeout 会静默丢行。
+var v1LogMu sync.Mutex
+
 var (
 	postprocCap      atomic.Int64
 	postprocInflight atomic.Int64
@@ -440,18 +444,27 @@ func (v1 *V1) handleImageRequest(c *fun.RouteCtx, token *store.Token, in imageIn
 		params += fmt.Sprintf(" · 图片%d", len(in.refs))
 	}
 	tid := token.ID
-	logRow, _ := v1.Q.InsertRequestLog(ctx, store.InsertRequestLogParams{
+	logRow, lerr := v1.Q.InsertRequestLog(ctx, store.InsertRequestLogParams{
 		TokenID: &tid, Model: model.PublicName, Prompt: truncPrompt(prompt), Params: params,
 		Status: "running", ClientIp: &clientIP, UpstreamUrl: "https://chatgpt.com/backend-api",
 	})
+	if lerr != nil {
+		log.Printf("request log insert failed: %v", lerr)
+	}
 	started := time.Now()
 	logStatus, logErr := "failed", "客户端断流"
 	var logAccountID *int64
 	defer func() {
-		_ = v1.Q.UpdateRequestLog(context.Background(), store.UpdateRequestLogParams{
+		v1LogMu.Lock()
+		defer v1LogMu.Unlock()
+		// WAL 单写者：600 并发同时写日志会挤兑 busy_timeout 丢行，
+		// 进程内串行化（单次 ~1ms）比各连接互等锁更稳。
+		if uerr := v1.Q.UpdateRequestLog(context.Background(), store.UpdateRequestLogParams{
 			ID: logRow, Status: logStatus, Error: logErr, AccountID: logAccountID,
 			DurationMs: time.Since(started).Milliseconds(),
-		})
+		}); uerr != nil {
+			log.Printf("request log update failed id=%d: %v", logRow, uerr)
+		}
 	}()
 
 	items := make([]dto.ImageData, 0, n)
