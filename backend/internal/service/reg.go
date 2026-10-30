@@ -452,25 +452,18 @@ func (s *regScheduler) runOne(ctx context.Context, o store.Outlook) {
 		s.logf("info", o.Email, "裂变注册 → %s（第 %d 次）", email, o.RegCount+1)
 	}
 	var res *authflow.Result
-	// already exists 自愈：上游认为该别名已注册（并发撞号/超时半完成/
-	// 历史手动注册占号）→ 烧掉这个编号跳下一个，最多连跳 5 次。
-	for skip := 0; ; skip++ {
-		s.logf("info", email, "开始注册 ChatGPT…")
-		var rerr error
-		res, rerr = runChatGPTRegister(actx, email, proxy, fetcher, func(f string, a ...any) {
-			s.logf("info", email, f, a...)
-		})
-		if rerr == nil {
-			break
-		}
-		// already exists / invalid_auth_step 都代表「上游已有此邮箱账号」
-		//（后者是授权流被切成登录后的建账户报错）→ 烧号跳下一个别名。
-		if skip < 5 && aliasTaken(rerr.Error()) {
-			_ = s.db.Q.IncrOutlookRegCount(context.Background(), o.ID)
-			o.RegCount++
-			email = regEmail(o)
-			s.logf("warn", o.Email, "别名已被注册，跳号 → %s", email)
-			continue
+	s.logf("info", email, "开始注册 ChatGPT…")
+	res, rerr := runChatGPTRegister(actx, email, proxy, fetcher, func(f string, a ...any) {
+		s.logf("info", email, f, a...)
+	})
+	if rerr != nil {
+		// 别名在上游已注册（already exists / invalid_auth_step）：
+		// 裂变额度视为耗尽，直接顶到上限产满退出，不再往下一别名跳。
+		if aliasTaken(rerr.Error()) {
+			_ = s.db.Q.SetOutlookUsed(context.Background(), o.ID)
+			s.logf("warn", o.Email, "别名 %s 已被注册，产满退出", email)
+			s.fail(o, "别名已注册："+email, false)
+			return
 		}
 		s.fail(o, rerr.Error(), true)
 		return
