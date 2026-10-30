@@ -14,6 +14,7 @@ import (
 	"log"
 	"mime/multipart"
 	"net/http"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -58,6 +59,12 @@ var (
 	errNoAccount    = errors.New("暂无可用账号（全部满载/限额/失效）")
 	errImageTooBig  = errors.New("图片过大")
 )
+
+// postprocSem 产物后处理闸门：下载→解码→缩放→编码→base64→落库一张大图
+// 峰值要占上百 MB，不限并发时几百个请求会把整机内存打爆（实测 500 并发
+// 2888² → 容器吃 28G 整机失联）。容量取 GOMAXPROCS/2：CPU 反正吃不下更多，
+// 多余请求排队而不是同压内存。
+var postprocSem = make(chan struct{}, max(4, runtime.GOMAXPROCS(0)/2))
 
 type V1 struct {
 	Q   *store.Queries
@@ -357,31 +364,43 @@ func (v1 *V1) handleImageRequest(c *fun.RouteCtx, token *store.Token, in imageIn
 			return
 		}
 		// 统一 b64：下载上游产物 → 可选缩放/mask → base64 → 落库。
-		data, mime := res.Data, res.ContentType
-		if len(data) == 0 {
-			var derr error
-			data, mime, derr = v1.downloadResult(ctx, account, res.URL)
-			if derr != nil {
-				logErr = "产物下载失败: " + truncErrMsg(derr.Error(), 200)
-				oaErr(c, http.StatusBadGateway, "upstream_error", "", "download_failed", "上游产物下载失败")
+		// 整段进 postprocSem：单张峰值上百 MB，无闸门会被高并发打爆内存。
+		var item dto.ImageData
+		func() {
+			postprocSem <- struct{}{}
+			defer func() { <-postprocSem }()
+
+			data, mime := res.Data, res.ContentType
+			if len(data) == 0 {
+				var derr error
+				data, mime, derr = v1.downloadResult(ctx, account, res.URL)
+				if derr != nil {
+					logErr = "产物下载失败: " + truncErrMsg(derr.Error(), 200)
+					oaErr(c, http.StatusBadGateway, "upstream_error", "", "download_failed", "上游产物下载失败")
+					return
+				}
+			}
+			out, outMime, perr := processImage(data, in.mask, firstRefBytes(in.refs), width, height, explicit, outFormat, mime)
+			if perr != nil {
+				logErr = "产物处理失败: " + truncErrMsg(perr.Error(), 200)
+				oaErr(c, http.StatusBadGateway, "upstream_error", "", "invalid_image", "上游返回的图片无法处理")
 				return
 			}
-		}
-		out, outMime, perr := processImage(data, in.mask, firstRefBytes(in.refs), width, height, explicit, outFormat, mime)
-		if perr != nil {
-			logErr = "产物处理失败: " + truncErrMsg(perr.Error(), 200)
-			oaErr(c, http.StatusBadGateway, "upstream_error", "", "invalid_image", "上游返回的图片无法处理")
+			data = nil // 解码后原始字节即可释放，缩放输出与 b64 还得同时活着
+			b64 := base64.StdEncoding.EncodeToString(out)
+			if err := v1.Q.PutImageResult(ctx, store.PutImageResultParams{
+				ID: randHex(16), B64: b64, Mime: outMime,
+			}); err != nil {
+				logErr = "结果落库失败: " + truncErrMsg(err.Error(), 200)
+				oaErr(c, http.StatusInternalServerError, "server_error", "", "storage_failed", "结果存储失败")
+				return
+			}
+			item = dto.ImageData{B64JSON: b64}
+		}()
+		if item.B64JSON == "" {
 			return
 		}
-		b64 := base64.StdEncoding.EncodeToString(out)
-		if err := v1.Q.PutImageResult(ctx, store.PutImageResultParams{
-			ID: randHex(16), B64: b64, Mime: outMime,
-		}); err != nil {
-			logErr = "结果落库失败: " + truncErrMsg(err.Error(), 200)
-			oaErr(c, http.StatusInternalServerError, "server_error", "", "storage_failed", "结果存储失败")
-			return
-		}
-		items = append(items, dto.ImageData{B64JSON: b64})
+		items = append(items, item)
 	}
 	logStatus, logErr = "succeeded", ""
 	writeJSON(c, http.StatusOK, dto.ImageResponse{

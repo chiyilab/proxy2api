@@ -28,8 +28,9 @@ func Decode(data []byte) (image.Image, string, error) {
 	return img, format, nil
 }
 
-// Resize 缩放到 width×height。CatmullRom 对放大/缩小都足够锐利，
-// 且一次完成任意比例，不需要先做中间档。
+// Resize 缩放到 width×height。缩小走 CatmullRom 保细节；放大换
+// ApproxBiLinear——重采样放大没有新信息，双线性近似与 CatmullRom
+// 肉眼几乎无差，但快 5-10 倍，高并发下省的是整段 CPU。
 func Resize(img image.Image, width, height int) image.Image {
 	if width <= 0 || height <= 0 {
 		return img
@@ -39,7 +40,11 @@ func Resize(img image.Image, width, height int) image.Image {
 		return img
 	}
 	dst := image.NewNRGBA(image.Rect(0, 0, width, height))
-	draw.CatmullRom.Scale(dst, dst.Bounds(), img, b, draw.Src, nil)
+	if width > b.Dx() || height > b.Dy() {
+		draw.ApproxBiLinear.Scale(dst, dst.Bounds(), img, b, draw.Src, nil)
+	} else {
+		draw.CatmullRom.Scale(dst, dst.Bounds(), img, b, draw.Src, nil)
+	}
 	return dst
 }
 

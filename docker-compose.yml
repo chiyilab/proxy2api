@@ -42,6 +42,10 @@ services:
       DATA_SECRET: ${DATA_SECRET:?DATA_SECRET required}
       # 请求日志保留天数：默认 1 天（24 小时）自动清理，0 或负数不清理
       LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-1}
+      # Go 堆软上限：逼近阈值时强制 GC/限速，防高并发后处理把整机内存打爆
+      GOMEMLIMIT: ${GOMEMLIMIT:-24GiB}
+    # 容器硬上限：OOM 只死容器进程（自动拉起），不死整机/sshd
+    mem_limit: ${MEM_LIMIT:-28g}
     volumes:
       # sqlite 持久化：号池凭据/设置/日志全在里面，容器重建不丢
       - app-data:/data
