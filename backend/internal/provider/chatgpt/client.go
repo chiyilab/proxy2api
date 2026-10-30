@@ -225,7 +225,9 @@ func (p *Client) Generate(ctx context.Context, credential, proxy, modelCode, pro
 	// 1. sentinel 握手（prepare → PoW/turnstile → finalize）
 	reqs, err := b.getChatRequirements(ctx, credential)
 	if err != nil {
-		return nil, false, fmt.Errorf("反爬握手失败: %w", err)
+		// 可换号：arkose/CF 拦截/出口抖动都是号+出口维度的故障，换个号
+		// 多半能过；内部的 ErrAuth/ErrLimited 仍由执行器 sentinel 分流。
+		return nil, true, fmt.Errorf("反爬握手失败: %w", err)
 	}
 
 	// 2. f/conversation/prepare（picture_v2）→ conduit token；
@@ -247,9 +249,10 @@ func (p *Client) Generate(ctx context.Context, credential, proxy, modelCode, pro
 		time.Sleep(submitRetryBackoff)
 	}
 	if err != nil {
-		// retryable 由错误类型决定：只有临时上游故障才换号重试；
-		// 4xx（安全审核/请求不合法）是终态，避免白烧账号。
-		return nil, errors.Is(err, ErrTemporaryUpstream), fmt.Errorf("提交生成失败: %w", err)
+		// 一律换号重试：401/403/429/审核拒绝内部已包装成 sentinel，
+		// 执行器 errors.Is 分流（判死/限额/终态）先于 retryable 生效；
+		// 剩下的 4xx/网络断流多半是号态或出口抖动，换号大概率能过。
+		return nil, true, fmt.Errorf("提交生成失败: %w", err)
 	}
 
 	// 4. 轮询会话取产物 id（含审核拒绝 fail-fast）。轮询只服从调用方
@@ -271,7 +274,7 @@ func (p *Client) Generate(ctx context.Context, credential, proxy, modelCode, pro
 		return nil, true, fmt.Errorf("产物地址获取失败: %w", err)
 	}
 	if len(urls) == 0 {
-		return nil, false, errors.New("生成结束但没有产物地址")
+		return nil, true, errors.New("生成结束但没有产物地址")
 	}
 	out := make([]dto.GeneratedResult, 0, len(urls))
 	for _, u := range urls {
