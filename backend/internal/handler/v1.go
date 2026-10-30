@@ -616,13 +616,10 @@ func (v1 *V1) generateImageOnce(ctx context.Context, model store.Model, prompt, 
 }
 
 func (v1 *V1) runImageAttempt(ctx context.Context, a *store.ProviderAccount, p *chatgpt.Client, cred, model, prompt, ratio, quality string, refs []dto.RefData) (dto.GeneratedResult, bool, error) {
-	proxy, perr := service.ResolveProviderProxy(ctx, v1.Q, a.Provider)
-	if perr != nil {
-		return dto.GeneratedResult{}, true, fmt.Errorf("代理提取失败: %w", perr)
-	}
+	// 生图全直连：代理只留给注册通道，跑号不经过。
 	attCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
 	defer cancel()
-	results, retryable, err := p.Generate(attCtx, cred, proxy, model, prompt, ratio, quality, refs)
+	results, retryable, err := p.Generate(attCtx, cred, "", model, prompt, ratio, quality, refs)
 	if err != nil {
 		if attCtx.Err() == context.DeadlineExceeded {
 			return dto.GeneratedResult{}, true, fmt.Errorf("%w: 上游生成超时（10分钟）", provider.ErrTimeout)
@@ -871,17 +868,13 @@ func (v1 *V1) downloadResultImage(ctx context.Context, account *store.ProviderAc
 	p := &chatgpt.Client{}
 	var lastErr error
 	// 直连下载在高并发下会被上游掐流（body 读到一半停住），
-	// 单次 90s 快速判死 + 4 次重试，第 2 次起走渠道代理换出口。
+	// 单次 90s 快速判死 + 4 次重试。
 	for try := 0; try < 4; try++ {
 		if try > 0 {
 			time.Sleep(2 * time.Second)
 		}
-		proxy := ""
-		if try >= 1 {
-			proxy, _ = service.ResolveProviderProxy(ctx, v1.Q, account.Provider)
-		}
 		dlCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
-		rc, _, derr := p.DownloadStream(dlCtx, cred, proxy, url)
+		rc, _, derr := p.DownloadStream(dlCtx, cred, "", url)
 		if derr == nil {
 			img, _, derr := imageproc.DecodeReader(rc)
 			rc.Close()
