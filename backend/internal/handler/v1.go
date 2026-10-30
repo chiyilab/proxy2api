@@ -642,10 +642,12 @@ func (v1 *V1) generateImageOnce(ctx context.Context, model store.Model, prompt, 
 }
 
 func (v1 *V1) runImageAttempt(ctx context.Context, a *store.ProviderAccount, p *chatgpt.Client, cred, model, prompt, ratio, quality string, refs []dto.RefData) (dto.GeneratedResult, bool, error) {
-	// 生图全直连：代理只留给注册通道，跑号不经过。
+	// 生图代理跟随设置页上游代理：配了就走代理，没配直连。
+	// 数据中心 IP 被上游影子限流时换代理出口是唯一能验证的手段。
+	genProxy, _ := service.ResolveUpstreamProxy(ctx, v1.Q)
 	attCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
 	defer cancel()
-	results, retryable, err := p.Generate(attCtx, cred, "", model, prompt, ratio, quality, refs)
+	results, retryable, err := p.Generate(attCtx, cred, genProxy, model, prompt, ratio, quality, refs)
 	if err != nil {
 		if attCtx.Err() == context.DeadlineExceeded {
 			return dto.GeneratedResult{}, true, fmt.Errorf("%w: 上游生成超时（10分钟）", provider.ErrTimeout)
