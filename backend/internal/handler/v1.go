@@ -66,11 +66,6 @@ var (
 // 多余请求排队而不是同压内存。
 var postprocSem = make(chan struct{}, max(4, runtime.GOMAXPROCS(0)/2))
 
-// genSem 生成阶段闸门：每次生成要持有浏览器会话/参考图缓冲/轮询连接，
-// 单请求 ~10-30MB。上限 256（上游生成纯 I/O 等待，高并发不吃 CPU，
-// 但内存和上游突发都要兜住）。
-var genSem = make(chan struct{}, 256)
-
 type V1 struct {
 	Q   *store.Queries
 	Cfg *config.Config
@@ -357,9 +352,7 @@ func (v1 *V1) handleImageRequest(c *fun.RouteCtx, token *store.Token, in imageIn
 
 	items := make([]dto.ImageData, 0, n)
 	for i := 0; i < n; i++ {
-		genSem <- struct{}{}
 		res, account, gerr := v1.generateImageOnce(ctx, model, prompt, ratio, quality, in.refs)
-		<-genSem
 		if account != nil {
 			aid := account.ID
 			logAccountID = &aid
