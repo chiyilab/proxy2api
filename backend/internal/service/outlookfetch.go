@@ -463,6 +463,16 @@ func (f *OutlookFetcher) GetBody(ctx context.Context, msgID string) (string, err
 		strings.ReplaceAll(strings.ReplaceAll(d.Body.Content, "&", "&amp;"), "<", "&lt;") + "</pre>", nil
 }
 
+// mailboxFetcher 邮箱取件/收码最小切面：Graph（OutlookFetcher）与
+// mailapi.pro 取码地址（MailapiFetcher）共用，注册与取件弹窗都走它。
+type mailboxFetcher interface {
+	Verify(ctx context.Context) error
+	Summaries(ctx context.Context) ([]MailSummary, error)
+	GetBody(ctx context.Context, msgID string) (string, error)
+	WaitForCode(ctx context.Context, hint string, digits int, since time.Time, timeout time.Duration) (string, error)
+	WaitForLink(ctx context.Context, hint string, since time.Time, timeout time.Duration) (string, error)
+}
+
 // MailSummary 取件弹窗的邮件头部。
 type MailSummary struct {
 	ID         string `json:"id"`

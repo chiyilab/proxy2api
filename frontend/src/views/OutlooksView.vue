@@ -75,8 +75,8 @@
           <tbody>
             <tr v-for="o in rows" :key="o.id" :class="{ picked: selected.has(o.id) }">
               <td class="chk-col"><input type="checkbox" class="chk" :checked="selected.has(o.id)" @change="toggleSelect(o.id)" /></td>
-              <td><CopyText class="mono" :text="o.email"><code>{{ o.email }}</code></CopyText></td>
-              <td><span class="st" :class="o.status"><i></i>{{ statusText[o.status] || o.status }}</span></td>
+              <td><CopyText class="mono" :text="o.email"><code>{{ o.email }}</code></CopyText><span v-if="o.kind === 'mailapi'" class="tag image kind-tag">mailapi</span></td>
+              <td><span class="st" :class="statusClass(o)"><i></i>{{ statusLabel(o) }}</span></td>
               <td>
                 <span v-if="o.hasAccount" class="tag ok">已入池</span>
                 <span v-else class="dim">—</span>
@@ -105,7 +105,7 @@
           v-model="importRaw"
           class="no-resize drop-area"
           rows="9"
-          placeholder="每行一条，可直接拖入 txt 文件：&#10;someone@outlook.com----密码----client_id----refresh_token"
+          placeholder="每行一条，可直接拖入 txt 文件：&#10;someone@outlook.com----密码----client_id----refresh_token&#10;或 mailapi 收码邮箱：name@icloud.com----https://www.mailapi.pro/api/key=XXX"
           @dragover.prevent
           @drop.prevent="onDrop"
         ></textarea>
@@ -166,6 +166,18 @@ const statusText = {
   registering: '注册中',
   used: '已产出',
   disabled: '失效',
+}
+// 已产出过的邮箱状态列直接显示注册次数（仍可被领取继续裂变）；
+// 注册中优先显示在途态。
+function statusLabel(o) {
+  if (o.status === 'registering') return '注册中'
+  if (o.regCount > 0) return `已产出 ${o.regCount}`
+  return statusText[o.status] || o.status
+}
+function statusClass(o) {
+  if (o.status === 'registering') return 'registering'
+  if (o.regCount > 0 && o.status !== 'disabled') return 'used'
+  return o.status
 }
 const statusTabs = [
   { value: '', label: '全部' },
@@ -315,8 +327,12 @@ function parseImportLines(text) {
     line = line.trim()
     if (!line || line.startsWith('#')) continue
     const parts = line.split('----').map(p => p.trim())
-    if (parts.length < 4 || !parts[0].includes('@') || !parts[2] || !parts[3]) continue
-    items.push({ email: parts[0], password: parts[1], clientId: parts[2], refreshToken: parts[3] })
+    if (!parts[0].includes('@')) continue
+    if (parts.length >= 4 && parts[2] && parts[3]) {
+      items.push({ email: parts[0], password: parts[1], clientId: parts[2], refreshToken: parts[3] })
+    } else if (parts.length >= 2 && parts[1]) {
+      items.push({ email: parts[0], mailapi: parts[1] })
+    }
   }
   return items
 }
@@ -556,6 +572,7 @@ table{min-width:860px}
 .st.registering{color:var(--ink);background:var(--info-bg)}
 .st.used{color:var(--ink);background:var(--ink-soft)}
 .st.disabled{color:var(--err);background:var(--err-bg)}
+.kind-tag{margin-left:7px}
 .err-cell{display:inline-block;max-width:250px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--warn)}
 
 /* 导入弹窗 */

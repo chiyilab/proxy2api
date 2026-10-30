@@ -135,9 +135,27 @@ func RecoverOutlookJobs(db *platform.DB) {
 	}
 	for _, o := range rows {
 		_ = db.Q.SetOutlookStatus(ctx, store.SetOutlookStatusParams{
-			Status: "active", LastError: "上次注册进程中断，已恢复为可注册", ID: o.ID,
+			Status: idleStatus(o), LastError: "上次注册进程中断，已恢复为可注册", ID: o.ID,
 		})
 	}
+}
+
+// idleStatus 邮箱非在途时的归位状态：已产出过的回 used（仍可被裂变领取），
+// 未产出过的回 active。
+func idleStatus(o store.Outlook) string {
+	if o.RegCount > 0 {
+		return "used"
+	}
+	return "active"
+}
+
+// regEmail 本次注册用的邮箱地址：首次用本体，之后每次裂变 local+N@domain
+// （+N 邮件仍投递进本体收件箱，hotmail/icloud 均支持）。
+func regEmail(o store.Outlook) string {
+	if o.RegCount <= 0 {
+		return o.Email
+	}
+	return fissionEmail(o.Email, o.RegCount)
 }
 
 // ── 对外方法 ──
@@ -328,9 +346,10 @@ func (s *regScheduler) sleep(ctx context.Context, d time.Duration) {
 	}
 }
 
-// claim 原子领取一个 active 邮箱；wait>0 表示有邮箱在冷却，需等待。
+// claim 原子领取一个可注册邮箱（active 或已产出可裂变的 used）；
+// wait>0 表示有邮箱在冷却，需等待。
 func (s *regScheduler) claim(ctx context.Context) (store.Outlook, time.Duration, bool) {
-	rows, err := s.db.Q.ListOutlooksByStatus(ctx, "active")
+	rows, err := s.db.Q.ListClaimableOutlooks(ctx)
 	if err != nil {
 		return store.Outlook{}, 0, false
 	}
@@ -385,9 +404,16 @@ func (s *regScheduler) runOne(ctx context.Context, o store.Outlook) {
 		return
 	}
 	proxy, _ := ResolveUpstreamProxy(ctx, s.db.Q)
-	fetcher := NewOutlookFetcher(o.Email, o.ClientID, rt, "", func(f string, a ...any) {
-		s.logf("info", o.Email, f, a...)
-	})
+	var fetcher mailboxFetcher
+	if o.Kind == "mailapi" {
+		fetcher = NewMailapiFetcher(rt, proxy, func(f string, a ...any) {
+			s.logf("info", o.Email, f, a...)
+		})
+	} else {
+		fetcher = NewOutlookFetcher(o.Email, o.ClientID, rt, "", func(f string, a ...any) {
+			s.logf("info", o.Email, f, a...)
+		})
+	}
 
 	actx, cancel := context.WithTimeout(ctx, regAttemptTimeout)
 	defer cancel()
@@ -401,9 +427,13 @@ func (s *regScheduler) runOne(ctx context.Context, o store.Outlook) {
 		return
 	}
 
-	s.logf("info", o.Email, "开始注册 ChatGPT…")
-	res, rerr := runChatGPTRegister(actx, o.Email, proxy, fetcher, func(f string, a ...any) {
-		s.logf("info", o.Email, f, a...)
+	email := regEmail(o)
+	if email != o.Email {
+		s.logf("info", o.Email, "裂变注册 → %s（第 %d 次）", email, o.RegCount+1)
+	}
+	s.logf("info", email, "开始注册 ChatGPT…")
+	res, rerr := runChatGPTRegister(actx, email, proxy, fetcher, func(f string, a ...any) {
+		s.logf("info", email, f, a...)
 	})
 	if rerr != nil {
 		s.fail(o, rerr.Error(), true)
@@ -420,7 +450,7 @@ func (s *regScheduler) runOne(ctx context.Context, o store.Outlook) {
 		expUnix = exp.Unix()
 	}
 	cred := encodeOpenAILogin(&openAILogin{
-		Email: o.Email, Password: res.Password, TOTP: res.TOTPSecret,
+		Email: email, Password: res.Password, TOTP: res.TOTPSecret,
 		AccessToken: res.AccessToken, ExpiresAt: expUnix,
 	})
 	cipher, cerr := EncryptKey(s.cfg.DataSecret, cred)
@@ -431,11 +461,11 @@ func (s *regScheduler) runOne(ctx context.Context, o store.Outlook) {
 	sum := sha256.Sum256([]byte(cred))
 	hash := hex.EncodeToString(sum[:])
 
-	// 同一邮箱重复注册（用户手动重置后重跑）时更新原账号凭据，不新增重复行。
+	// 同一注册地址重复注册（用户手动重置后重跑）时更新原账号凭据，不新增重复行。
 	accounts, _ := s.db.Q.ListProviderAccounts(ctx)
 	var existingID int64
 	for i := range accounts {
-		if accounts[i].Provider == "openai" && normalizeEmail(accounts[i].Name) == normalizeEmail(o.Email) {
+		if accounts[i].Provider == "openai" && normalizeEmail(accounts[i].Name) == normalizeEmail(email) {
 			existingID = accounts[i].ID
 			break
 		}
@@ -454,7 +484,7 @@ func (s *regScheduler) runOne(ctx context.Context, o store.Outlook) {
 	} else {
 		before, _ := s.db.Q.CountProviderAccounts(ctx)
 		if err := s.db.Q.InsertProviderAccount(ctx, store.InsertProviderAccountParams{
-			Provider: "openai", Name: o.Email, Credential: cipher, CredentialHash: hash,
+			Provider: "openai", Name: email, Credential: cipher, CredentialHash: hash,
 			Weight: 1, Concurrency: 1, Status: "importing",
 		}); err != nil {
 			s.fail(o, "账号落库失败："+err.Error(), true)
@@ -482,7 +512,7 @@ func (s *regScheduler) runOne(ctx context.Context, o store.Outlook) {
 	delete(s.cool, o.Email)
 	delete(s.fails, o.Email)
 	s.mu.Unlock()
-	s.logf("success", o.Email, "ChatGPT 注册完成（本次累计 %d）", created)
+	s.logf("success", email, "ChatGPT 注册完成（本次累计 %d）", created)
 }
 
 // fail 记录失败：邮箱侧问题长冷却，其它问题短冷却后重试。
@@ -508,7 +538,7 @@ func (s *regScheduler) fail(o store.Outlook, reason string, retryable bool) {
 	s.cool[o.Email] = time.Now().Add(cool)
 	s.mu.Unlock()
 	_ = s.db.Q.SetOutlookStatus(context.Background(), store.SetOutlookStatusParams{
-		Status: "active", LastError: truncate(reason, 200), ID: o.ID,
+		Status: idleStatus(o), LastError: truncate(reason, 200), ID: o.ID,
 	})
 	s.logf("error", o.Email, "注册失败（%s 后重试）：%s", cool, reason)
 }
@@ -525,7 +555,7 @@ func mailboxFaultErr(reason string) bool {
 // ── gptreg 适配 ──
 
 type otpProvider struct {
-	f *OutlookFetcher
+	f mailboxFetcher
 }
 
 func (p *otpProvider) WaitForOTP(ctx context.Context, _ string, issuedAfter time.Time) (string, error) {
@@ -534,7 +564,7 @@ func (p *otpProvider) WaitForOTP(ctx context.Context, _ string, issuedAfter time
 }
 
 // runChatGPTRegister 注册一个 ChatGPT 账号并返回 access_token 等凭据。
-func runChatGPTRegister(ctx context.Context, email, proxy string, fetcher *OutlookFetcher, logf func(string, ...any)) (*authflow.Result, error) {
+func runChatGPTRegister(ctx context.Context, email, proxy string, fetcher mailboxFetcher, logf func(string, ...any)) (*authflow.Result, error) {
 	flow := authflow.New(authflow.Config{
 		Proxy:      proxy,
 		Timeout:    15 * time.Minute,

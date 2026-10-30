@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -24,6 +25,35 @@ func normalizeEmail(s string) string {
 	return strings.ToLower(strings.TrimSpace(s))
 }
 
+// baseEmail 剥掉 local+tag 的 +tag 部分：裂变别名 local+N@d 与邮箱本体
+// local@d 视为同一邮箱（号池匹配、去重都按本体算）。
+func baseEmail(s string) string {
+	s = normalizeEmail(s)
+	at := strings.LastIndexByte(s, '@')
+	if at <= 0 {
+		return s
+	}
+	local := s[:at]
+	if i := strings.IndexByte(local, '+'); i >= 0 {
+		local = local[:i]
+	}
+	return local + s[at:]
+}
+
+// fissionEmail 生成本次注册的裂变别名：已产出 n 次的邮箱用 local+n@domain。
+// local 里已有的 +tag 先剥掉再编号（导入的 foo+100@x 裂变走 foo+N@x）。
+func fissionEmail(email string, n int64) string {
+	at := strings.LastIndexByte(email, '@')
+	if at <= 0 {
+		return email
+	}
+	local := email[:at]
+	if i := strings.IndexByte(local, '+'); i >= 0 {
+		local = local[:i]
+	}
+	return local + "+" + strconv.FormatInt(n, 10) + email[at:]
+}
+
 // truncate 按字节截断（用于错误串展示，避免一长串上游报文落库）。
 func truncate(s string, n int) string {
 	if len(s) > n {
@@ -43,15 +73,27 @@ func (s *OutlookSvc) Import(d dto.OutlookImportDto) (dto.OutlookImportView, erro
 			continue
 		}
 		parts := strings.Split(line, "----")
-		if len(parts) < 4 {
+		email := normalizeEmail(parts[0])
+		if !strings.Contains(email, "@") {
 			out.Skipped++
 			continue
 		}
-		email := normalizeEmail(parts[0])
-		password := strings.TrimSpace(parts[1])
-		clientID := strings.TrimSpace(parts[2])
-		refreshToken := strings.TrimSpace(parts[3])
-		if !strings.Contains(email, "@") || clientID == "" || refreshToken == "" {
+		var password, clientID, refreshToken, kind string
+		switch {
+		case len(parts) >= 4:
+			kind = "outlook"
+			password = strings.TrimSpace(parts[1])
+			clientID = strings.TrimSpace(parts[2])
+			refreshToken = strings.TrimSpace(parts[3])
+			if clientID == "" || refreshToken == "" {
+				out.Skipped++
+				continue
+			}
+		case len(parts) >= 2 && strings.TrimSpace(parts[1]) != "":
+			// mailapi 收码邮箱：email----取码地址（或裸 key）。
+			kind = "mailapi"
+			refreshToken = mailapiEndpoint(strings.TrimSpace(parts[1]))
+		default:
 			out.Skipped++
 			continue
 		}
@@ -67,7 +109,7 @@ func (s *OutlookSvc) Import(d dto.OutlookImportDto) (dto.OutlookImportView, erro
 		}
 		n, err := s.DB.Q.InsertOutlook(ctx, store.InsertOutlookParams{
 			Email: email, Password: encPass, ClientID: clientID,
-			RefreshToken: encRT, Status: "verifying",
+			RefreshToken: encRT, Status: "verifying", Kind: kind,
 		})
 		if err != nil || n == 0 {
 			out.Skipped++
@@ -78,6 +120,14 @@ func (s *OutlookSvc) Import(d dto.OutlookImportDto) (dto.OutlookImportView, erro
 	return out, nil
 }
 
+// mailapiEndpoint 导入归一：整段 URL 原样存，裸 key 补全为取码地址。
+func mailapiEndpoint(s string) string {
+	if strings.Contains(s, "://") {
+		return s
+	}
+	return "https://www.mailapi.pro/api/key=" + s
+}
+
 func (s *OutlookSvc) viewOf(ctx context.Context, o store.Outlook, hasAccount map[string]bool) dto.OutlookView {
 	rtLen := int64(0)
 	if plain, err := DecryptKey(s.Cfg.DataSecret, o.RefreshToken); err == nil {
@@ -85,7 +135,8 @@ func (s *OutlookSvc) viewOf(ctx context.Context, o store.Outlook, hasAccount map
 	}
 	return dto.OutlookView{
 		Id: o.ID, Email: o.Email, Status: o.Status, Note: o.Note,
-		LastError: o.LastError, RtLen: rtLen, HasAccount: hasAccount[normalizeEmail(o.Email)],
+		LastError: o.LastError, RtLen: rtLen, HasAccount: hasAccount[baseEmail(o.Email)],
+		Kind: o.Kind, RegCount: o.RegCount,
 		CreatedAt: parseDBTime(o.CreatedAt), UpdatedAt: parseDBTime(o.UpdatedAt),
 	}
 }
@@ -101,7 +152,7 @@ func (s *OutlookSvc) List(d dto.OutlookListDto) (dto.OutlookListView, error) {
 	hasAccount := make(map[string]bool, len(accounts))
 	for _, a := range accounts {
 		if a.Provider == "openai" {
-			hasAccount[normalizeEmail(a.Name)] = true
+			hasAccount[baseEmail(a.Name)] = true
 		}
 	}
 
@@ -167,10 +218,14 @@ func (s *OutlookSvc) DeleteMany(d dto.OutlookIdsDto) error {
 	return nil
 }
 
-func (s *OutlookSvc) fetcher(o store.Outlook) (*OutlookFetcher, error) {
+// fetcher 按邮箱类型构造取件客户端：outlook 走 Graph，mailapi 走取码地址。
+func (s *OutlookSvc) fetcher(o store.Outlook) (mailboxFetcher, error) {
 	rt, err := DecryptKey(s.Cfg.DataSecret, o.RefreshToken)
 	if err != nil {
 		return nil, err
+	}
+	if o.Kind == "mailapi" {
+		return NewMailapiFetcher(rt, "", nil), nil
 	}
 	return NewOutlookFetcher(o.Email, o.ClientID, rt, "", nil), nil
 }

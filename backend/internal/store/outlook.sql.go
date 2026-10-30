@@ -12,7 +12,7 @@ import (
 const claimOutlook = `-- name: ClaimOutlook :execrows
 UPDATE outlooks
 SET status = 'registering', last_error = '', updated_at = datetime('now')
-WHERE id = ? AND status = 'active'
+WHERE id = ? AND status IN ('active', 'used')
 `
 
 func (q *Queries) ClaimOutlook(ctx context.Context, id int64) (int64, error) {
@@ -55,7 +55,7 @@ func (q *Queries) DeleteOutlook(ctx context.Context, id int64) error {
 }
 
 const getOutlook = `-- name: GetOutlook :one
-SELECT id, email, password, client_id, refresh_token, status, note, last_error, created_at, updated_at FROM outlooks WHERE id = ?
+SELECT id, email, password, client_id, refresh_token, status, note, last_error, created_at, updated_at, kind, reg_count FROM outlooks WHERE id = ?
 `
 
 func (q *Queries) GetOutlook(ctx context.Context, id int64) (Outlook, error) {
@@ -72,12 +72,14 @@ func (q *Queries) GetOutlook(ctx context.Context, id int64) (Outlook, error) {
 		&i.LastError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Kind,
+		&i.RegCount,
 	)
 	return i, err
 }
 
 const getOutlookByEmail = `-- name: GetOutlookByEmail :one
-SELECT id, email, password, client_id, refresh_token, status, note, last_error, created_at, updated_at FROM outlooks WHERE email = ?
+SELECT id, email, password, client_id, refresh_token, status, note, last_error, created_at, updated_at, kind, reg_count FROM outlooks WHERE email = ?
 `
 
 func (q *Queries) GetOutlookByEmail(ctx context.Context, email string) (Outlook, error) {
@@ -94,13 +96,15 @@ func (q *Queries) GetOutlookByEmail(ctx context.Context, email string) (Outlook,
 		&i.LastError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Kind,
+		&i.RegCount,
 	)
 	return i, err
 }
 
 const insertOutlook = `-- name: InsertOutlook :execrows
-INSERT INTO outlooks (email, password, client_id, refresh_token, status)
-VALUES (?, ?, ?, ?, ?)
+INSERT INTO outlooks (email, password, client_id, refresh_token, status, kind)
+VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT(email) DO NOTHING
 `
 
@@ -110,6 +114,7 @@ type InsertOutlookParams struct {
 	ClientID     string `db:"client_id" json:"clientId"`
 	RefreshToken string `db:"refresh_token" json:"refreshToken"`
 	Status       string `db:"status" json:"status"`
+	Kind         string `db:"kind" json:"kind"`
 }
 
 func (q *Queries) InsertOutlook(ctx context.Context, arg InsertOutlookParams) (int64, error) {
@@ -119,6 +124,7 @@ func (q *Queries) InsertOutlook(ctx context.Context, arg InsertOutlookParams) (i
 		arg.ClientID,
 		arg.RefreshToken,
 		arg.Status,
+		arg.Kind,
 	)
 	if err != nil {
 		return 0, err
@@ -126,8 +132,48 @@ func (q *Queries) InsertOutlook(ctx context.Context, arg InsertOutlookParams) (i
 	return result.RowsAffected()
 }
 
+const listClaimableOutlooks = `-- name: ListClaimableOutlooks :many
+SELECT id, email, password, client_id, refresh_token, status, note, last_error, created_at, updated_at, kind, reg_count FROM outlooks WHERE status IN ('active', 'used') ORDER BY reg_count DESC, id ASC
+`
+
+func (q *Queries) ListClaimableOutlooks(ctx context.Context) ([]Outlook, error) {
+	rows, err := q.db.QueryContext(ctx, listClaimableOutlooks)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Outlook
+	for rows.Next() {
+		var i Outlook
+		if err := rows.Scan(
+			&i.ID,
+			&i.Email,
+			&i.Password,
+			&i.ClientID,
+			&i.RefreshToken,
+			&i.Status,
+			&i.Note,
+			&i.LastError,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Kind,
+			&i.RegCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOutlooks = `-- name: ListOutlooks :many
-SELECT id, email, password, client_id, refresh_token, status, note, last_error, created_at, updated_at FROM outlooks ORDER BY id DESC
+SELECT id, email, password, client_id, refresh_token, status, note, last_error, created_at, updated_at, kind, reg_count FROM outlooks ORDER BY id DESC
 `
 
 func (q *Queries) ListOutlooks(ctx context.Context) ([]Outlook, error) {
@@ -150,6 +196,8 @@ func (q *Queries) ListOutlooks(ctx context.Context) ([]Outlook, error) {
 			&i.LastError,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Kind,
+			&i.RegCount,
 		); err != nil {
 			return nil, err
 		}
@@ -165,7 +213,7 @@ func (q *Queries) ListOutlooks(ctx context.Context) ([]Outlook, error) {
 }
 
 const listOutlooksByStatus = `-- name: ListOutlooksByStatus :many
-SELECT id, email, password, client_id, refresh_token, status, note, last_error, created_at, updated_at FROM outlooks WHERE status = ? ORDER BY id ASC
+SELECT id, email, password, client_id, refresh_token, status, note, last_error, created_at, updated_at, kind, reg_count FROM outlooks WHERE status = ? ORDER BY id ASC
 `
 
 func (q *Queries) ListOutlooksByStatus(ctx context.Context, status string) ([]Outlook, error) {
@@ -188,6 +236,8 @@ func (q *Queries) ListOutlooksByStatus(ctx context.Context, status string) ([]Ou
 			&i.LastError,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Kind,
+			&i.RegCount,
 		); err != nil {
 			return nil, err
 		}
@@ -221,7 +271,7 @@ func (q *Queries) SetOutlookStatus(ctx context.Context, arg SetOutlookStatusPara
 
 const setOutlookUsed = `-- name: SetOutlookUsed :exec
 UPDATE outlooks
-SET status = 'used', last_error = '', updated_at = datetime('now')
+SET status = 'used', reg_count = reg_count + 1, last_error = '', updated_at = datetime('now')
 WHERE id = ?
 `
 

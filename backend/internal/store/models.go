@@ -66,6 +66,8 @@ type Outlook struct {
 	LastError    string `db:"last_error" json:"lastError"`
 	CreatedAt    string `db:"created_at" json:"createdAt"`
 	UpdatedAt    string `db:"updated_at" json:"updatedAt"`
+	Kind         string `db:"kind" json:"kind"`
+	RegCount     int64  `db:"reg_count" json:"regCount"`
 }
 
 type ProviderAccount struct {

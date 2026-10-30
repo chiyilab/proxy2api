@@ -30,7 +30,9 @@ type OutlookView struct {
 	Note       string `json:"note"`
 	LastError  string `json:"lastError"`
 	RtLen      int64  `json:"rtLen"`
-	HasAccount bool   `json:"hasAccount"` // 号池里是否已有同邮箱账号
+	HasAccount bool   `json:"hasAccount"` // 号池里是否已有同邮箱（含裂变别名）账号
+	Kind       string `json:"kind"`     // outlook / mailapi
+	RegCount   int64  `json:"regCount"` // 已产出注册次数（含裂变别名）
 	CreatedAt  int64  `json:"createdAt"`
 	UpdatedAt  int64  `json:"updatedAt"`
 }
