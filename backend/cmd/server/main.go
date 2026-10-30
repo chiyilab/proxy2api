@@ -65,6 +65,8 @@ func main() {
 	cfg.DataSecret = service.ResolveDataSecret(db.Q, cfg)
 	// 注册机内存态不落库：重启后把中断的“注册中”邮箱恢复为可注册。
 	service.RecoverOutlookJobs(db)
+	// 上次进程被 OOM/强杀时 running 日志行没写终态，启动清一遍。
+	service.RecoverRequestLogs(db)
 	if err := handler.RegisterV1Routes(f, &handler.V1{
 		Q:   db.Q,
 		Cfg: mustWired(fun.Wired[config.Config]()),

@@ -18,6 +18,9 @@ LIMIT ? OFFSET ?;
 -- name: CountRequestLogs :one
 SELECT COUNT(*) FROM request_logs;
 
+-- name: FailRunningRequestLogs :exec
+UPDATE request_logs SET status = 'failed', error = '服务重启，任务中断' WHERE status = 'running';
+
 -- name: DeleteLogsBefore :exec
 DELETE FROM request_logs WHERE created_at < ?;
 

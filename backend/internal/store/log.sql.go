@@ -20,6 +20,15 @@ func (q *Queries) CountRequestLogs(ctx context.Context) (int64, error) {
 	return count, err
 }
 
+const failRunningRequestLogs = `-- name: FailRunningRequestLogs :exec
+UPDATE request_logs SET status = 'failed', error = '服务重启，任务中断' WHERE status = 'running'
+`
+
+func (q *Queries) FailRunningRequestLogs(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, failRunningRequestLogs)
+	return err
+}
+
 const deleteLogsBefore = `-- name: DeleteLogsBefore :exec
 DELETE FROM request_logs WHERE created_at < ?
 `

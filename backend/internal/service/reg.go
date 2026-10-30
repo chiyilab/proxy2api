@@ -140,6 +140,12 @@ func RecoverOutlookJobs(db *platform.DB) {
 	}
 }
 
+// RecoverRequestLogs 进程重启后把遗留的 running 请求日志标失败：
+// 进程被杀时 defer 写终态没机会跑，僵尸行会永远停在"进行中"。
+func RecoverRequestLogs(db *platform.DB) {
+	_ = db.Q.FailRunningRequestLogs(context.Background())
+}
+
 // idleStatus 邮箱非在途时的归位状态：已产出过的回 used（仍可被裂变领取），
 // 未产出过的回 active。
 func idleStatus(o store.Outlook) string {
