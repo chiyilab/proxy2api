@@ -17,8 +17,9 @@ import (
 	"net/http"
 	"os"
 	"strconv"
-	"sync/atomic"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
