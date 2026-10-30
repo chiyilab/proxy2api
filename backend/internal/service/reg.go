@@ -459,7 +459,9 @@ func (s *regScheduler) runOne(ctx context.Context, o store.Outlook) {
 	if rerr != nil {
 		// 别名在上游已注册（already exists / invalid_auth_step）：
 		// 裂变额度视为耗尽，直接顶到上限产满退出，不再往下一别名跳。
-		if aliasTaken(rerr.Error()) {
+		// 收码超时也按产满归位：hotmail 的 +tag 别名本来就不投递，
+		// 重试一万次也收不到——烧掉这次产出名额，不再空转占槽。
+		if aliasTaken(rerr.Error()) || strings.Contains(rerr.Error(), "收码超时") {
 			// 产满归位（reg_count+1、status=used、清错误），
 			// 不走 s.fail——那不是失败，只是裂变额度耗尽。
 			_ = s.db.Q.SetOutlookUsed(context.Background(), o.ID)
