@@ -63,8 +63,9 @@ var (
 // postprocSem 产物后处理闸门：下载→解码→缩放→编码→base64→落库一张大图
 // 峰值要占上百 MB，不限并发时几百个请求会把整机内存打爆（实测 500 并发
 // 2888² → 容器吃 28G 整机失联）。容量取 GOMAXPROCS/2：CPU 反正吃不下更多，
-// 多余请求排队而不是同压内存。
-var postprocSem = make(chan struct{}, max(4, runtime.GOMAXPROCS(0)/2))
+// 多余请求排队而不是同压内存。容量 1.5×GOMAXPROCS：下载段是 I/O
+// 等待，多给槽位让 CPU 在等网络时不停工；16 核=24，峰值内存 ~5G。
+var postprocSem = make(chan struct{}, max(8, runtime.GOMAXPROCS(0)*3/2))
 
 type V1 struct {
 	Q   *store.Queries
