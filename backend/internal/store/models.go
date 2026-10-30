@@ -41,6 +41,7 @@ type Model struct {
 	CreatedAt     string  `db:"created_at" json:"createdAt"`
 	Provider      string  `db:"provider" json:"provider"`
 	Deleted       int64   `db:"deleted" json:"deleted"`
+	SuccessCount  int64   `db:"success_count" json:"successCount"`
 }
 
 type ModelMapping struct {

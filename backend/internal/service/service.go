@@ -168,7 +168,7 @@ func (s *ModelSvc) List() ([]dto.ModelView, error) {
 				}
 			}
 		}
-		v.SuccessCount, _ = s.DB.Q.CountModelSuccess(ctx, m.PublicName)
+		v.SuccessCount = m.SuccessCount // 持久计数，不再依赖 request_logs（日志会定期清理）
 		out = append(out, v)
 	}
 	return out, nil

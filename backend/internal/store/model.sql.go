@@ -9,6 +9,15 @@ import (
 	"context"
 )
 
+const incrModelSuccess = `-- name: IncrModelSuccess :exec
+UPDATE models SET success_count = success_count + 1 WHERE public_name = ?
+`
+
+func (q *Queries) IncrModelSuccess(ctx context.Context, publicName string) error {
+	_, err := q.db.ExecContext(ctx, incrModelSuccess, publicName)
+	return err
+}
+
 const countModelSuccess = `-- name: CountModelSuccess :one
 SELECT count(*) FROM request_logs WHERE model = ? AND status = 'succeeded'
 `
@@ -30,7 +39,7 @@ func (q *Queries) DeleteModel(ctx context.Context, id int64) error {
 }
 
 const getEnabledModel = `-- name: GetEnabledModel :one
-SELECT id, public_name, upstream_model, spec, prices, price_in, enabled, created_at, provider, deleted FROM models WHERE public_name = ? AND enabled = 1 AND deleted = 0
+SELECT id, public_name, upstream_model, spec, prices, price_in, enabled, created_at, provider, deleted, success_count FROM models WHERE public_name = ? AND enabled = 1 AND deleted = 0
 `
 
 func (q *Queries) GetEnabledModel(ctx context.Context, publicName string) (Model, error) {
@@ -47,12 +56,13 @@ func (q *Queries) GetEnabledModel(ctx context.Context, publicName string) (Model
 		&i.CreatedAt,
 		&i.Provider,
 		&i.Deleted,
+		&i.SuccessCount,
 	)
 	return i, err
 }
 
 const listModels = `-- name: ListModels :many
-SELECT id, public_name, upstream_model, spec, prices, price_in, enabled, created_at, provider, deleted FROM models WHERE deleted = 0 ORDER BY id
+SELECT id, public_name, upstream_model, spec, prices, price_in, enabled, created_at, provider, deleted, success_count FROM models WHERE deleted = 0 ORDER BY id
 `
 
 func (q *Queries) ListModels(ctx context.Context) ([]Model, error) {
@@ -75,6 +85,7 @@ func (q *Queries) ListModels(ctx context.Context) ([]Model, error) {
 			&i.CreatedAt,
 			&i.Provider,
 			&i.Deleted,
+			&i.SuccessCount,
 		); err != nil {
 			return nil, err
 		}
@@ -123,7 +134,7 @@ INSERT INTO models (public_name, upstream_model, spec, enabled)
 VALUES (?, ?, ?, 0)
 ON CONFLICT (public_name)
 DO UPDATE SET spec = excluded.spec, upstream_model = excluded.upstream_model, deleted = 0
-RETURNING id, public_name, upstream_model, spec, prices, price_in, enabled, created_at, provider, deleted
+RETURNING id, public_name, upstream_model, spec, prices, price_in, enabled, created_at, provider, deleted, success_count
 `
 
 type UpsertModelParams struct {
@@ -146,6 +157,7 @@ func (q *Queries) UpsertModel(ctx context.Context, arg UpsertModelParams) (Model
 		&i.CreatedAt,
 		&i.Provider,
 		&i.Deleted,
+		&i.SuccessCount,
 	)
 	return i, err
 }

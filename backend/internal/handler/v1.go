@@ -503,6 +503,7 @@ func (v1 *V1) handleImageRequest(c *fun.RouteCtx, token *store.Token, in imageIn
 		items = append(items, item)
 	}
 	logStatus, logErr = "succeeded", ""
+	_ = v1.Q.IncrModelSuccess(ctx, model.PublicName)
 	writeJSON(c, http.StatusOK, dto.ImageResponse{
 		Created: time.Now().Unix(),
 		Data:    items,
