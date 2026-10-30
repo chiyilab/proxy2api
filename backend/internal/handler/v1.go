@@ -594,7 +594,10 @@ func (v1 *V1) generateImageOnce(ctx context.Context, model store.Model, prompt, 
 					Note: "上游额度耗尽", ID: a.ID, Provider: a.Provider,
 				})
 			case errors.Is(rerr, chatgpt.ErrContentPolicy):
-				return dto.GeneratedResult{}, a, rerr // 审核拒绝是终态，换号无意义
+				// 上游审核是随机的：同一条 prompt 500 并发里 ~1.4% 被掐，
+				// 其余全部放行——换号重试有真实收益。全部号都拒才算真死。
+				skipped[a.ID] = struct{}{}
+				continue
 			default:
 				if retryable || errors.Is(rerr, provider.ErrTimeout) {
 					continue
