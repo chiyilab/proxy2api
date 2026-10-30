@@ -1,7 +1,7 @@
 ﻿<script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { NIcon } from 'naive-ui'
-import { PulseOutline, LayersOutline, WalletOutline, AlertCircleOutline, CubeOutline, RocketOutline, HardwareChipOutline } from '@vicons/ionicons5'
+import { PulseOutline, LayersOutline, WalletOutline, AlertCircleOutline, CubeOutline, RocketOutline, HardwareChipOutline, SpeedometerOutline, ServerOutline } from '@vicons/ionicons5'
 import { client } from '../api/svc'
 import AppIcon from '../components/AppIcon.vue'
 import message from '../utils/message'
@@ -21,7 +21,12 @@ interface Stats {
   runningTasks: number
   postprocInflight: number
   postprocCap: number
+  cpuPercent: number
+  memUsedBytes: number
+  memMaxBytes: number
 }
+
+const fmtGB = (n: number) => (n / 2 ** 30).toFixed(1) + 'G'
 
 interface LogRow {
   id: number; createdAt: string; accountName: string
@@ -98,6 +103,15 @@ const cards = () => [
   {
     label: '后处理槽位', value: stats.value?.postprocInflight ?? 0, suffix: `/ ${stats.value?.postprocCap ?? 0}`, icon: HardwareChipOutline, tone: '',
     meter: pct(stats.value?.postprocInflight ?? 0, stats.value?.postprocCap ?? 0), meterTone: 'info',
+  },
+  {
+    label: 'CPU 使用', value: ((stats.value?.cpuPercent ?? 0) / 100).toFixed(1), suffix: '核', icon: SpeedometerOutline, tone: '',
+    meter: Math.min(100, (stats.value?.cpuPercent ?? 0) / 16), meterTone: (stats.value?.cpuPercent ?? 0) > 1200 ? 'err' : 'warn',
+  },
+  {
+    label: '容器内存', value: fmtGB(stats.value?.memUsedBytes ?? 0), suffix: `/ ${fmtGB(stats.value?.memMaxBytes ?? 0)}`, icon: ServerOutline, tone: '',
+    meter: pct(stats.value?.memUsedBytes ?? 0, stats.value?.memMaxBytes ?? 0),
+    meterTone: (stats.value?.memMaxBytes ?? 0) > 0 && (stats.value?.memUsedBytes ?? 0) * 100 / (stats.value?.memMaxBytes ?? 1) > 80 ? 'err' : 'ok',
   },
 ]
 

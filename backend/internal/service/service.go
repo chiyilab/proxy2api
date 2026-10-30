@@ -112,6 +112,9 @@ func (s *DashboardSvc) Stats() (dto.DashboardStatsView, error) {
 	if PostprocSnapshot != nil {
 		v.PostprocInflight, v.PostprocCap = PostprocSnapshot()
 	}
+	if SystemSnapshot != nil {
+		v.CPUPercent, v.MemUsedBytes, v.MemMaxBytes = SystemSnapshot()
+	}
 	return v, nil
 }
 

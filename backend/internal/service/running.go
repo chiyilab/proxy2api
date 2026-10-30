@@ -55,6 +55,9 @@ func RunningTotal() int {
 // PostprocSnapshot 由 handler 注入：返回后处理在飞数/动态槽位上限。
 var PostprocSnapshot func() (inflight, cap int64)
 
+// SystemSnapshot 由 handler 注入：返回容器 CPU%（100=1核）、内存用量/上限。
+var SystemSnapshot func() (cpuPct int64, memUsed, memMax uint64)
+
 // Running 返回该账号当前在飞的请求数。
 func Running(accountID int64) int {
 	runningMu.Lock()

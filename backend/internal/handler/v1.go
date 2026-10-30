@@ -68,6 +68,9 @@ var (
 var (
 	postprocCap      atomic.Int64
 	postprocInflight atomic.Int64
+	sysCPUPct        atomic.Int64  // CPU 使用率（100=1 核打满）
+	sysMemUsedBytes  atomic.Uint64 // 容器内存用量
+	sysMemMaxBytes   atomic.Uint64 // 容器内存上限
 )
 
 func init() {
@@ -75,9 +78,23 @@ func init() {
 	service.PostprocSnapshot = func() (int64, int64) {
 		return postprocInflight.Load(), postprocCap.Load()
 	}
+	service.SystemSnapshot = func() (int64, uint64, uint64) {
+		return sysCPUPct.Load(), sysMemUsedBytes.Load(), sysMemMaxBytes.Load()
+	}
 	go func() {
+		var lastCPU uint64
 		for range time.Tick(2 * time.Second) {
 			cur, max, ok := cgroupMemUsage()
+			if ok {
+				sysMemUsedBytes.Store(cur)
+				sysMemMaxBytes.Store(max)
+			}
+			if u, uok := cgroupCPUUsec(); uok && lastCPU > 0 {
+				sysCPUPct.Store(int64((u - lastCPU) * 100 / 2_000_000))
+			}
+			if u, uok := cgroupCPUUsec(); uok {
+				lastCPU = u
+			}
 			var c int64
 			switch {
 			case !ok || max == 0:
@@ -124,6 +141,24 @@ func cgroupMemUsage() (cur, max uint64, ok bool) {
 		}
 	}
 	return cur, 0, cur > 0
+}
+
+// cgroupCPUUsec 读容器累计 CPU 微秒：v2 cpu.stat usage_usec，
+// v1 cpuacct.usage（纳秒换算）。
+func cgroupCPUUsec() (uint64, bool) {
+	if b, err := os.ReadFile("/sys/fs/cgroup/cpu.stat"); err == nil {
+		for _, line := range strings.Split(string(b), "\n") {
+			if strings.HasPrefix(line, "usage_usec ") {
+				v, perr := strconv.ParseUint(strings.TrimSpace(line[11:]), 10, 64)
+				return v, perr == nil
+			}
+		}
+	}
+	if b, err := os.ReadFile("/sys/fs/cgroup/cpuacct/cpuacct.usage"); err == nil {
+		v, perr := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
+		return v / 1000, perr == nil
+	}
+	return 0, false
 }
 
 func postprocAcquire() {

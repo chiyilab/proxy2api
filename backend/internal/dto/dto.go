@@ -50,4 +50,8 @@ type DashboardStatsView struct {
 	RunningTasks     int64 `json:"runningTasks"`
 	PostprocInflight int64 `json:"postprocInflight"`
 	PostprocCap      int64 `json:"postprocCap"`
+	// CPU 使用率（100=单核打满，1600=16 核全满）与容器内存用量/上限（字节）。
+	CPUPercent   int64  `json:"cpuPercent"`
+	MemUsedBytes uint64 `json:"memUsedBytes"`
+	MemMaxBytes  uint64 `json:"memMaxBytes"`
 }
