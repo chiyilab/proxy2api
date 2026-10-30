@@ -151,26 +151,47 @@ func RunOpenAITokenRefresh(ctx context.Context, db *platform.DB, secret string) 
 			if a.Status != "failed" && l.ExpiresAt > 0 && time.Unix(l.ExpiresAt, 0).Sub(now) > 30*time.Minute {
 				continue
 			}
-			proxy, _ := ResolveUpstreamProxy(ctx, db.Q)
-			rctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-			newCred, exp, lerr := buildOpenAICredential(rctx, proxy, l.Email, l.Password, l.TOTP, "")
-			cancel()
-			if lerr != nil {
-				_ = db.Q.SetAccountStatus(ctx, store.SetAccountStatusParams{
-					Status: a.Status, Note: "token 刷新失败: " + truncateStr(lerr.Error(), 120), ID: a.ID,
-				})
-				continue
-			}
-			cipher, cerr := EncryptKey(secret, newCred)
-			if cerr != nil {
-				continue
-			}
-			_ = db.Q.SetAccountTokenExpiry(ctx, a.ID, exp, cipher)
-			_ = db.Q.SetAccountStatus(ctx, store.SetAccountStatusParams{
-				Status: "normal", Note: "", ID: a.ID,
-			})
+			_ = reloginOpenAIAccount(ctx, db.Q, secret, a)
 		}
 	}
+}
+
+// reloginOpenAIAccount 对单个账号执行完整重登换 token。
+// 成功：新凭据落库并复活 normal；失败：保持原状态只记 note（下次还能试）。
+func reloginOpenAIAccount(ctx context.Context, q *store.Queries, secret string, a store.ProviderAccount) error {
+	plain, err := DecryptKey(secret, a.Credential)
+	if err != nil {
+		return err
+	}
+	l, ok := parseOpenAILogin(plain)
+	if !ok || l.Email == "" || l.Password == "" {
+		return errors.New("凭据不是登录型，无法重登")
+	}
+	proxy, _ := ResolveUpstreamProxy(ctx, q)
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	newCred, exp, lerr := buildOpenAICredential(rctx, proxy, l.Email, l.Password, l.TOTP, "")
+	cancel()
+	if lerr != nil {
+		_ = q.SetAccountStatus(ctx, store.SetAccountStatusParams{
+			Status: a.Status, Note: "token 刷新失败: " + truncateStr(lerr.Error(), 120), ID: a.ID,
+		})
+		return lerr
+	}
+	cipher, cerr := EncryptKey(secret, newCred)
+	if cerr != nil {
+		return cerr
+	}
+	_ = q.SetAccountTokenExpiry(ctx, a.ID, exp, cipher)
+	_ = q.SetAccountStatus(ctx, store.SetAccountStatusParams{
+		Status: "normal", Note: "", ID: a.ID,
+	})
+	return nil
+}
+
+// ReloginAccount 供 401 当场触发：异步完整重登，成功则复活回池。
+// 重登走的是登录流程（数秒到几十秒），调用方应放 goroutine 里跑。
+func ReloginAccount(ctx context.Context, q *store.Queries, secret string, a store.ProviderAccount) error {
+	return reloginOpenAIAccount(ctx, q, secret, a)
 }
 
 func truncateStr(s string, max int) string {

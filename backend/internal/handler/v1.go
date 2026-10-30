@@ -546,6 +546,11 @@ func (v1 *V1) generateImageOnce(ctx context.Context, model store.Model, prompt, 
 				_ = v1.Q.SetAccountStatus(ctx, store.SetAccountStatusParams{
 					Status: "failed", Note: "凭据失效（401）", ID: a.ID,
 				})
+				// 401 当场异步重登：救得活下一轮自动复活，
+				// 救不活维持 failed 由轮询继续重试。
+				go func(acc store.ProviderAccount) {
+					_ = service.ReloginAccount(context.Background(), v1.Q, v1.Cfg.DataSecret, acc)
+				}(*a)
 			case errors.Is(rerr, chatgpt.ErrLimited):
 				skipped[a.ID] = struct{}{}
 				attempts--
