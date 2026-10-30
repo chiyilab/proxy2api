@@ -14,8 +14,9 @@ import (
 	"log"
 	"mime/multipart"
 	"net/http"
-	"runtime"
+	"os"
 	"strconv"
+	"sync/atomic"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -60,12 +61,75 @@ var (
 	errImageTooBig  = errors.New("图片过大")
 )
 
-// postprocSem 产物后处理闸门：下载→解码→缩放→编码→base64→落库一张大图
-// 峰值要占上百 MB，不限并发时几百个请求会把整机内存打爆（实测 500 并发
-// 2888² → 容器吃 28G 整机失联）。容量取 GOMAXPROCS/2：CPU 反正吃不下更多，
-// 多余请求排队而不是同压内存。容量 1.5×GOMAXPROCS：下载段是 I/O
-// 等待，多给槽位让 CPU 在等网络时不停工；16 核=24，峰值内存 ~5G。
-var postprocSem = make(chan struct{}, max(8, runtime.GOMAXPROCS(0)*3/2))
+// 后处理动态闸门：槽位随容器内存占用伸缩——空着就跑 48 并发吃满
+// CPU，吃紧收到 4 并发保命。轻活（生成会话）涨多少都不怕，重活
+// 只留内存吃得下的数量。cgroup 读不到时退回固定 16。
+var (
+	postprocCap      atomic.Int64
+	postprocInflight atomic.Int64
+)
+
+func init() {
+	postprocCap.Store(16)
+	go func() {
+		for range time.Tick(2 * time.Second) {
+			cur, max, ok := cgroupMemUsage()
+			var c int64
+			switch {
+			case !ok || max == 0:
+				c = 16
+			case cur*100/max < 50:
+				c = 48
+			case cur*100/max < 65:
+				c = 32
+			case cur*100/max < 80:
+				c = 16
+			case cur*100/max < 90:
+				c = 8
+			default:
+				c = 4
+			}
+			postprocCap.Store(c)
+		}
+	}()
+}
+
+// cgroupMemUsage 读容器内存用量：v2 → memory.current/memory.max，
+// v1 → usage_in_bytes/limit_in_bytes；max 读不到用 /proc/meminfo 兜底。
+func cgroupMemUsage() (cur, max uint64, ok bool) {
+	read := func(p string) (uint64, error) {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return 0, err
+		}
+		s := strings.TrimSpace(string(b))
+		if s == "max" {
+			return 0, errors.New("unlimited")
+		}
+		return strconv.ParseUint(s, 10, 64)
+	}
+	if c, err := read("/sys/fs/cgroup/memory.current"); err == nil {
+		cur = c
+		if m, err := read("/sys/fs/cgroup/memory.max"); err == nil {
+			return cur, m, true
+		}
+	} else if c, err := read("/sys/fs/cgroup/memory/memory.usage_in_bytes"); err == nil {
+		cur = c
+		if m, err := read("/sys/fs/cgroup/memory/memory.limit_in_bytes"); err == nil {
+			return cur, m, true
+		}
+	}
+	return cur, 0, cur > 0
+}
+
+func postprocAcquire() {
+	for {
+		if n := postprocInflight.Load(); n < postprocCap.Load() && postprocInflight.CompareAndSwap(n, n+1) {
+			return
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+}
 
 type V1 struct {
 	Q   *store.Queries
@@ -368,8 +432,8 @@ func (v1 *V1) handleImageRequest(c *fun.RouteCtx, token *store.Token, in imageIn
 		// 整段进 postprocSem：单张峰值上百 MB，无闸门会被高并发打爆内存。
 		var item dto.ImageData
 		func() {
-			postprocSem <- struct{}{}
-			defer func() { <-postprocSem }()
+			postprocAcquire()
+			defer postprocInflight.Add(-1)
 
 			// 产物落地成位图：内联数据直接解码；URL 走流式下载，
 			// 边下边解不整包进内存。
