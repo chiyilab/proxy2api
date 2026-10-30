@@ -152,12 +152,27 @@ func RecoverRequestLogs(db *platform.DB) {
 	_ = db.Q.FailRunningRequestLogs(context.Background())
 }
 
-// aliasTaken 该别名在上游已注册的错误特征：
-// - "already exists" 明文提示
-// - invalid_auth_step：已注册邮箱走授权流被切成登录态，建账户步炸此码
+// aliasTaken 上游判死的错误特征——出现即烧掉该次产出名额归位，
+// 全部是不可恢复/无重试价值的死法：
+//   already exists / invalid_auth_step   别名已注册
+//   收码超时                              hotmail +tag 不投递，永远收不到
+//   deleted or deactivated               账号已被上游注销
+//   different authentication method      邮箱注册走别的认证方式，OTP 流不可达
+//   流程完成但未获取到凭证                  授权跑完没捞到 token
+//   wrong_code / too many tries          码错/尝试次数耗尽，重试同样结局
 func aliasTaken(errMsg string) bool {
 	l := strings.ToLower(errMsg)
-	return strings.Contains(l, "already exists") || strings.Contains(l, "invalid_auth_step")
+	for _, sig := range []string{
+		"already exists", "invalid_auth_step",
+		"收码超时", "deleted or deactivated",
+		"different authentication method", "未获取到凭证",
+		"wrong_code", "too many tries",
+	} {
+		if strings.Contains(l, sig) {
+			return true
+		}
+	}
+	return false
 }
 
 // idleStatus 邮箱非在途时的归位状态：已产出过的回 used（仍可被裂变领取），
