@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"io"
 	"log"
 	"mime/multipart"
@@ -235,7 +236,7 @@ func v1ImageEdits(v1 *V1) fun.RouteHandler {
 				oaErr(c, http.StatusBadRequest, "invalid_request_error", "image", "invalid_image", rerr.Error())
 				return nil
 			}
-			in.refs = append(in.refs, dto.RefData{Data: data, MIME: mime})
+			in.refs = append(in.refs, downscaleRef(dto.RefData{Data: data, MIME: mime}))
 		}
 		if masks := form.File["mask"]; len(masks) > 0 {
 			data, _, rerr := readImagePart(masks[0])
@@ -376,23 +377,35 @@ func (v1 *V1) handleImageRequest(c *fun.RouteCtx, token *store.Token, in imageIn
 			postprocSem <- struct{}{}
 			defer func() { <-postprocSem }()
 
-			data := res.Data
-			if len(data) == 0 {
-				var derr error
-				data, _, derr = v1.downloadResult(ctx, account, res.URL)
+			// 产物落地成位图：内联数据直接解码；URL 走流式下载，
+			// 边下边解不整包进内存。
+			var img image.Image
+			var derr error
+			if len(res.Data) == 0 {
+				var rc io.ReadCloser
+				rc, derr = v1.downloadResultStream(ctx, account, res.URL)
 				if derr != nil {
 					logErr = "产物下载失败: " + truncErrMsg(derr.Error(), 200)
 					oaErr(c, http.StatusBadGateway, "upstream_error", "", "download_failed", "上游产物下载失败")
 					return
 				}
+				img, _, derr = imageproc.DecodeReader(rc)
+				rc.Close()
+			} else {
+				img, _, derr = imageproc.Decode(res.Data)
+				res.Data = nil // 解码后原始字节立即释放
 			}
-			out, _, perr := processImage(data, in.mask, firstRefBytes(in.refs), width, height, explicit, outFormat)
+			if derr != nil {
+				logErr = "产物解码失败: " + truncErrMsg(derr.Error(), 200)
+				oaErr(c, http.StatusBadGateway, "upstream_error", "", "invalid_image", "上游返回的图片无法解码")
+				return
+			}
+			out, _, perr := processDecoded(img, in.mask, firstRefBytes(in.refs), width, height, explicit, outFormat)
 			if perr != nil {
 				logErr = "产物处理失败: " + truncErrMsg(perr.Error(), 200)
 				oaErr(c, http.StatusBadGateway, "upstream_error", "", "invalid_image", "上游返回的图片无法处理")
 				return
 			}
-			data = nil // 解码后原始字节即可释放，缩放输出与 b64 还得同时活着
 			item = dto.ImageData{B64JSON: base64.StdEncoding.EncodeToString(out)}
 		}()
 		if item.B64JSON == "" {
@@ -748,8 +761,27 @@ func (v1 *V1) taskCredential(ctx context.Context, accountID int64) (string, erro
 	return service.DecryptAccount(v1.Cfg.DataSecret, a)
 }
 
-// downloadWithCred 下载上游产物（带账号凭据），失败重试 3 次。
-func (v1 *V1) downloadWithCred(ctx context.Context, cred, url string) ([]byte, string, error) {
+type cancelCloser struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (c cancelCloser) Close() error {
+	err := c.ReadCloser.Close()
+	c.cancel()
+	return err
+}
+
+// downloadResultStream 流式拉上游产物（带账号凭据，重试 3 次）：
+// 字节不整进内存，直接喂解码器，峰值再省一份产物缓冲。
+func (v1 *V1) downloadResultStream(ctx context.Context, account *store.ProviderAccount, url string) (io.ReadCloser, error) {
+	if account == nil {
+		return nil, errors.New("账号不存在")
+	}
+	cred, err := service.DecryptAccount(v1.Cfg.DataSecret, *account)
+	if err != nil {
+		return nil, err
+	}
 	p := &chatgpt.Client{}
 	var lastErr error
 	for try := 0; try < 3; try++ {
@@ -757,44 +789,71 @@ func (v1 *V1) downloadWithCred(ctx context.Context, cred, url string) ([]byte, s
 			time.Sleep(2 * time.Second)
 		}
 		dlCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
-		data, mime, err := p.Download(dlCtx, cred, "", url)
-		cancel()
-		if err == nil {
-			return data, mime, nil
+		rc, _, derr := p.DownloadStream(dlCtx, cred, "", url)
+		if derr == nil {
+			return cancelCloser{ReadCloser: rc, cancel: cancel}, nil
 		}
-		lastErr = err
+		cancel()
+		lastErr = derr
 	}
-	return nil, "", lastErr
+	return nil, lastErr
 }
 
-func (v1 *V1) downloadResult(ctx context.Context, account *store.ProviderAccount, url string) ([]byte, string, error) {
-	if account == nil {
-		return nil, "", errors.New("账号不存在")
-	}
-	cred, err := service.DecryptAccount(v1.Cfg.DataSecret, *account)
-	if err != nil {
-		return nil, "", err
-	}
-	return v1.downloadWithCred(ctx, cred, url)
-}
-
-// processImage 可选 mask 合成 + 目标尺寸缩放，再编码为请求格式。
+// processImage 解码 + 可选 mask 合成 + 目标尺寸缩放，再编码为请求格式。
 func processImage(data, mask, source []byte, width, height int, explicit bool, outFormat string) ([]byte, string, error) {
 	img, _, err := imageproc.Decode(data)
 	if err != nil {
 		return nil, "", err
 	}
+	return processDecoded(img, mask, source, width, height, explicit, outFormat)
+}
+
+// processDecoded 已解码图片的处理：mask → 缩放 → 编码。
+// 每个中间产物在下一阶段消费完立即归还像素池，不拖到请求结束。
+func processDecoded(img image.Image, mask, source []byte, width, height int, explicit bool, outFormat string) ([]byte, string, error) {
+	var release []image.Image
+	defer func() {
+		for _, i := range release {
+			imageproc.Release(i)
+		}
+	}()
 	if len(mask) > 0 && len(source) > 0 {
 		orig, _, e1 := imageproc.Decode(source)
 		m, _, e2 := imageproc.Decode(mask)
 		if e1 == nil && e2 == nil {
 			img = imageproc.ApplyMask(img, orig, m)
+			release = append(release, img)
 		}
 	}
 	if explicit && width > 0 && height > 0 {
 		img = imageproc.Resize(img, width, height)
+		release = append(release, img)
 	}
-	return imageproc.Encode(img, outFormat)
+	out, mime, err := imageproc.Encode(img, outFormat)
+	return out, mime, err
+}
+
+// downscaleRef 参考图入口瘦身：最长边压到 1280px 并重编码。
+// 参考图原始字节在生成+重试全程都被持有（一张最多 32MB），上游出图
+// 又是 1K，先瘦身既省常驻内存又省上传带宽。解码失败原样放行。
+func downscaleRef(d dto.RefData) dto.RefData {
+	img, _, err := imageproc.Decode(d.Data)
+	if err != nil {
+		return d
+	}
+	b := img.Bounds()
+	long := max(b.Dx(), b.Dy())
+	const maxSide = 1280
+	if long <= maxSide {
+		return d
+	}
+	rimg := imageproc.Resize(img, b.Dx()*maxSide/long, b.Dy()*maxSide/long)
+	defer imageproc.Release(rimg)
+	out, mime, err := imageproc.Encode(rimg, "")
+	if err != nil {
+		return d
+	}
+	return dto.RefData{Data: out, MIME: mime, Key: d.Key}
 }
 
 func firstRefBytes(refs []dto.RefData) []byte {
