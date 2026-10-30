@@ -45,7 +45,7 @@ const (
 	imageMaxBody    = 64 << 20 // edits 整个请求体
 	imageMaxRefs    = 16       // OpenAI gpt-image 参考图上限
 	attemptTimeout  = 10 * time.Minute
-	maxAttempts     = 3
+	maxAttempts     = 10
 	maxPromptRunes  = 32000
 	maxImageSide    = 8192
 	minImageSide    = 64
