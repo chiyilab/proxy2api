@@ -460,9 +460,10 @@ func (s *regScheduler) runOne(ctx context.Context, o store.Outlook) {
 		// 别名在上游已注册（already exists / invalid_auth_step）：
 		// 裂变额度视为耗尽，直接顶到上限产满退出，不再往下一别名跳。
 		if aliasTaken(rerr.Error()) {
+			// 产满归位（reg_count+1、status=used、清错误），
+			// 不走 s.fail——那不是失败，只是裂变额度耗尽。
 			_ = s.db.Q.SetOutlookUsed(context.Background(), o.ID)
-			s.logf("warn", o.Email, "别名 %s 已被注册，产满退出", email)
-			s.fail(o, "别名已注册："+email, false)
+			s.logf("warn", o.Email, "别名 %s 已被注册，按产满归位", email)
 			return
 		}
 		s.fail(o, rerr.Error(), true)
