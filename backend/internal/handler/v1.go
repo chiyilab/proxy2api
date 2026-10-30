@@ -382,15 +382,7 @@ func (v1 *V1) handleImageRequest(c *fun.RouteCtx, token *store.Token, in imageIn
 			var img image.Image
 			var derr error
 			if len(res.Data) == 0 {
-				var rc io.ReadCloser
-				rc, derr = v1.downloadResultStream(ctx, account, res.URL)
-				if derr != nil {
-					logErr = "产物下载失败: " + truncErrMsg(derr.Error(), 200)
-					oaErr(c, http.StatusBadGateway, "upstream_error", "", "download_failed", "上游产物下载失败")
-					return
-				}
-				img, _, derr = imageproc.DecodeReader(rc)
-				rc.Close()
+				img, derr = v1.downloadResultImage(ctx, account, res.URL)
 			} else {
 				img, _, derr = imageproc.Decode(res.Data)
 				res.Data = nil // 解码后原始字节立即释放
@@ -761,20 +753,10 @@ func (v1 *V1) taskCredential(ctx context.Context, accountID int64) (string, erro
 	return service.DecryptAccount(v1.Cfg.DataSecret, a)
 }
 
-type cancelCloser struct {
-	io.ReadCloser
-	cancel context.CancelFunc
-}
-
-func (c cancelCloser) Close() error {
-	err := c.ReadCloser.Close()
-	c.cancel()
-	return err
-}
-
-// downloadResultStream 流式拉上游产物（带账号凭据，重试 3 次）：
-// 字节不整进内存，直接喂解码器，峰值再省一份产物缓冲。
-func (v1 *V1) downloadResultStream(ctx context.Context, account *store.ProviderAccount, url string) (io.ReadCloser, error) {
+// downloadResultImage 流式拉上游产物并直接解码成位图（带账号凭据，
+// 下载+解码一体重试 3 次）：上游直链偶发返回 HTML/截断流，只在传输层
+// 重试抓不到，解码失败同样重下。
+func (v1 *V1) downloadResultImage(ctx context.Context, account *store.ProviderAccount, url string) (image.Image, error) {
 	if account == nil {
 		return nil, errors.New("账号不存在")
 	}
@@ -784,14 +766,27 @@ func (v1 *V1) downloadResultStream(ctx context.Context, account *store.ProviderA
 	}
 	p := &chatgpt.Client{}
 	var lastErr error
-	for try := 0; try < 3; try++ {
+	// 直连下载在高并发下会被上游掐流（body 读到一半停住），
+	// 单次 90s 快速判死 + 4 次重试，第 2 次起走渠道代理换出口。
+	for try := 0; try < 4; try++ {
 		if try > 0 {
 			time.Sleep(2 * time.Second)
 		}
-		dlCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
-		rc, _, derr := p.DownloadStream(dlCtx, cred, "", url)
+		proxy := ""
+		if try >= 1 {
+			proxy, _ = service.ResolveProviderProxy(ctx, v1.Q, account.Provider)
+		}
+		dlCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
+		rc, _, derr := p.DownloadStream(dlCtx, cred, proxy, url)
 		if derr == nil {
-			return cancelCloser{ReadCloser: rc, cancel: cancel}, nil
+			img, _, derr := imageproc.DecodeReader(rc)
+			rc.Close()
+			cancel()
+			if derr == nil {
+				return img, nil
+			}
+			lastErr = fmt.Errorf("产物解码失败: %w", derr)
+			continue
 		}
 		cancel()
 		lastErr = derr
