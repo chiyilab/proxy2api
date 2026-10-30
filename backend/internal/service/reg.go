@@ -152,6 +152,14 @@ func RecoverRequestLogs(db *platform.DB) {
 	_ = db.Q.FailRunningRequestLogs(context.Background())
 }
 
+// aliasTaken 该别名在上游已注册的错误特征：
+// - "already exists" 明文提示
+// - invalid_auth_step：已注册邮箱走授权流被切成登录态，建账户步炸此码
+func aliasTaken(errMsg string) bool {
+	l := strings.ToLower(errMsg)
+	return strings.Contains(l, "already exists") || strings.Contains(l, "invalid_auth_step")
+}
+
 // idleStatus 邮箱非在途时的归位状态：已产出过的回 used（仍可被裂变领取），
 // 未产出过的回 active。
 func idleStatus(o store.Outlook) string {
@@ -455,7 +463,9 @@ func (s *regScheduler) runOne(ctx context.Context, o store.Outlook) {
 		if rerr == nil {
 			break
 		}
-		if skip < 5 && strings.Contains(strings.ToLower(rerr.Error()), "already exists") {
+		// already exists / invalid_auth_step 都代表「上游已有此邮箱账号」
+		//（后者是授权流被切成登录后的建账户报错）→ 烧号跳下一个别名。
+		if skip < 5 && aliasTaken(rerr.Error()) {
 			_ = s.db.Q.IncrOutlookRegCount(context.Background(), o.ID)
 			o.RegCount++
 			email = regEmail(o)
