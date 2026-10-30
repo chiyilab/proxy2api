@@ -23,6 +23,11 @@ UPDATE outlooks
 SET status = 'registering', last_error = '', updated_at = datetime('now')
 WHERE id = ? AND status IN ('active', 'used');
 
+-- name: IncrOutlookRegCount :exec
+UPDATE outlooks
+SET reg_count = reg_count + 1, updated_at = datetime('now')
+WHERE id = ?;
+
 -- name: SetOutlookStatus :exec
 UPDATE outlooks
 SET status = ?, last_error = ?, updated_at = datetime('now')

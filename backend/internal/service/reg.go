@@ -437,11 +437,25 @@ func (s *regScheduler) runOne(ctx context.Context, o store.Outlook) {
 	if email != o.Email {
 		s.logf("info", o.Email, "裂变注册 → %s（第 %d 次）", email, o.RegCount+1)
 	}
-	s.logf("info", email, "开始注册 ChatGPT…")
-	res, rerr := runChatGPTRegister(actx, email, proxy, fetcher, func(f string, a ...any) {
-		s.logf("info", email, f, a...)
-	})
-	if rerr != nil {
+	var res *authflow.Result
+	// already exists 自愈：上游认为该别名已注册（并发撞号/超时半完成/
+	// 历史手动注册占号）→ 烧掉这个编号跳下一个，最多连跳 5 次。
+	for skip := 0; ; skip++ {
+		s.logf("info", email, "开始注册 ChatGPT…")
+		var rerr error
+		res, rerr = runChatGPTRegister(actx, email, proxy, fetcher, func(f string, a ...any) {
+			s.logf("info", email, f, a...)
+		})
+		if rerr == nil {
+			break
+		}
+		if skip < 5 && strings.Contains(strings.ToLower(rerr.Error()), "already exists") {
+			_ = s.db.Q.IncrOutlookRegCount(context.Background(), o.ID)
+			o.RegCount++
+			email = regEmail(o)
+			s.logf("warn", o.Email, "别名已被注册，跳号 → %s", email)
+			continue
+		}
 		s.fail(o, rerr.Error(), true)
 		return
 	}

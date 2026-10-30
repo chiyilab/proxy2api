@@ -280,6 +280,17 @@ func (q *Queries) SetOutlookStatus(ctx context.Context, arg SetOutlookStatusPara
 	return err
 }
 
+const incrOutlookRegCount = `-- name: IncrOutlookRegCount :exec
+UPDATE outlooks
+SET reg_count = reg_count + 1, updated_at = datetime('now')
+WHERE id = ?
+`
+
+func (q *Queries) IncrOutlookRegCount(ctx context.Context, id int64) error {
+	_, err := q.db.ExecContext(ctx, incrOutlookRegCount, id)
+	return err
+}
+
 const setOutlookUsed = `-- name: SetOutlookUsed :exec
 UPDATE outlooks
 SET status = 'used', reg_count = reg_count + 1, last_error = '', updated_at = datetime('now')
