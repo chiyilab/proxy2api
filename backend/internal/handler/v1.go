@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
@@ -65,6 +64,11 @@ var (
 // 2888² → 容器吃 28G 整机失联）。容量取 GOMAXPROCS/2：CPU 反正吃不下更多，
 // 多余请求排队而不是同压内存。
 var postprocSem = make(chan struct{}, max(4, runtime.GOMAXPROCS(0)/2))
+
+// genSem 生成阶段闸门：每次生成要持有浏览器会话/参考图缓冲/轮询连接，
+// 单请求 ~10-30MB。上限 256（上游生成纯 I/O 等待，高并发不吃 CPU，
+// 但内存和上游突发都要兜住）。
+var genSem = make(chan struct{}, 256)
 
 type V1 struct {
 	Q   *store.Queries
@@ -352,7 +356,9 @@ func (v1 *V1) handleImageRequest(c *fun.RouteCtx, token *store.Token, in imageIn
 
 	items := make([]dto.ImageData, 0, n)
 	for i := 0; i < n; i++ {
+		genSem <- struct{}{}
 		res, account, gerr := v1.generateImageOnce(ctx, model, prompt, ratio, quality, in.refs)
+		<-genSem
 		if account != nil {
 			aid := account.ID
 			logAccountID = &aid
@@ -370,32 +376,24 @@ func (v1 *V1) handleImageRequest(c *fun.RouteCtx, token *store.Token, in imageIn
 			postprocSem <- struct{}{}
 			defer func() { <-postprocSem }()
 
-			data, mime := res.Data, res.ContentType
+			data := res.Data
 			if len(data) == 0 {
 				var derr error
-				data, mime, derr = v1.downloadResult(ctx, account, res.URL)
+				data, _, derr = v1.downloadResult(ctx, account, res.URL)
 				if derr != nil {
 					logErr = "产物下载失败: " + truncErrMsg(derr.Error(), 200)
 					oaErr(c, http.StatusBadGateway, "upstream_error", "", "download_failed", "上游产物下载失败")
 					return
 				}
 			}
-			out, outMime, perr := processImage(data, in.mask, firstRefBytes(in.refs), width, height, explicit, outFormat, mime)
+			out, _, perr := processImage(data, in.mask, firstRefBytes(in.refs), width, height, explicit, outFormat)
 			if perr != nil {
 				logErr = "产物处理失败: " + truncErrMsg(perr.Error(), 200)
 				oaErr(c, http.StatusBadGateway, "upstream_error", "", "invalid_image", "上游返回的图片无法处理")
 				return
 			}
 			data = nil // 解码后原始字节即可释放，缩放输出与 b64 还得同时活着
-			b64 := base64.StdEncoding.EncodeToString(out)
-			if err := v1.Q.PutImageResult(ctx, store.PutImageResultParams{
-				ID: randHex(16), B64: b64, Mime: outMime,
-			}); err != nil {
-				logErr = "结果落库失败: " + truncErrMsg(err.Error(), 200)
-				oaErr(c, http.StatusInternalServerError, "server_error", "", "storage_failed", "结果存储失败")
-				return
-			}
-			item = dto.ImageData{B64JSON: b64}
+			item = dto.ImageData{B64JSON: base64.StdEncoding.EncodeToString(out)}
 		}()
 		if item.B64JSON == "" {
 			return
@@ -781,8 +779,8 @@ func (v1 *V1) downloadResult(ctx context.Context, account *store.ProviderAccount
 }
 
 // processImage 可选 mask 合成 + 目标尺寸缩放，再编码为请求格式。
-func processImage(data, mask, source []byte, width, height int, explicit bool, outFormat, srcMime string) ([]byte, string, error) {
-	img, mime, err := imageproc.Decode(data)
+func processImage(data, mask, source []byte, width, height int, explicit bool, outFormat string) ([]byte, string, error) {
+	img, _, err := imageproc.Decode(data)
 	if err != nil {
 		return nil, "", err
 	}
@@ -796,15 +794,7 @@ func processImage(data, mask, source []byte, width, height int, explicit bool, o
 	if explicit && width > 0 && height > 0 {
 		img = imageproc.Resize(img, width, height)
 	}
-	f := outFormat
-	if f == "" {
-		if strings.Contains(strings.ToLower(mime), "jpeg") || strings.Contains(strings.ToLower(srcMime), "jpeg") {
-			f = "jpeg"
-		} else {
-			f = "png"
-		}
-	}
-	return imageproc.Encode(img, f)
+	return imageproc.Encode(img, outFormat)
 }
 
 func firstRefBytes(refs []dto.RefData) []byte {
@@ -812,12 +802,6 @@ func firstRefBytes(refs []dto.RefData) []byte {
 		return nil
 	}
 	return refs[0].Data
-}
-
-func randHex(n int) string {
-	b := make([]byte, n)
-	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
 }
 
 func parseDBUnix(s string) int64 {

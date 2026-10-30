@@ -84,8 +84,18 @@ func toNRGBA(img image.Image, w, h int) *image.NRGBA {
 }
 
 // Encode 按请求格式编码。WebP 没有纯 Go 编码器，回退 PNG。
+// 未指定格式时：不透明图走 JPEG——大图照片内容下 PNG 编码既慢又大
+// （同图 CPU 差 5-10 倍、体积差 5-10 倍）；含透明度的图保留 PNG。
 func Encode(img image.Image, format string) ([]byte, string, error) {
-	switch strings.ToLower(strings.TrimSpace(format)) {
+	f := strings.ToLower(strings.TrimSpace(format))
+	if f == "" {
+		if HasAlpha(img) {
+			f = "png"
+		} else {
+			f = "jpeg"
+		}
+	}
+	switch f {
 	case "jpg", "jpeg":
 		var buf bytes.Buffer
 		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 92}); err != nil {
