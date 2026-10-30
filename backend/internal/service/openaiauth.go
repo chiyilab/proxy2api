@@ -146,7 +146,9 @@ func RunOpenAITokenRefresh(ctx context.Context, db *platform.DB, secret string) 
 			if !ok || l.Email == "" || l.Password == "" {
 				continue
 			}
-			if l.ExpiresAt > 0 && time.Unix(l.ExpiresAt, 0).Sub(now) > 30*time.Minute {
+			// failed 的号（多为 401 提前吊销）不看过期时间，直接重登救活；
+			// 正常号只在到期前 30 分钟内才刷。
+			if a.Status != "failed" && l.ExpiresAt > 0 && time.Unix(l.ExpiresAt, 0).Sub(now) > 30*time.Minute {
 				continue
 			}
 			proxy, _ := ResolveUpstreamProxy(ctx, db.Q)

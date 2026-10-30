@@ -96,7 +96,7 @@ func (s *DashboardSvc) Stats() (dto.DashboardStatsView, error) {
 	if stats.Calls > 0 {
 		failBp = int64(failedF) * 10000 / stats.Calls
 	}
-	return dto.DashboardStatsView{
+	v := dto.DashboardStatsView{
 		TodayCalls:     stats.Calls,
 		TodayFailed:    int64(failedF),
 		FailureRateBp:  failBp,
@@ -107,7 +107,12 @@ func (s *DashboardSvc) Stats() (dto.DashboardStatsView, error) {
 		QuotaUnknown:   quotaUnknown,
 		ModelCount:     int64(len(models)),
 		EnabledModels:  enabled,
-	}, nil
+		RunningTasks:   int64(RunningTotal()),
+	}
+	if PostprocSnapshot != nil {
+		v.PostprocInflight, v.PostprocCap = PostprocSnapshot()
+	}
+	return v, nil
 }
 
 // ---- ModelSvc ----

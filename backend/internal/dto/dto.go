@@ -45,4 +45,9 @@ type DashboardStatsView struct {
 	QuotaUnknown  int64 `json:"quotaUnknown"`
 	ModelCount    int64 `json:"modelCount"`
 	EnabledModels int64 `json:"enabledModels"`
+	// RunningTasks 当前在飞生成请求数；PostprocInflight/Cap 后处理
+	// 在飞数与内存自适应槽位上限。
+	RunningTasks     int64 `json:"runningTasks"`
+	PostprocInflight int64 `json:"postprocInflight"`
+	PostprocCap      int64 `json:"postprocCap"`
 }

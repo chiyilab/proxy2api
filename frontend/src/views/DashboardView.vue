@@ -1,7 +1,7 @@
 ﻿<script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { NIcon } from 'naive-ui'
-import { PulseOutline, LayersOutline, WalletOutline, AlertCircleOutline, CubeOutline } from '@vicons/ionicons5'
+import { PulseOutline, LayersOutline, WalletOutline, AlertCircleOutline, CubeOutline, RocketOutline, HardwareChipOutline } from '@vicons/ionicons5'
 import { client } from '../api/svc'
 import AppIcon from '../components/AppIcon.vue'
 import message from '../utils/message'
@@ -18,6 +18,9 @@ interface Stats {
   quotaUnknown: number
   modelCount: number
   enabledModels: number
+  runningTasks: number
+  postprocInflight: number
+  postprocCap: number
 }
 
 interface LogRow {
@@ -90,6 +93,11 @@ const cards = () => [
     label: '今日失败率', value: ((stats.value?.failureRateBp ?? 0) / 100).toFixed(1), suffix: '%', icon: AlertCircleOutline,
     tone: (stats.value?.failureRateBp ?? 0) > 500 ? 'err' : '',
     meter: Math.min(100, Math.round((stats.value?.failureRateBp ?? 0) / 100)), meterTone: (stats.value?.failureRateBp ?? 0) > 500 ? 'err' : 'ok',
+  },
+  { label: '运行中任务', value: stats.value?.runningTasks ?? 0, suffix: '个', icon: RocketOutline, tone: 'info', meter: -1, meterTone: '' },
+  {
+    label: '后处理槽位', value: stats.value?.postprocInflight ?? 0, suffix: `/ ${stats.value?.postprocCap ?? 0}`, icon: HardwareChipOutline, tone: '',
+    meter: pct(stats.value?.postprocInflight ?? 0, stats.value?.postprocCap ?? 0), meterTone: 'info',
   },
 ]
 

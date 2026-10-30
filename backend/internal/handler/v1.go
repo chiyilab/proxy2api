@@ -12,6 +12,7 @@ import (
 	"image"
 	"io"
 	"log"
+	"math/rand"
 	"mime/multipart"
 	"net/http"
 	"os"
@@ -71,6 +72,9 @@ var (
 
 func init() {
 	postprocCap.Store(16)
+	service.PostprocSnapshot = func() (int64, int64) {
+		return postprocInflight.Load(), postprocCap.Load()
+	}
 	go func() {
 		for range time.Tick(2 * time.Second) {
 			cur, max, ok := cgroupMemUsage()
@@ -486,15 +490,22 @@ func (v1 *V1) generateImageOnce(ctx context.Context, model store.Model, prompt, 
 	var lastAccount *store.ProviderAccount
 	var lastErr error = errNoAccount
 	attempts := 0
+	// 随机起点扫描：快照顺序对所有请求相同，都从列表头开始扫
+	// 会让前排账号被几百个请求重复争抢；每个请求从不同位置开始
+	// 才算真正轮询。
+	start := 0
+	if len(accounts) > 1 {
+		start = rand.Intn(len(accounts))
+	}
 
 	for round := 0; ; round++ {
 		roundAttempts := attempts
 		for i := range accounts {
-			a := &accounts[i]
+			a := &accounts[(start+i)%len(accounts)]
 			if _, ok := skipped[a.ID]; ok {
 				continue
 			}
-			if !dispatchable(a) {
+			if a.QuotaRemaining != nil && *a.QuotaRemaining <= 0 {
 				continue
 			}
 			if attempts >= maxAttempts {
@@ -509,10 +520,12 @@ func (v1 *V1) generateImageOnce(ctx context.Context, model store.Model, prompt, 
 				})
 				continue
 			}
+			if !service.TryAcquireRunning(a.ID, a.Concurrency) {
+				continue // 并发位被占：原子抢占，不再先查后加
+			}
 			attempts++
 			lastAccount = a
 			_ = v1.Q.IncrAccountRunning(ctx, a.ID)
-			service.IncrRunning(a.ID)
 			res, retryable, rerr := v1.runImageAttempt(ctx, a, p, cred, model.UpstreamModel, prompt, ratio, quality, refs)
 			service.DecrRunning(a.ID)
 
@@ -582,13 +595,6 @@ func (v1 *V1) runImageAttempt(ctx context.Context, a *store.ProviderAccount, p *
 		}
 	}
 	return dto.GeneratedResult{}, true, errors.New("上游未返回产物")
-}
-
-func dispatchable(a *store.ProviderAccount) bool {
-	if int64(service.Running(a.ID)) >= a.Concurrency {
-		return false
-	}
-	return a.QuotaRemaining == nil || *a.QuotaRemaining > 0
 }
 
 // ---- GET /v1/models ----
