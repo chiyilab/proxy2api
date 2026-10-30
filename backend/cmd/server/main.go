@@ -67,6 +67,7 @@ func main() {
 	service.RecoverOutlookJobs(db)
 	// 上次进程被 OOM/强杀时 running 日志行没写终态，启动清一遍。
 	service.RecoverRequestLogs(db)
+	service.RecoverRunningCounts(db)
 	if err := handler.RegisterV1Routes(f, &handler.V1{
 		Q:   db.Q,
 		Cfg: mustWired(fun.Wired[config.Config]()),

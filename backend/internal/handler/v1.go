@@ -469,48 +469,56 @@ func (v1 *V1) handleImageRequest(c *fun.RouteCtx, token *store.Token, in imageIn
 
 	items := make([]dto.ImageData, 0, n)
 	for i := 0; i < n; i++ {
-		res, account, gerr := v1.generateImageOnce(ctx, model, prompt, ratio, quality, in.refs)
-		if account != nil {
-			aid := account.ID
-			logAccountID = &aid
-		}
-		if gerr != nil {
-			logErr = truncErrMsg(gerr.Error(), 300)
-			status, typ, code, msg := imageError(gerr)
-			oaErr(c, status, typ, "", code, msg)
-			return
-		}
-		// 统一 b64：下载上游产物 → 可选缩放/mask → base64 → 落库。
-		// 整段进 postprocSem：单张峰值上百 MB，无闸门会被高并发打爆内存。
+		// 生成+产物落地一体重试：生成成功的 URL 下载被掐流/解码失败
+		// 时换号重新生成，最多 3 轮（下载内部还有 4 次重试兜底）。
 		var item dto.ImageData
-		func() {
-			postprocAcquire()
-			defer postprocInflight.Add(-1)
+		var mErr error
+		for mTry := 0; mTry < 3 && item.B64JSON == ""; mTry++ {
+			res, account, gerr := v1.generateImageOnce(ctx, model, prompt, ratio, quality, in.refs)
+			if account != nil {
+				aid := account.ID
+				logAccountID = &aid
+			}
+			if gerr != nil {
+				mErr = gerr
+				break
+			}
+			// 统一 b64：下载上游产物 → 可选缩放/mask → base64 → 落库。
+			// 整段进 postproc 闸门：单张峰值上百 MB，无闸门会打爆内存。
+			func() {
+				postprocAcquire()
+				defer postprocInflight.Add(-1)
 
-			// 产物落地成位图：内联数据直接解码；URL 走流式下载，
-			// 边下边解不整包进内存。
-			var img image.Image
-			var derr error
-			if len(res.Data) == 0 {
-				img, derr = v1.downloadResultImage(ctx, account, res.URL)
-			} else {
-				img, _, derr = imageproc.Decode(res.Data)
-				res.Data = nil // 解码后原始字节立即释放
-			}
-			if derr != nil {
-				logErr = "产物解码失败: " + truncErrMsg(derr.Error(), 200)
-				oaErr(c, http.StatusBadGateway, "upstream_error", "", "invalid_image", "上游返回的图片无法解码")
-				return
-			}
-			out, _, perr := processDecoded(img, in.mask, firstRefBytes(in.refs), width, height, explicit, outFormat)
-			if perr != nil {
-				logErr = "产物处理失败: " + truncErrMsg(perr.Error(), 200)
-				oaErr(c, http.StatusBadGateway, "upstream_error", "", "invalid_image", "上游返回的图片无法处理")
-				return
-			}
-			item = dto.ImageData{B64JSON: base64.StdEncoding.EncodeToString(out)}
-		}()
+				// 产物落地成位图：内联数据直接解码；URL 走流式下载，
+				// 边下边解不整包进内存。
+				var img image.Image
+				var derr error
+				if len(res.Data) == 0 {
+					img, derr = v1.downloadResultImage(ctx, account, res.URL)
+				} else {
+					img, _, derr = imageproc.Decode(res.Data)
+					res.Data = nil // 解码后原始字节立即释放
+				}
+				if derr != nil {
+					mErr = fmt.Errorf("产物解码失败: %w", derr)
+					return
+				}
+				out, _, perr := processDecoded(img, in.mask, firstRefBytes(in.refs), width, height, explicit, outFormat)
+				if perr != nil {
+					mErr = fmt.Errorf("产物处理失败: %w", perr)
+					return
+				}
+				item = dto.ImageData{B64JSON: base64.StdEncoding.EncodeToString(out)}
+				mErr = nil
+			}()
+		}
 		if item.B64JSON == "" {
+			logErr = truncErrMsg(mErr.Error(), 300)
+			if mErr == nil {
+				logErr = "产物处理失败"
+			}
+			status, typ, code, msg := imageError(mErr)
+			oaErr(c, status, typ, "", code, msg)
 			return
 		}
 		items = append(items, item)

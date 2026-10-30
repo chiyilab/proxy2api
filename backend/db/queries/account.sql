@@ -34,6 +34,9 @@ ORDER BY last_used_at ASC, id ASC;
 -- name: IncrAccountRunning :exec
 UPDATE provider_accounts SET running_count = running_count + 1, last_used_at = datetime('now') WHERE id = ?;
 
+-- name: ResetAllRunningCounts :exec
+UPDATE provider_accounts SET running_count = 0;
+
 -- name: AccountOutcome :exec
 UPDATE provider_accounts
 SET running_count = max(0, running_count - 1),

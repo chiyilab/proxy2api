@@ -140,6 +140,12 @@ func RecoverOutlookJobs(db *platform.DB) {
 	}
 }
 
+// RecoverRunningCounts 进程重启后归零 running_count 展示列：
+// 强杀时在飞请求没机会跑 AccountOutcome 递减，残留会永远挂"运行中"。
+func RecoverRunningCounts(db *platform.DB) {
+	_ = db.Q.ResetAllRunningCounts(context.Background())
+}
+
 // RecoverRequestLogs 进程重启后把遗留的 running 请求日志标失败：
 // 进程被杀时 defer 写终态没机会跑，僵尸行会永远停在"进行中"。
 func RecoverRequestLogs(db *platform.DB) {

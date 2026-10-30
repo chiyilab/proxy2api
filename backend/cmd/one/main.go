@@ -76,6 +76,7 @@ func main() {
 	cfg.DataSecret = service.ResolveDataSecret(db.Q, cfg)
 	service.RecoverOutlookJobs(db)
 	service.RecoverRequestLogs(db)
+	service.RecoverRunningCounts(db)
 	if err := handler.RegisterV1Routes(f, &handler.V1{
 		Q:   db.Q,
 		Cfg: mustWired(fun.Wired[config.Config]()),
