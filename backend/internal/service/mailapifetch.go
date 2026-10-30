@@ -76,17 +76,23 @@ func (f *MailapiFetcher) fetch(ctx context.Context) (*mailapiResp, error) {
 	if resp.StatusCode != 200 {
 		return nil, fmt.Errorf("mailapi HTTP %d: %s", resp.StatusCode, d.Message)
 	}
+	// tibosb.asia 类接口空码用 "no_code" 字面量而非空串。
+	if strings.EqualFold(strings.TrimSpace(d.Code), "no_code") {
+		d.Code = ""
+	}
 	return &d, nil
 }
 
-// Verify 地址可用性：能拿到该邮箱的查询响应即视为有效。
+// Verify 地址可用性：返回体带 success/email/message 任一字段即有效。
+// tibosb 无码时是 success=false+"暂未收到验证码"（message 非空）；
+// mailapi.pro 地址错配时回 {"detail":"取码地址无效"}（三字段全空）。
 func (f *MailapiFetcher) Verify(ctx context.Context) error {
 	d, err := f.fetch(ctx)
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(d.Email) == "" && !d.Success {
-		return fmt.Errorf("mailapi 取码地址无效: %s", d.Message)
+	if !d.Success && strings.TrimSpace(d.Email) == "" && strings.TrimSpace(d.Message) == "" {
+		return fmt.Errorf("mailapi 取码地址无效")
 	}
 	return nil
 }
