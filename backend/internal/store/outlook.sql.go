@@ -144,7 +144,7 @@ func (q *Queries) InsertOutlook(ctx context.Context, arg InsertOutlookParams) (i
 }
 
 const listClaimableOutlooks = `-- name: ListClaimableOutlooks :many
-SELECT id, email, password, client_id, refresh_token, status, note, last_error, created_at, updated_at, kind, reg_count FROM outlooks WHERE status IN ('active', 'used') ORDER BY reg_count DESC, id ASC
+SELECT id, email, password, client_id, refresh_token, status, note, last_error, created_at, updated_at, kind, reg_count FROM outlooks WHERE status = 'active' OR (status = 'used' AND reg_count < 2) ORDER BY reg_count DESC, id ASC
 `
 
 func (q *Queries) ListClaimableOutlooks(ctx context.Context) ([]Outlook, error) {

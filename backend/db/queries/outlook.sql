@@ -10,7 +10,7 @@ SELECT * FROM outlooks ORDER BY id DESC;
 SELECT * FROM outlooks WHERE status = ? ORDER BY id ASC;
 
 -- name: ListClaimableOutlooks :many
-SELECT * FROM outlooks WHERE status IN ('active', 'used') ORDER BY reg_count DESC, id ASC;
+SELECT * FROM outlooks WHERE status = 'active' OR (status = 'used' AND reg_count < 2) ORDER BY reg_count DESC, id ASC;
 
 -- name: GetOutlook :one
 SELECT * FROM outlooks WHERE id = ?;

@@ -170,7 +170,9 @@ func (s *OutlookSvc) List(d dto.OutlookListDto) (dto.OutlookListView, error) {
 			counts.Registering++
 		case "used":
 			counts.Used++
-			counts.Claimable++ // 已产出邮箱仍可被裂变领取
+			if o.RegCount < 2 {
+				counts.Claimable++ // 裂变上限 2 次：未产满的 used 仍可领取
+			}
 		case "disabled":
 			counts.Disabled++
 		}
@@ -178,9 +180,9 @@ func (s *OutlookSvc) List(d dto.OutlookListDto) (dto.OutlookListView, error) {
 			!strings.Contains(strings.ToLower(o.Email), strings.ToLower(strings.TrimSpace(*d.Email))) {
 			continue
 		}
-		// 状态过滤：active 页签按"可领取"口径（含已产出可裂变）。
+		// 状态过滤：active 页签按"可领取"口径（含未产满的可裂变 used）。
 		if d.Status != nil && *d.Status == "active" {
-			if o.Status != "active" && o.Status != "used" {
+			if o.Status != "active" && !(o.Status == "used" && o.RegCount < 2) {
 				continue
 			}
 		} else if d.Status != nil && *d.Status != "" && *d.Status != "all" && o.Status != *d.Status {
