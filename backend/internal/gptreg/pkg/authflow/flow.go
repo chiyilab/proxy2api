@@ -3,6 +3,7 @@ package authflow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"regexp"
@@ -1148,6 +1149,13 @@ func (f *Flow) RunRegister(ctx context.Context, email string, p codeprovider.Pro
 		return f.maybeResult(), err
 	}
 	f.logf("授权链最终: %s", navResp.FinalURL)
+
+	// 授权链落在 /log-in/* = 上游视该邮箱为已注册账号（登录流）。
+	// 新鲜邮箱只会进 create-account/password 或 email-verification。
+	// 在这里提前判死，省掉发码→OTP→sentinel→建账户整轮空转。
+	if strings.Contains(navResp.FinalURL, "/log-in") {
+		return f.maybeResult(), errors.New("invalid_auth_step: 授权链落登录页，邮箱已注册")
+	}
 
 	// 注：authorize 是纯 GET，不需要 sentinel（HAR 实测）；
 	// validate / create_account 各自在请求前生成对应 flow 的 token。
