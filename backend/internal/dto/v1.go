@@ -31,7 +31,7 @@ type ImageResponse struct {
 	Usage   *ImageUsage `json:"usage,omitempty"`
 }
 
-// ImageUsage OpenAI images usage（号池按张计费，token 明细置 0）。
+// ImageUsage OpenAI images usage（上游不回 token 数，按官方公式估算）。
 type ImageUsage struct {
 	TotalTokens       int64                  `json:"total_tokens"`
 	InputTokens       int64                  `json:"input_tokens"`

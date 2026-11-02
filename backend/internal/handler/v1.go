@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -12,6 +13,7 @@ import (
 	"image"
 	"io"
 	"log"
+	"math"
 	"math/rand"
 	"mime/multipart"
 	"net/http"
@@ -468,6 +470,14 @@ func (v1 *V1) handleImageRequest(c *fun.RouteCtx, token *store.Token, in imageIn
 		}
 	}()
 
+	// usage 输入侧：上游 ChatGPT Web 不回 token 数，按 OpenAI 官方口径估算。
+	// 文本沿用文本对话的 runes/2 粗估；参考图按 GPT-4.1 输入图 patch 算法。
+	textTokens := int64(utf8.RuneCountInString(prompt)) / 2
+	var imageTokens, outTokens int64
+	for _, r := range in.refs {
+		imageTokens += inputImageTokens(r.Data)
+	}
+
 	items := make([]dto.ImageData, 0, n)
 	for i := 0; i < n; i++ {
 		// 生成+产物落地一体重试：生成成功的 URL 下载被掐流/解码失败
@@ -509,6 +519,11 @@ func (v1 *V1) handleImageRequest(c *fun.RouteCtx, token *store.Token, in imageIn
 					mErr = fmt.Errorf("产物处理失败: %w", perr)
 					return
 				}
+				ow, oh := width, height
+				if !explicit {
+					ow, oh = img.Bounds().Dx(), img.Bounds().Dy()
+				}
+				outTokens += outputImageTokens(ow, oh, quality)
 				item = dto.ImageData{B64JSON: base64.StdEncoding.EncodeToString(out)}
 				mErr = nil
 			}()
@@ -526,10 +541,19 @@ func (v1 *V1) handleImageRequest(c *fun.RouteCtx, token *store.Token, in imageIn
 	}
 	logStatus, logErr = "succeeded", ""
 	_ = v1.Q.IncrModelSuccess(ctx, model.PublicName)
+	inputTokens := textTokens + imageTokens
 	writeJSON(c, http.StatusOK, dto.ImageResponse{
 		Created: time.Now().Unix(),
 		Data:    items,
-		Usage:   &dto.ImageUsage{},
+		Usage: &dto.ImageUsage{
+			TotalTokens:  inputTokens + outTokens,
+			InputTokens:  inputTokens,
+			OutputTokens: outTokens,
+			InputTokensDetail: dto.ImageInputTokenDetails{
+				TextTokens:  textTokens,
+				ImageTokens: imageTokens,
+			},
+		},
 	})
 }
 
@@ -809,6 +833,39 @@ func gcd(a, b int) int {
 		return -a
 	}
 	return a
+}
+
+// outputImageTokens 官方生图 token 公式：rows·(cols+1)，patch 边长随档位
+// 64/32/16（low/medium/high，对应号池 1K/2K/4K）。1024² medium→1056、
+// high→4160，与 OpenAI 价格表一致；非标准尺寸按同一公式外推。
+func outputImageTokens(w, h int, quality string) int64 {
+	patch := 64
+	switch strings.ToUpper(strings.TrimSpace(quality)) {
+	case "4K", "HIGH", "XHIGH", "MAX":
+		patch = 16
+	case "2K", "MEDIUM", "STANDARD", "HD":
+		patch = 32
+	}
+	rows := int64((h + patch - 1) / patch)
+	cols := int64((w + patch - 1) / patch)
+	return rows * (cols + 1)
+}
+
+// inputImageTokens 输入图 token：GPT-4.1 口径，先等比收进 2048²，
+// 再把短边压到 ≤768，按 32px patch 计数。解码失败按 0。
+func inputImageTokens(data []byte) int64 {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return 0
+	}
+	w, h := float64(cfg.Width), float64(cfg.Height)
+	if s := 2048 / math.Max(w, h); s < 1 {
+		w, h = w*s, h*s
+	}
+	if s := 768 / math.Min(w, h); s < 1 {
+		w, h = w*s, h*s
+	}
+	return int64(math.Ceil(w/32)) * int64(math.Ceil(h/32))
 }
 
 func imageError(err error) (status int, typ, code, msg string) {
