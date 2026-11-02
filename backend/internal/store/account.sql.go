@@ -9,15 +9,6 @@ import (
 	"context"
 )
 
-const resetAllRunningCounts = `-- name: ResetAllRunningCounts :exec
-UPDATE provider_accounts SET running_count = 0
-`
-
-func (q *Queries) ResetAllRunningCounts(ctx context.Context) error {
-	_, err := q.db.ExecContext(ctx, resetAllRunningCounts)
-	return err
-}
-
 const accountOutcome = `-- name: AccountOutcome :exec
 UPDATE provider_accounts
 SET running_count = max(0, running_count - 1),
@@ -328,6 +319,15 @@ func (q *Queries) RecoverAccount(ctx context.Context, id int64) (int64, error) {
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const resetAllRunningCounts = `-- name: ResetAllRunningCounts :exec
+UPDATE provider_accounts SET running_count = 0
+`
+
+func (q *Queries) ResetAllRunningCounts(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, resetAllRunningCounts)
+	return err
 }
 
 const setAccountActive = `-- name: SetAccountActive :exec

@@ -23,6 +23,14 @@ type Channel struct {
 	UpdatedAt string `db:"updated_at" json:"updatedAt"`
 }
 
+type DailyStat struct {
+	Day       string `db:"day" json:"day"`
+	Calls     int64  `db:"calls" json:"calls"`
+	Succeeded int64  `db:"succeeded" json:"succeeded"`
+	Failed    int64  `db:"failed" json:"failed"`
+	UpdatedAt string `db:"updated_at" json:"updatedAt"`
+}
+
 type ImageResult struct {
 	ID        string `db:"id" json:"id"`
 	B64       string `db:"b64" json:"b64"`

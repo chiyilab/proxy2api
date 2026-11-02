@@ -113,6 +113,17 @@ func (q *Queries) GetOutlookByEmail(ctx context.Context, email string) (Outlook,
 	return i, err
 }
 
+const incrOutlookRegCount = `-- name: IncrOutlookRegCount :exec
+UPDATE outlooks
+SET reg_count = reg_count + 1, updated_at = datetime('now')
+WHERE id = ?
+`
+
+func (q *Queries) IncrOutlookRegCount(ctx context.Context, id int64) error {
+	_, err := q.db.ExecContext(ctx, incrOutlookRegCount, id)
+	return err
+}
+
 const insertOutlook = `-- name: InsertOutlook :execrows
 INSERT INTO outlooks (email, password, client_id, refresh_token, status, kind)
 VALUES (?, ?, ?, ?, ?, ?)
@@ -277,17 +288,6 @@ type SetOutlookStatusParams struct {
 
 func (q *Queries) SetOutlookStatus(ctx context.Context, arg SetOutlookStatusParams) error {
 	_, err := q.db.ExecContext(ctx, setOutlookStatus, arg.Status, arg.LastError, arg.ID)
-	return err
-}
-
-const incrOutlookRegCount = `-- name: IncrOutlookRegCount :exec
-UPDATE outlooks
-SET reg_count = reg_count + 1, updated_at = datetime('now')
-WHERE id = ?
-`
-
-func (q *Queries) IncrOutlookRegCount(ctx context.Context, id int64) error {
-	_, err := q.db.ExecContext(ctx, incrOutlookRegCount, id)
 	return err
 }
 

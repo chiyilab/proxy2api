@@ -22,3 +22,6 @@ RETURNING *;
 
 -- name: CountModelSuccess :one
 SELECT count(*) FROM request_logs WHERE model = ? AND status = 'succeeded';
+
+-- name: IncrModelSuccess :exec
+UPDATE models SET success_count = success_count + 1 WHERE public_name = ?;

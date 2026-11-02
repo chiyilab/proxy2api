@@ -101,6 +101,8 @@ func main() {
 
 	go service.RunQuotaMaintenance(context.Background(), db, cfg.DataSecret, "")
 	go service.RunOpenAITokenRefresh(context.Background(), db, cfg.DataSecret)
+	// 每日调用汇总：UTC 0 点把 request_logs 聚合进 daily_stats 留档
+	go service.RunDailyStatsRollup(context.Background(), db)
 
 	// 内嵌前端:dist 逐文件精确绑定 + SPA 具名路由回退。
 	// 必须在服务路由之后注册,避免与 /v1/* 等 wildcard 冲突——

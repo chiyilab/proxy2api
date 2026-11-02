@@ -66,6 +66,7 @@ export const client = {
   },
   dashboardSvc: {
     stats: () => wrap(call('DashboardSvc', 'Stats')),
+    daily: () => wrap(call<{ day: string; calls: number; succeeded: number; failed: number }[]>('DashboardSvc', 'Daily')),
   },
   authSvc: {
     login: (d: unknown) => wrap(call('AuthSvc', 'Login', d)),

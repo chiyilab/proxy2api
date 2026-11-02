@@ -30,3 +30,20 @@ SELECT count(*) AS calls,
        COALESCE(sum(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0) AS failed
 FROM request_logs
 WHERE created_at >= ?;
+
+-- name: AggregateDailyStats :many
+SELECT substr(created_at, 1, 10) AS day,
+       COUNT(*) AS calls,
+       COUNT(*) FILTER (WHERE status = 'succeeded') AS succeeded,
+       COUNT(*) FILTER (WHERE status = 'failed') AS failed
+FROM request_logs
+GROUP BY "day";
+
+-- name: UpsertDailyStat :exec
+INSERT OR REPLACE INTO daily_stats (day, calls, succeeded, failed, updated_at)
+VALUES (?, ?, ?, ?, ?);
+
+-- name: ListDailyStats :many
+SELECT "day", calls, succeeded, failed, updated_at FROM daily_stats
+ORDER BY "day" DESC
+LIMIT ?;

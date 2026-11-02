@@ -55,3 +55,11 @@ type DashboardStatsView struct {
 	MemUsedBytes uint64 `json:"memUsedBytes"`
 	MemMaxBytes  uint64 `json:"memMaxBytes"`
 }
+
+// DailyStatView 单日调用汇总（UTC 整天，daily_stats 留档行）。
+type DailyStatView struct {
+	Day       string `json:"day"`
+	Calls     int64  `json:"calls"`
+	Succeeded int64  `json:"succeeded"`
+	Failed    int64  `json:"failed"`
+}

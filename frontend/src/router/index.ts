@@ -16,6 +16,7 @@ const router = createRouter({
         { path: 'outlooks', name: 'outlooks', component: () => import('../views/OutlooksView.vue'), meta: { title: '邮箱池' } },
         { path: 'models', name: 'models', component: () => import('../views/ModelsView.vue'), meta: { title: '模型管理' } },
         { path: 'logs', name: 'logs', component: () => import('../views/LogsView.vue'), meta: { title: '调用日志' } },
+        { path: 'stats', name: 'stats', component: () => import('../views/StatsView.vue'), meta: { title: '每日统计' } },
         { path: 'settings', name: 'settings', component: () => import('../views/SettingsView.vue'), meta: { title: '系统设置' } },
       ],
     },

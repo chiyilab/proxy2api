@@ -8,6 +8,7 @@ import {
   MailOutline,
   CubeOutline,
   DocumentTextOutline,
+  BarChartOutline,
   SettingsOutline,
   LogOutOutline,
 } from '@vicons/ionicons5'
@@ -24,6 +25,7 @@ const navItems = [
   { label: '邮箱', key: 'outlooks', icon: MailOutline },
   { label: '模型', key: 'models', icon: CubeOutline },
   { label: '日志', key: 'logs', icon: DocumentTextOutline },
+  { label: '统计', key: 'stats', icon: BarChartOutline },
   { label: '设置', key: 'settings', icon: SettingsOutline },
 ]
 
@@ -171,7 +173,7 @@ async function logout() {
   --dock-item-w: 64px;
   --dock-gap: 2px;
   --dock-pad: 6px;
-  width: min(100%, calc(var(--dock-item-w) * 6 + var(--dock-gap) * 5 + var(--dock-pad) * 2));
+  width: min(100%, calc(var(--dock-item-w) * 7 + var(--dock-gap) * 6 + var(--dock-pad) * 2));
   position: relative;
   display: flex;
   gap: var(--dock-gap);
@@ -232,7 +234,7 @@ async function logout() {
   .logout-btn span { display: none; }
   .dock-wrap { padding-left: 8px; padding-right: 8px; }
   .dock {
-    --dock-item-w: clamp(54px, calc((100vw - 32px) / 5), 64px);
+    --dock-item-w: clamp(44px, calc((100vw - 32px) / 7), 64px);
     --dock-gap: 0px;
     --dock-pad: 5px;
     width: 100%;

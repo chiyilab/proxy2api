@@ -301,5 +301,6 @@ onBeforeUnmount(() => { if (statsTimer) clearInterval(statsTimer) })
 .key-btn:disabled { opacity: 0.55; cursor: not-allowed; }
 
 .key-note { margin: 2px 0 0; font-size: 12.5px; line-height: 1.6; color: var(--fg-3); }
+
 </style>
 

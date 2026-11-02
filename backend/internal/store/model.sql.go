@@ -9,15 +9,6 @@ import (
 	"context"
 )
 
-const incrModelSuccess = `-- name: IncrModelSuccess :exec
-UPDATE models SET success_count = success_count + 1 WHERE public_name = ?
-`
-
-func (q *Queries) IncrModelSuccess(ctx context.Context, publicName string) error {
-	_, err := q.db.ExecContext(ctx, incrModelSuccess, publicName)
-	return err
-}
-
 const countModelSuccess = `-- name: CountModelSuccess :one
 SELECT count(*) FROM request_logs WHERE model = ? AND status = 'succeeded'
 `
@@ -59,6 +50,15 @@ func (q *Queries) GetEnabledModel(ctx context.Context, publicName string) (Model
 		&i.SuccessCount,
 	)
 	return i, err
+}
+
+const incrModelSuccess = `-- name: IncrModelSuccess :exec
+UPDATE models SET success_count = success_count + 1 WHERE public_name = ?
+`
+
+func (q *Queries) IncrModelSuccess(ctx context.Context, publicName string) error {
+	_, err := q.db.ExecContext(ctx, incrModelSuccess, publicName)
+	return err
 }
 
 const listModels = `-- name: ListModels :many

@@ -9,6 +9,51 @@ import (
 	"context"
 )
 
+const aggregateDailyStats = `-- name: AggregateDailyStats :many
+E created_at >= ?;
+
+SELECT substr(created_at, 1, 10) AS day,
+       COUNT(*) AS calls,
+       COUNT(*) FILTER (WHERE status = 'succeeded') AS succeeded,
+       COUNT(*) FILTER (WHERE status = 'failed') AS failed
+FROM request_l
+`
+
+type AggregateDailyStatsRow struct {
+	Day       string `db:"day" json:"day"`
+	Calls     int64  `db:"calls" json:"calls"`
+	Succeeded int64  `db:"succeeded" json:"succeeded"`
+	Failed    int64  `db:"failed" json:"failed"`
+}
+
+func (q *Queries) AggregateDailyStats(ctx context.Context) ([]AggregateDailyStatsRow, error) {
+	rows, err := q.db.QueryContext(ctx, aggregateDailyStats)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AggregateDailyStatsRow
+	for rows.Next() {
+		var i AggregateDailyStatsRow
+		if err := rows.Scan(
+			&i.Day,
+			&i.Calls,
+			&i.Succeeded,
+			&i.Failed,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countRequestLogs = `-- name: CountRequestLogs :one
 SELECT COUNT(*) FROM request_logs
 `
@@ -20,21 +65,23 @@ func (q *Queries) CountRequestLogs(ctx context.Context) (int64, error) {
 	return count, err
 }
 
-const failRunningRequestLogs = `-- name: FailRunningRequestLogs :exec
-UPDATE request_logs SET status = 'failed', error = '服务重启，任务中断' WHERE status = 'running'
-`
-
-func (q *Queries) FailRunningRequestLogs(ctx context.Context) error {
-	_, err := q.db.ExecContext(ctx, failRunningRequestLogs)
-	return err
-}
-
 const deleteLogsBefore = `-- name: DeleteLogsBefore :exec
-DELETE FROM request_logs WHERE created_at < ?
+tatus = 'running';
+
+DELETE FROM request_logs WH
 `
 
 func (q *Queries) DeleteLogsBefore(ctx context.Context, createdAt string) error {
 	_, err := q.db.ExecContext(ctx, deleteLogsBefore, createdAt)
+	return err
+}
+
+const failRunningRequestLogs = `-- name: FailRunningRequestLogs :exec
+UPDATE request_logs SET status = 'failed', error = '服务重启，任务中断' WHERE
+`
+
+func (q *Queries) FailRunningRequestLogs(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, failRunningRequestLogs)
 	return err
 }
 
@@ -82,6 +129,42 @@ func (q *Queries) InsertRequestLog(ctx context.Context, arg InsertRequestLogPara
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const listDailyStats = `-- name: ListDailyStats :many
+S (?, ?, ?, ?, ?);
+
+SELECT "day", calls, succeeded, failed, updated_at FROM daily_stats
+ORDER BY
+`
+
+func (q *Queries) ListDailyStats(ctx context.Context, limit int64) ([]DailyStat, error) {
+	rows, err := q.db.QueryContext(ctx, listDailyStats, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DailyStat
+	for rows.Next() {
+		var i DailyStat
+		if err := rows.Scan(
+			&i.Day,
+			&i.Calls,
+			&i.Succeeded,
+			&i.Failed,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listRequestLogs = `-- name: ListRequestLogs :many
@@ -136,11 +219,13 @@ func (q *Queries) ListRequestLogs(ctx context.Context, arg ListRequestLogsParams
 }
 
 const requestLogStats = `-- name: RequestLogStats :one
+RE created_at < ?;
+
 SELECT count(*) AS calls,
        COALESCE(sum(cost), 0) AS cost,
        COALESCE(sum(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0) AS failed
 FROM request_logs
-WHERE created_at >= ?
+WHE
 `
 
 type RequestLogStatsRow struct {
@@ -189,6 +274,33 @@ func (q *Queries) UpdateRequestLog(ctx context.Context, arg UpdateRequestLogPara
 		arg.Error,
 		arg.AccountID,
 		arg.ID,
+	)
+	return err
+}
+
+const upsertDailyStat = `-- name: UpsertDailyStat :exec
+gs
+GROUP BY "day";
+
+INSERT OR REPLACE INTO daily_stats (day, calls, succeeded, failed, updated_at)
+VALU
+`
+
+type UpsertDailyStatParams struct {
+	Day       string `db:"day" json:"day"`
+	Calls     int64  `db:"calls" json:"calls"`
+	Succeeded int64  `db:"succeeded" json:"succeeded"`
+	Failed    int64  `db:"failed" json:"failed"`
+	UpdatedAt string `db:"updated_at" json:"updatedAt"`
+}
+
+func (q *Queries) UpsertDailyStat(ctx context.Context, arg UpsertDailyStatParams) error {
+	_, err := q.db.ExecContext(ctx, upsertDailyStat,
+		arg.Day,
+		arg.Calls,
+		arg.Succeeded,
+		arg.Failed,
+		arg.UpdatedAt,
 	)
 	return err
 }

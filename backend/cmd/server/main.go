@@ -98,6 +98,8 @@ func main() {
 	go service.RunQuotaMaintenance(context.Background(), db, cfg.DataSecret, "")
 	// OpenAI 登录型账号：accessToken 到期前 30 分钟自动重新登录
 	go service.RunOpenAITokenRefresh(context.Background(), db, cfg.DataSecret)
+	// 每日调用汇总：UTC 0 点把 request_logs 聚合进 daily_stats 留档
+	go service.RunDailyStatsRollup(context.Background(), db)
 
 	addr := ":" + cfg.Port
 	log.Printf("server starting on %s", addr)
