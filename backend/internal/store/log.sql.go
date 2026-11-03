@@ -10,13 +10,12 @@ import (
 )
 
 const aggregateDailyStats = `-- name: AggregateDailyStats :many
-E created_at >= ?;
-
 SELECT substr(created_at, 1, 10) AS day,
        COUNT(*) AS calls,
-       COUNT(*) FILTER (WHERE status = 'succeeded') AS succeeded,
-       COUNT(*) FILTER (WHERE status = 'failed') AS failed
-FROM request_l
+       CAST(SUM(CASE WHEN status = 'succeeded' THEN 1 ELSE 0 END) AS INTEGER) AS succeeded,
+       CAST(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS INTEGER) AS failed
+FROM request_logs
+GROUP BY day
 `
 
 type AggregateDailyStatsRow struct {
@@ -66,9 +65,7 @@ func (q *Queries) CountRequestLogs(ctx context.Context) (int64, error) {
 }
 
 const deleteLogsBefore = `-- name: DeleteLogsBefore :exec
-tatus = 'running';
-
-DELETE FROM request_logs WH
+DELETE FROM request_logs WHERE created_at < ?
 `
 
 func (q *Queries) DeleteLogsBefore(ctx context.Context, createdAt string) error {
@@ -77,11 +74,11 @@ func (q *Queries) DeleteLogsBefore(ctx context.Context, createdAt string) error 
 }
 
 const failRunningRequestLogs = `-- name: FailRunningRequestLogs :exec
-UPDATE request_logs SET status = 'failed', error = '服务重启，任务中断' WHERE
+UPDATE request_logs SET status = 'failed', error = ? WHERE status = 'running'
 `
 
-func (q *Queries) FailRunningRequestLogs(ctx context.Context) error {
-	_, err := q.db.ExecContext(ctx, failRunningRequestLogs)
+func (q *Queries) FailRunningRequestLogs(ctx context.Context, error string) error {
+	_, err := q.db.ExecContext(ctx, failRunningRequestLogs, error)
 	return err
 }
 
@@ -132,10 +129,9 @@ func (q *Queries) InsertRequestLog(ctx context.Context, arg InsertRequestLogPara
 }
 
 const listDailyStats = `-- name: ListDailyStats :many
-S (?, ?, ?, ?, ?);
-
-SELECT "day", calls, succeeded, failed, updated_at FROM daily_stats
-ORDER BY
+SELECT day, calls, succeeded, failed, updated_at FROM daily_stats
+ORDER BY day DESC
+LIMIT ?
 `
 
 func (q *Queries) ListDailyStats(ctx context.Context, limit int64) ([]DailyStat, error) {
@@ -219,13 +215,11 @@ func (q *Queries) ListRequestLogs(ctx context.Context, arg ListRequestLogsParams
 }
 
 const requestLogStats = `-- name: RequestLogStats :one
-RE created_at < ?;
-
 SELECT count(*) AS calls,
        COALESCE(sum(cost), 0) AS cost,
        COALESCE(sum(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0) AS failed
 FROM request_logs
-WHE
+WHERE created_at >= ?
 `
 
 type RequestLogStatsRow struct {
@@ -279,11 +273,8 @@ func (q *Queries) UpdateRequestLog(ctx context.Context, arg UpdateRequestLogPara
 }
 
 const upsertDailyStat = `-- name: UpsertDailyStat :exec
-gs
-GROUP BY "day";
-
 INSERT OR REPLACE INTO daily_stats (day, calls, succeeded, failed, updated_at)
-VALU
+VALUES (?, ?, ?, ?, ?)
 `
 
 type UpsertDailyStatParams struct {

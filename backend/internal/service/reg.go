@@ -149,7 +149,7 @@ func RecoverRunningCounts(db *platform.DB) {
 // RecoverRequestLogs 进程重启后把遗留的 running 请求日志标失败：
 // 进程被杀时 defer 写终态没机会跑，僵尸行会永远停在"进行中"。
 func RecoverRequestLogs(db *platform.DB) {
-	_ = db.Q.FailRunningRequestLogs(context.Background())
+	_ = db.Q.FailRunningRequestLogs(context.Background(), "服务重启，任务中断")
 }
 
 // aliasTaken 上游判死的错误特征——出现即烧掉该次产出名额归位，

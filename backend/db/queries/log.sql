@@ -19,7 +19,7 @@ LIMIT ? OFFSET ?;
 SELECT COUNT(*) FROM request_logs;
 
 -- name: FailRunningRequestLogs :exec
-UPDATE request_logs SET status = 'failed', error = '服务重启，任务中断' WHERE status = 'running';
+UPDATE request_logs SET status = 'failed', error = ? WHERE status = 'running';
 
 -- name: DeleteLogsBefore :exec
 DELETE FROM request_logs WHERE created_at < ?;
@@ -34,16 +34,16 @@ WHERE created_at >= ?;
 -- name: AggregateDailyStats :many
 SELECT substr(created_at, 1, 10) AS day,
        COUNT(*) AS calls,
-       COUNT(*) FILTER (WHERE status = 'succeeded') AS succeeded,
-       COUNT(*) FILTER (WHERE status = 'failed') AS failed
+       CAST(SUM(CASE WHEN status = 'succeeded' THEN 1 ELSE 0 END) AS INTEGER) AS succeeded,
+       CAST(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS INTEGER) AS failed
 FROM request_logs
-GROUP BY "day";
+GROUP BY day;
 
 -- name: UpsertDailyStat :exec
 INSERT OR REPLACE INTO daily_stats (day, calls, succeeded, failed, updated_at)
 VALUES (?, ?, ?, ?, ?);
 
 -- name: ListDailyStats :many
-SELECT "day", calls, succeeded, failed, updated_at FROM daily_stats
-ORDER BY "day" DESC
+SELECT day, calls, succeeded, failed, updated_at FROM daily_stats
+ORDER BY day DESC
 LIMIT ?;
