@@ -70,4 +70,7 @@ networks:
     external: true
 
 volumes:
+  # 固定卷名：compose project 名变化（Dokploy 重建应用）也不会换卷丢数据。
+  # 恢复旧数据：docker run --rm -v 旧卷名:/from -v proxy2api-data:/to alpine cp /from/proxy2api.db* /to/
   app-data:
+    name: proxy2api-data
