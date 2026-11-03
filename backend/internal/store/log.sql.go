@@ -53,6 +53,30 @@ func (q *Queries) AggregateDailyStats(ctx context.Context) ([]AggregateDailyStat
 	return items, nil
 }
 
+const backfillDailyStat = `-- name: BackfillDailyStat :exec
+INSERT OR IGNORE INTO daily_stats (day, calls, succeeded, failed, updated_at)
+VALUES (?, ?, ?, ?, ?)
+`
+
+type BackfillDailyStatParams struct {
+	Day       string `db:"day" json:"day"`
+	Calls     int64  `db:"calls" json:"calls"`
+	Succeeded int64  `db:"succeeded" json:"succeeded"`
+	Failed    int64  `db:"failed" json:"failed"`
+	UpdatedAt string `db:"updated_at" json:"updatedAt"`
+}
+
+func (q *Queries) BackfillDailyStat(ctx context.Context, arg BackfillDailyStatParams) error {
+	_, err := q.db.ExecContext(ctx, backfillDailyStat,
+		arg.Day,
+		arg.Calls,
+		arg.Succeeded,
+		arg.Failed,
+		arg.UpdatedAt,
+	)
+	return err
+}
+
 const countRequestLogs = `-- name: CountRequestLogs :one
 SELECT COUNT(*) FROM request_logs
 `
@@ -73,12 +97,50 @@ func (q *Queries) DeleteLogsBefore(ctx context.Context, createdAt string) error 
 	return err
 }
 
+const ensureDailyStat = `-- name: EnsureDailyStat :exec
+INSERT OR IGNORE INTO daily_stats (day, calls, succeeded, failed, updated_at)
+VALUES (?, 0, 0, 0, ?)
+`
+
+type EnsureDailyStatParams struct {
+	Day       string `db:"day" json:"day"`
+	UpdatedAt string `db:"updated_at" json:"updatedAt"`
+}
+
+func (q *Queries) EnsureDailyStat(ctx context.Context, arg EnsureDailyStatParams) error {
+	_, err := q.db.ExecContext(ctx, ensureDailyStat, arg.Day, arg.UpdatedAt)
+	return err
+}
+
 const failRunningRequestLogs = `-- name: FailRunningRequestLogs :exec
 UPDATE request_logs SET status = 'failed', error = ? WHERE status = 'running'
 `
 
 func (q *Queries) FailRunningRequestLogs(ctx context.Context, error string) error {
 	_, err := q.db.ExecContext(ctx, failRunningRequestLogs, error)
+	return err
+}
+
+const incrDailyStat = `-- name: IncrDailyStat :exec
+UPDATE daily_stats SET calls = calls + ?, succeeded = succeeded + ?, failed = failed + ?, updated_at = ? WHERE day = ?
+`
+
+type IncrDailyStatParams struct {
+	Calls     int64  `db:"calls" json:"calls"`
+	Succeeded int64  `db:"succeeded" json:"succeeded"`
+	Failed    int64  `db:"failed" json:"failed"`
+	UpdatedAt string `db:"updated_at" json:"updatedAt"`
+	Day       string `db:"day" json:"day"`
+}
+
+func (q *Queries) IncrDailyStat(ctx context.Context, arg IncrDailyStatParams) error {
+	_, err := q.db.ExecContext(ctx, incrDailyStat,
+		arg.Calls,
+		arg.Succeeded,
+		arg.Failed,
+		arg.UpdatedAt,
+		arg.Day,
+	)
 	return err
 }
 
@@ -268,30 +330,6 @@ func (q *Queries) UpdateRequestLog(ctx context.Context, arg UpdateRequestLogPara
 		arg.Error,
 		arg.AccountID,
 		arg.ID,
-	)
-	return err
-}
-
-const upsertDailyStat = `-- name: UpsertDailyStat :exec
-INSERT OR REPLACE INTO daily_stats (day, calls, succeeded, failed, updated_at)
-VALUES (?, ?, ?, ?, ?)
-`
-
-type UpsertDailyStatParams struct {
-	Day       string `db:"day" json:"day"`
-	Calls     int64  `db:"calls" json:"calls"`
-	Succeeded int64  `db:"succeeded" json:"succeeded"`
-	Failed    int64  `db:"failed" json:"failed"`
-	UpdatedAt string `db:"updated_at" json:"updatedAt"`
-}
-
-func (q *Queries) UpsertDailyStat(ctx context.Context, arg UpsertDailyStatParams) error {
-	_, err := q.db.ExecContext(ctx, upsertDailyStat,
-		arg.Day,
-		arg.Calls,
-		arg.Succeeded,
-		arg.Failed,
-		arg.UpdatedAt,
 	)
 	return err
 }

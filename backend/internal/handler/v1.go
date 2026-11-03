@@ -468,6 +468,7 @@ func (v1 *V1) handleImageRequest(c *fun.RouteCtx, token *store.Token, in imageIn
 		}); uerr != nil {
 			log.Printf("request log update failed id=%d: %v", logRow, uerr)
 		}
+		service.CountRequestResult(v1.Q, started.UTC().Format("2006-01-02"), logStatus == "succeeded")
 	}()
 
 	// usage 输入侧：上游 ChatGPT Web 不回 token 数，按 OpenAI 官方口径估算。

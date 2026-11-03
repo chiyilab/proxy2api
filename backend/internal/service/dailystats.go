@@ -10,10 +10,11 @@ import (
 	"github.com/cyi-cc/proxy2api/backend/internal/store"
 )
 
-// RunDailyStatsRollup 每日调用汇总：启动先补一遍（进程错过 0 点不打紧，
-// 日志里覆盖到的天数照样回填），之后每个 UTC 0 点把 request_logs 按天
-// 聚合 upsert 进 daily_stats。原始日志按 LOG_RETENTION_DAYS 定期清理，
-// 汇总表永久留档；统计口径与仪表盘「今日」一致，都是 UTC 整天。
+// RunDailyStatsRollup 每日调用汇总兜底：计数本身由请求终态实时累加
+// （CountRequestResult），这里只做回填——把 request_logs 里尚有日志但
+// daily_stats 还没有行的天数补进去（INSERT OR IGNORE，不覆盖实时计数）。
+// 原始日志按 LOG_RETENTION_DAYS 定期清理，汇总表永久留档；
+// 统计口径与仪表盘「今日」一致，都是 UTC 整天。
 func RunDailyStatsRollup(ctx context.Context, db *platform.DB) {
 	refreshDailyStats(db)
 	for {
@@ -29,8 +30,30 @@ func RunDailyStatsRollup(ctx context.Context, db *platform.DB) {
 	}
 }
 
-// refreshDailyStats 全量重算日志覆盖到的每一天再 upsert：
-// 单日日志量有限（保留期也就几天），全量比记水位线简单，还扛中途重启。
+// CountRequestResult 请求终态计数：调用方在每个请求结束时按发起日累加。
+// day 用请求开始时刻的 UTC 日期，与该条 request_log 的 created_at 同口径。
+func CountRequestResult(q *store.Queries, day string, succeeded bool) {
+	ctx := context.Background()
+	now := time.Now().UTC().Format("2006-01-02 15:04:05")
+	if err := q.EnsureDailyStat(ctx, store.EnsureDailyStatParams{Day: day, UpdatedAt: now}); err != nil {
+		log.Printf("daily stats ensure %s failed: %v", day, err)
+		return
+	}
+	var ok, bad int64
+	if succeeded {
+		ok = 1
+	} else {
+		bad = 1
+	}
+	if err := q.IncrDailyStat(ctx, store.IncrDailyStatParams{
+		Day: day, Calls: 1, Succeeded: ok, Failed: bad, UpdatedAt: now,
+	}); err != nil {
+		log.Printf("daily stats incr %s failed: %v", day, err)
+	}
+}
+
+// refreshDailyStats 只回填缺行：INSERT OR IGNORE 保证已按请求实时计数的
+// 天数不被日志重算结果覆盖（日志可能已被清理或中途丢行）。
 func refreshDailyStats(db *platform.DB) {
 	ctx := context.Background()
 	rows, err := db.Q.AggregateDailyStats(ctx)
@@ -40,17 +63,17 @@ func refreshDailyStats(db *platform.DB) {
 	}
 	now := time.Now().UTC().Format("2006-01-02 15:04:05")
 	for _, r := range rows {
-		if err := db.Q.UpsertDailyStat(ctx, store.UpsertDailyStatParams{
+		if err := db.Q.BackfillDailyStat(ctx, store.BackfillDailyStatParams{
 			Day: r.Day, Calls: r.Calls, Succeeded: r.Succeeded, Failed: r.Failed,
 			UpdatedAt: now,
 		}); err != nil {
-			log.Printf("daily stats upsert %s failed: %v", r.Day, err)
+			log.Printf("daily stats backfill %s failed: %v", r.Day, err)
 		}
 	}
 }
 
-// Daily 每日报表：先重算一遍让当天保持实时（0 点那次只是留档兜底），
-// 返回最近 90 天，新日期在前。
+// Daily 每日报表：先回填一遍缺失天，返回最近 90 天，新日期在前。
+// 当天数据由请求计数实时累加，无需等 0 点。
 func (s *DashboardSvc) Daily() ([]dto.DailyStatView, error) {
 	refreshDailyStats(s.DB)
 	rows, err := s.DB.Q.ListDailyStats(context.Background(), 90)

@@ -39,8 +39,15 @@ SELECT substr(created_at, 1, 10) AS day,
 FROM request_logs
 GROUP BY day;
 
--- name: UpsertDailyStat :exec
-INSERT OR REPLACE INTO daily_stats (day, calls, succeeded, failed, updated_at)
+-- name: EnsureDailyStat :exec
+INSERT OR IGNORE INTO daily_stats (day, calls, succeeded, failed, updated_at)
+VALUES (?, 0, 0, 0, ?);
+
+-- name: IncrDailyStat :exec
+UPDATE daily_stats SET calls = calls + ?, succeeded = succeeded + ?, failed = failed + ?, updated_at = ? WHERE day = ?;
+
+-- name: BackfillDailyStat :exec
+INSERT OR IGNORE INTO daily_stats (day, calls, succeeded, failed, updated_at)
 VALUES (?, ?, ?, ?, ?);
 
 -- name: ListDailyStats :many
