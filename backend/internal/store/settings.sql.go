@@ -9,6 +9,39 @@ import (
 	"context"
 )
 
+const addSettingInt = `-- name: AddSettingInt :exec
+UPDATE settings
+SET value = CAST(CAST(value AS INTEGER) + ? AS TEXT),
+    updated_at = datetime('now')
+WHERE key = ?
+`
+
+type AddSettingIntParams struct {
+	Value string `db:"value" json:"value"`
+	Key   string `db:"key" json:"key"`
+}
+
+// Atomic integer add/sub on a TEXT setting value.
+// AddSettingInt: no balance check, used for top-up / refund.
+func (q *Queries) AddSettingInt(ctx context.Context, arg AddSettingIntParams) error {
+	_, err := q.db.ExecContext(ctx, addSettingInt, arg.Value, arg.Key)
+	return err
+}
+
+const ensureSetting = `-- name: EnsureSetting :exec
+INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)
+`
+
+type EnsureSettingParams struct {
+	Key   string `db:"key" json:"key"`
+	Value string `db:"value" json:"value"`
+}
+
+func (q *Queries) EnsureSetting(ctx context.Context, arg EnsureSettingParams) error {
+	_, err := q.db.ExecContext(ctx, ensureSetting, arg.Key, arg.Value)
+	return err
+}
+
 const getSetting = `-- name: GetSetting :one
 SELECT "key", value, updated_at FROM settings WHERE key = ?
 `
@@ -45,6 +78,30 @@ func (q *Queries) ListSettings(ctx context.Context) ([]Setting, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const spendSettingInt = `-- name: SpendSettingInt :execrows
+UPDATE settings
+SET value = CAST(CAST(value AS INTEGER) - ? AS TEXT),
+    updated_at = datetime('now')
+WHERE key = ?
+  AND CAST(value AS INTEGER) >= ?
+`
+
+type SpendSettingIntParams struct {
+	Value   string `db:"value" json:"value"`
+	Key     string `db:"key" json:"key"`
+	Value_2 string `db:"value_2" json:"value2"`
+}
+
+// SpendSettingInt: deduct only when balance is enough.
+// RowsAffected = 0 means insufficient balance.
+func (q *Queries) SpendSettingInt(ctx context.Context, arg SpendSettingIntParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, spendSettingInt, arg.Value, arg.Key, arg.Value_2)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const upsertSetting = `-- name: UpsertSetting :exec

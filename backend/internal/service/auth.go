@@ -177,6 +177,7 @@ var endpointPolicies = map[string]authPolicy{
 	"AuthSvc.ChangePassword": policyAuthenticated,
 
 	"DashboardSvc.Stats": policyAuthenticated,
+	"DashboardSvc.Daily": policyAuthenticated,
 
 	"AccountSvc.AdminList":   policyAuthenticated,
 	"AccountSvc.Add":         policyAuthenticated,
@@ -212,12 +213,15 @@ var endpointPolicies = map[string]authPolicy{
 	"TokenSvc.Default":    policyAuthenticated,
 	"TokenSvc.Regenerate": policyAuthenticated,
 
-	"LogSvc.List":         policyAuthenticated,
-	"UserSvc.List":        policyAuthenticated,
-	"SystemSvc.Info":      policyAuthenticated,
-	"SystemSvc.GetProxy":  policyAuthenticated,
-	"SystemSvc.SaveProxy": policyAuthenticated,
-	"SystemSvc.TestProxy": policyAuthenticated,
+	"LogSvc.List":                policyAuthenticated,
+	"UserSvc.List":               policyAuthenticated,
+	"SystemSvc.Info":             policyAuthenticated,
+	"SystemSvc.GetProxy":         policyAuthenticated,
+	"SystemSvc.SaveProxy":        policyAuthenticated,
+	"SystemSvc.TestProxy":        policyAuthenticated,
+	"SystemSvc.Billing":          policyAuthenticated,
+	"SystemSvc.TopUp":            policyAuthenticated,
+	"SystemSvc.SaveBillingPrice": policyAuthenticated,
 }
 
 // AuthGuard 管理后台唯一鉴权边界：state.token → JWT 校验 + 滑动续签。

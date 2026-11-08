@@ -60,6 +60,9 @@ export const client = {
     getProxy: () => wrap(call<{ proxy: string; extract: boolean }>('SystemSvc', 'GetProxy')),
     saveProxy: (d: unknown) => wrap(call('SystemSvc', 'SaveProxy', d)),
     testProxy: (d: unknown) => wrap(call<{ spec: string; resolved: string; exitIp: string; latencyMs: number }>('SystemSvc', 'TestProxy', d)),
+    billing: () => wrap(call<{ balanceCents: number; priceCents: number }>('SystemSvc', 'Billing')),
+    topUp: (d: { amountCents: number }) => wrap(call<{ balanceCents: number; priceCents: number }>('SystemSvc', 'TopUp', d)),
+    saveBillingPrice: (d: { priceCents: number }) => wrap(call<{ balanceCents: number; priceCents: number }>('SystemSvc', 'SaveBillingPrice', d)),
   },
   logSvc: {
     list: (d: unknown) => wrap(call('LogSvc', 'List', d)),

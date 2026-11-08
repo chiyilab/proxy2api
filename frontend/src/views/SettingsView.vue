@@ -18,6 +18,14 @@ const proxyTesting = ref(false)
 const proxyMsg = ref<{ ok: boolean; text: string } | null>(null)
 const proxyTest = ref<ProxyTest | null>(null)
 
+// ---- 计费余额 ----
+interface Billing { balanceCents: number; priceCents: number }
+const billing = ref<Billing | null>(null)
+const topUpYuan = ref('')
+const priceCents = ref(1)
+const billingBusy = ref(false)
+const billingMsg = ref<{ ok: boolean; text: string } | null>(null)
+
 const storageText: Record<string, string> = { rustfs: 'RustFS 对象存储', sqlite: '本地 SQLite 兜底' }
 
 async function load() {
@@ -25,6 +33,53 @@ async function load() {
   if (r.status === 0) info.value = r.data as SysInfo
   const pr = await client.systemSvc.getProxy()
   if (pr.status === 0 && pr.data) proxySpec.value = pr.data.proxy
+  await loadBilling()
+}
+
+async function loadBilling() {
+  const r = await client.systemSvc.billing()
+  if (r.status === 0 && r.data) {
+    billing.value = r.data
+    priceCents.value = r.data.priceCents
+  }
+}
+
+async function topUp() {
+  billingMsg.value = null
+  const cents = Math.round(Number(topUpYuan.value) * 100)
+  if (!Number.isFinite(cents) || cents <= 0) {
+    billingMsg.value = { ok: false, text: '请输入有效的充值金额' }
+    return
+  }
+  billingBusy.value = true
+  const r = await client.systemSvc.topUp({ amountCents: cents })
+  billingBusy.value = false
+  if (r.status === 0 && r.data) {
+    billing.value = r.data
+    topUpYuan.value = ''
+    billingMsg.value = { ok: true, text: `已充值 ¥${(cents / 100).toFixed(2)}` }
+  } else {
+    billingMsg.value = { ok: false, text: r.msg || '充值失败' }
+  }
+}
+
+async function savePrice() {
+  billingMsg.value = null
+  const cents = Math.round(Number(priceCents.value))
+  if (!Number.isFinite(cents) || cents < 0) {
+    billingMsg.value = { ok: false, text: '单价必须是非负整数（分）' }
+    return
+  }
+  billingBusy.value = true
+  const r = await client.systemSvc.saveBillingPrice({ priceCents: cents })
+  billingBusy.value = false
+  if (r.status === 0 && r.data) {
+    billing.value = r.data
+    priceCents.value = r.data.priceCents
+    billingMsg.value = { ok: true, text: '单价已保存，下次调用生效' }
+  } else {
+    billingMsg.value = { ok: false, text: r.msg || '保存失败' }
+  }
 }
 
 async function saveProxy() {
@@ -75,7 +130,7 @@ onMounted(load)
     <header class="page-head">
       <div>
         <h1>系统设置</h1>
-        <p>管理密码 · 服务信息</p>
+        <p>管理密码 · 计费余额 · 服务信息</p>
       </div>
     </header>
 
@@ -105,6 +160,44 @@ onMounted(load)
           <button class="btn-ink" :disabled="busy || !pw.old || !pw.next" @click="changePw">
             {{ busy ? '保存中…' : '更新密码' }}
           </button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <div class="panel-title">计费余额</div>
+            <div class="panel-sub">按张预扣 · 生成失败自动退回</div>
+          </div>
+        </div>
+        <div class="panel-body">
+          <dl class="info-list">
+            <div class="info-row">
+              <dt>当前余额</dt>
+              <dd class="mono">¥ {{ ((billing?.balanceCents ?? 0) / 100).toFixed(2) }}</dd>
+            </div>
+            <div class="info-row">
+              <dt>生成单价</dt>
+              <dd>{{ billing?.priceCents ?? 1 }} 分 / 张</dd>
+            </div>
+          </dl>
+          <div class="field">
+            <span>充值金额（元）</span>
+            <input v-model="topUpYuan" inputmode="decimal" placeholder="如 10.00" @keyup.enter="topUp" />
+            <span class="hint">每成功生成 1 张图扣 {{ billing?.priceCents ?? 1 }} 分，余额不足时接口返回 429</span>
+          </div>
+          <div class="field">
+            <span>生成单价（分 / 张）</span>
+            <input v-model.number="priceCents" type="number" min="0" step="1" />
+            <span class="hint">0 = 不收费；修改后下次调用生效</span>
+          </div>
+          <div v-if="billingMsg" class="pw-msg" :class="{ ok: billingMsg.ok }">{{ billingMsg.text }}</div>
+          <div class="btn-row">
+            <button class="btn-ink" :disabled="billingBusy || !topUpYuan" @click="topUp">
+              {{ billingBusy ? '处理中…' : '充值' }}
+            </button>
+            <button class="btn-ghost" :disabled="billingBusy" @click="savePrice">保存单价</button>
+          </div>
         </div>
       </section>
 

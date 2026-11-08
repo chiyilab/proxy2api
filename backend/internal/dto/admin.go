@@ -217,3 +217,21 @@ type UserView struct {
 	Status    string `json:"status"`
 	CreatedAt int64  `json:"createdAt"`
 }
+
+// ---- 计费余额 ----
+
+// BillingView 系统级预付费余额：单位分，每次成功生图按张扣 priceCents。
+type BillingView struct {
+	BalanceCents int64 `json:"balanceCents"`
+	PriceCents   int64 `json:"priceCents"`
+}
+
+// TopUpBillingDto 手动充值，单位为分。
+type TopUpBillingDto struct {
+	AmountCents int64 `json:"amountCents"`
+}
+
+// SaveBillingPriceDto 修改单张图售价（分）；0 = 不收费。
+type SaveBillingPriceDto struct {
+	PriceCents int64 `json:"priceCents"`
+}

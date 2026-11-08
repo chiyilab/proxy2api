@@ -438,6 +438,29 @@ func (v1 *V1) handleImageRequest(c *fun.RouteCtx, token *store.Token, in imageIn
 		quality = spec.Qualities[0]
 	}
 
+	// 计费：按张预扣，全部生成成功即结算；任何失败路径由 defer 退回。
+	// 余额读的是系统设置里的全局余额，与令牌额度互不影响。
+	settled := true
+	chargeCents := int64(n) * service.BillingPriceCents(v1.Q)
+	if chargeCents > 0 {
+		ok, cerr := service.ReserveBalance(v1.Q, chargeCents)
+		if cerr != nil {
+			log.Printf("billing reserve failed: %v", cerr)
+			oaErr(c, http.StatusInternalServerError, "server_error", "", "billing_error", "计费服务异常")
+			return
+		}
+		if !ok {
+			oaErr(c, http.StatusTooManyRequests, "insufficient_quota", "", "insufficient_quota", "余额不足，请联系管理员充值")
+			return
+		}
+		settled = false
+		defer func() {
+			if !settled {
+				service.RefundBalance(v1.Q, chargeCents)
+			}
+		}()
+	}
+
 	clientIP := c.RequestCtx.RemoteIP().String()
 	params := fmt.Sprintf("%dx%d · n=%d", width, height, n)
 	if in.size == "" || strings.EqualFold(strings.TrimSpace(in.size), "auto") {
@@ -540,6 +563,7 @@ func (v1 *V1) handleImageRequest(c *fun.RouteCtx, token *store.Token, in imageIn
 		}
 		items = append(items, item)
 	}
+	settled = true
 	logStatus, logErr = "succeeded", ""
 	_ = v1.Q.IncrModelSuccess(ctx, model.PublicName)
 	inputTokens := textTokens + imageTokens
