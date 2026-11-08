@@ -34,7 +34,7 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer) })
     <header class="page-head">
       <div>
         <h1>每日统计</h1>
-        <p>每天 0 点（UTC）汇总的整天调用次数 · 日志清理后仍留档</p>
+        <p>最近 90 天（UTC）每日调用报表 · 无调用的日期按 0 展示 · 日志清理后仍留档</p>
       </div>
     </header>
 

@@ -74,17 +74,30 @@ func refreshDailyStats(db *platform.DB) {
 
 // Daily 每日报表：先回填一遍缺失天，返回最近 90 天，新日期在前。
 // 当天数据由请求计数实时累加，无需等 0 点。
+// 报表要连续：库里没有行的日期也补一行 0，不能因为当天没请求就缺行。
 func (s *DashboardSvc) Daily() ([]dto.DailyStatView, error) {
 	refreshDailyStats(s.DB)
-	rows, err := s.DB.Q.ListDailyStats(context.Background(), 90)
+	rows, err := s.DB.Q.ListDailyStats(context.Background(), dailyStatDays)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]dto.DailyStatView, 0, len(rows))
+	byDay := make(map[string]dto.DailyStatView, len(rows))
 	for _, r := range rows {
-		out = append(out, dto.DailyStatView{
+		byDay[r.Day] = dto.DailyStatView{
 			Day: r.Day, Calls: r.Calls, Succeeded: r.Succeeded, Failed: r.Failed,
-		})
+		}
+	}
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	out := make([]dto.DailyStatView, 0, dailyStatDays)
+	for i := 0; i < dailyStatDays; i++ {
+		day := today.AddDate(0, 0, -i).Format("2006-01-02")
+		if v, ok := byDay[day]; ok {
+			out = append(out, v)
+		} else {
+			out = append(out, dto.DailyStatView{Day: day})
+		}
 	}
 	return out, nil
 }
+
+const dailyStatDays = 90
