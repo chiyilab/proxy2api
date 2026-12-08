@@ -11,7 +11,7 @@ Backend: Go + [fun](https://github.com/chiyilab/fun) single-endpoint RPC + sqlc/
 ## What it does
 
 ```
-your users ──OpenAI Images API──▶ proxy2api ──web protocol──▶ ChatGPT account pool
+your users ──── vivid protocol ────▶ proxy2api ──web protocol──▶ ChatGPT account pool
                                       │
                                       ├─ account pool: health, quotas, cooldowns
                                       ├─ outlook pool: verification mail fetching
@@ -22,8 +22,14 @@ Downstream callers see a familiar OpenAI surface:
 
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/v1/images/generations` | Text-to-image generation |
-| `POST` | `/v1/images/edits` | Image editing with reference images |
+| `POST` | `/v1/generate` | Generation job — NDJSON stream: first frame carries `jobId`, blank-line heartbeats, terminal frame returns a signed download URL; resend `{"jobId"}` to resume after disconnects |
+| `POST` | `/v1/uploads` | Create a presigned upload session for reference assets |
+| `PUT` | `/v1/upload/{key}` | HMAC-signed upload target (no Bearer required) |
+| `GET` | `/v1/file/{key}` | HMAC-signed download for results and references |
+| `GET` | `/v1/models` | Enabled models with capability specs (vivid shape) |
+| `GET` | `/v1/balance` | 404 by design — upstream account pools have no balance concept |
+
+The surface is the **vivid protocol** — the same contract [vivid2api](https://github.com/chiyilab) and image2api upstream channels speak, so proxy2api can cascade directly into an image2api gateway as a channel. Legacy OpenAI-style endpoints (`/v1/images/generations`, `/v1/images/edits`) remain available for existing clients.
 | `GET` | `/v1/models` | Available model list |
 
 Upstream, everything hard is already solved inside the gateway:

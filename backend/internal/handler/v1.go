@@ -716,15 +716,15 @@ func (v1 *V1) runImageAttempt(ctx context.Context, a *store.ProviderAccount, p *
 func v1Models(v1 *V1) fun.RouteHandler {
 	return func(c *fun.RouteCtx) error {
 		if _, status, msg := v1.authenticate(c); status != http.StatusOK {
-			oaErr(c, status, "authentication_error", "", "invalid_api_key", msg)
+			vividErr(c, status, 4011, msg)
 			return nil
 		}
 		models, err := v1.Q.ListModels(context.Background())
 		if err != nil {
-			oaErr(c, http.StatusInternalServerError, "server_error", "", "models_unavailable", "模型加载失败")
+			vividErr(c, http.StatusInternalServerError, 5001, "Failed to load models")
 			return nil
 		}
-		out := dto.ModelList{Object: "list", Data: []dto.ModelObject{}}
+		out := make([]dto.V1ModelItem, 0, len(models))
 		for _, m := range models {
 			if m.Enabled != 1 || m.Deleted != 0 {
 				continue
@@ -733,9 +733,19 @@ func v1Models(v1 *V1) fun.RouteHandler {
 			if spec.Kind != "" && spec.Kind != "image" {
 				continue
 			}
-			out.Data = append(out.Data, dto.ModelObject{
-				ID: m.PublicName, Object: "model", Created: parseDBUnix(m.CreatedAt), OwnedBy: "proxy2api",
-			})
+			item := dto.V1ModelItem{
+				ID: m.PublicName, Kind: "image", Qualities: spec.Qualities,
+				RefImages: spec.RefImages, RefVideos: spec.RefVideos, RefAudios: spec.RefAudios,
+				RefVideoSeconds: spec.RefVideoSeconds, RefAudioSeconds: spec.RefAudioSeconds,
+			}
+			if item.Qualities == nil {
+				item.Qualities = []string{}
+			}
+			if item.RefImages == 0 {
+				// 规格未标参考图上限时按上游真实能力放行（GPT 图像支持参考图）。
+				item.RefImages = imageMaxRefs
+			}
+			out = append(out, item)
 		}
 		writeJSON(c, http.StatusOK, out)
 		return nil

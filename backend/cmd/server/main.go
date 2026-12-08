@@ -68,11 +68,21 @@ func main() {
 	// 上次进程被 OOM/强杀时 running 日志行没写终态，启动清一遍。
 	service.RecoverRequestLogs(db)
 	service.RecoverRunningCounts(db)
-	if err := handler.RegisterV1Routes(f, &handler.V1{
+	v1h := &handler.V1{
 		Q:   db.Q,
 		Cfg: mustWired(fun.Wired[config.Config]()),
-	}); err != nil {
+	}
+	if err := handler.RegisterV1Routes(f, v1h); err != nil {
 		log.Fatalf("boot: bind v1 routes failed: %v", err)
+	}
+	if err := handler.RegisterVividRoutes(f, v1h); err != nil {
+		log.Fatalf("boot: bind vivid routes failed: %v", err)
+	}
+	// vivid 任务单进程执行：上次进程被杀残留的 running 必然是死任务，判失败供客户端感知。
+	if n, err := db.Q.SweepGenerationJobs(context.Background(), 2*time.Hour); err != nil {
+		log.Printf("boot: sweep generation jobs failed: %v", err)
+	} else if n > 0 {
+		log.Printf("boot: swept %d stale generation jobs", n)
 	}
 
 	// 本地 blobs 兜底存储清理：图片不落盘，这里只回收旧版本遗留产物。
@@ -86,6 +96,7 @@ func main() {
 			_ = db.Q.DeleteBlobsBefore(context.Background(), cutoff)
 			resultCutoff := time.Now().Add(-24 * time.Hour).UTC().Format("2006-01-02 15:04:05")
 			_ = db.Q.DeleteImageResultsBefore(context.Background(), resultCutoff)
+			_ = db.Q.DeleteGenerationJobsBefore(context.Background(), time.Now().UnixMilli())
 			if cfg.LogRetentionDays > 0 {
 				logCutoff := time.Now().Add(-time.Duration(cfg.LogRetentionDays) * 24 * time.Hour).UTC().Format("2006-01-02 15:04:05")
 				_ = db.Q.DeleteLogsBefore(context.Background(), logCutoff)

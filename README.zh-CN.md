@@ -11,7 +11,7 @@
 ## 它做什么
 
 ```
-你的用户 ──OpenAI Images API──▶ proxy2api ──网页协议──▶ ChatGPT 号池
+你的用户 ───── vivid 协议 ─────▶ proxy2api ──网页协议──▶ ChatGPT 号池
                                       │
                                       ├─ 号池：健康度、额度、冷却
                                       ├─ 邮箱池：验证邮件收取
@@ -22,8 +22,14 @@
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `POST` | `/v1/images/generations` | 文生图 |
-| `POST` | `/v1/images/edits` | 带参考图的图像编辑 |
+| `POST` | `/v1/generate` | 生成任务——NDJSON 流式：首帧携带 `jobId`，空行心跳保活，终态帧返回签名下载链；断流后重发 `{"jobId"}` 续等 |
+| `POST` | `/v1/uploads` | 参考素材预签名上传会话 |
+| `PUT` | `/v1/upload/{key}` | HMAC 短链上传（免 Bearer） |
+| `GET` | `/v1/file/{key}` | HMAC 短链下载产物与参考素材 |
+| `GET` | `/v1/models` | 已启用模型与能力规格（vivid 形状） |
+| `GET` | `/v1/balance` | 按协议约定返回 404——号池上游无余额概念 |
+
+对外协议面为 **vivid 协议**——与 vivid2api / image2api 上游渠道同一契约，proxy2api 可作为渠道直接级联进 image2api 网关。OpenAI 风格端点（`/v1/images/generations`、`/v1/images/edits`）保留兼容存量客户端。
 | `GET` | `/v1/models` | 可用模型列表 |
 
 上游侧，所有难题都在网关内部闭环：
