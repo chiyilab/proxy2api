@@ -207,6 +207,17 @@ func (p *Client) Generate(ctx context.Context, credential, proxy, modelCode, pro
 			imageRefs = append(imageRefs, item)
 		}
 	}
+	// 参考图自身也是 sediment 附件：SSE 会回显用户轮里的 sediment://<refID>，
+	// 助手轮 metadata.attachments 也可能带上它。若不排除，scanForIDs/extractImageIDs
+	// 会把输入原图当成产物，pollForImage 一见 sedimentID 就提前返回，最终把原图
+	// 当生成结果下载回传（实测产物与参考图逐字节相同）。这里登记所有参考图 id，
+	// 在收集/轮询/解析三处统一剔除。
+	exclude := make(map[string]bool, len(imageRefs))
+	for _, r := range imageRefs {
+		if r.ID != "" {
+			exclude[r.ID] = true
+		}
+	}
 	// 0. 配额 fail-fast：额度已耗尽直接报限额，不烧整个轮询预算（额度未知则继续）
 	if q, qErr := p.FetchQuota(ctx, credential, ""); qErr == nil && q != nil && q.Remaining != nil && *q.Remaining <= 0 {
 		reset := "未知"
@@ -242,7 +253,7 @@ func (p *Client) Generate(ctx context.Context, credential, proxy, modelCode, pro
 	var conversationID string
 	var fileIDs, sedimentIDs []string
 	for attempt := 0; ; attempt++ {
-		conversationID, fileIDs, sedimentIDs, err = b.startImageGeneration(ctx, credential, prompt, reqs, conduit, modelCode, imageRefs)
+		conversationID, fileIDs, sedimentIDs, err = b.startImageGeneration(ctx, credential, prompt, reqs, conduit, modelCode, imageRefs, exclude)
 		if err == nil || attempt >= submitConnectRetries || ctx.Err() != nil || !isConnResetErr(err) {
 			break
 		}
@@ -258,7 +269,7 @@ func (p *Client) Generate(ctx context.Context, credential, proxy, modelCode, pro
 	// 4. 轮询会话取产物 id（含审核拒绝 fail-fast）。轮询只服从调用方
 	// context；任务执行器传入的 10 分钟 deadline 是唯一的等待上限。
 	// 轮询走直连会话：conversation 是账号作用域，不占代理带宽。
-	fileIDs, sedimentIDs, err = bDirect.pollForImage(ctx, credential, conversationID, fileIDs, sedimentIDs)
+	fileIDs, sedimentIDs, err = bDirect.pollForImage(ctx, credential, conversationID, fileIDs, sedimentIDs, exclude)
 	if err != nil {
 		if errors.Is(err, ErrContentPolicy) || ctx.Err() != nil {
 			// context deadline/cancellation 表示本次任务已经结束，不能因为
@@ -269,7 +280,7 @@ func (p *Client) Generate(ctx context.Context, credential, proxy, modelCode, pro
 	}
 
 	// 5. files/download 解析产物直链（多产物全部返回，执行器取第一张）——直连
-	urls, err := bDirect.resolveImageURLs(ctx, credential, conversationID, fileIDs, sedimentIDs)
+	urls, err := bDirect.resolveImageURLs(ctx, credential, conversationID, fileIDs, sedimentIDs, exclude)
 	if err != nil {
 		return nil, true, fmt.Errorf("产物地址获取失败: %w", err)
 	}
@@ -358,7 +369,7 @@ func (b *Browser) imageHeaders(req *browser.Request, credential, path string, re
 
 // startImageGeneration f/conversation 提交（SSE）：收集 conversation_id 与内联产物 id，
 // 空闲看门狗防 SSE 静默挂死（image2api 同款）。
-func (b *Browser) startImageGeneration(ctx context.Context, credential, prompt string, reqs *chatRequirements, conduitToken, model string, refs []uploadedReference) (string, []string, []string, error) {
+func (b *Browser) startImageGeneration(ctx context.Context, credential, prompt string, reqs *chatRequirements, conduitToken, model string, refs []uploadedReference, exclude map[string]bool) (string, []string, []string, error) {
 	path := "/backend-api/f/conversation"
 	// 对齐网页端：picture_v2 提示词以 "@创建图片" 生态提及打头，custom_symbol_offset
 	// 标记该提及，服务端据此把这一轮路由到图片生成。
@@ -506,6 +517,10 @@ func (b *Browser) startImageGeneration(ctx context.Context, credential, prompt s
 			}
 		}
 		newFiles, newSeds := scanForIDs(data)
+		// 剔除参考图 id：SSE 回显的用户轮含 sediment://<refID>，不能当产物，
+		// 否则下面 len(sedimentIDs)>0 会误判“已出图”提前关流。
+		newFiles = dropIDs(newFiles, exclude)
+		newSeds = dropIDs(newSeds, exclude)
 		fileIDs = mergeStrings(fileIDs, newFiles)
 		sedimentIDs = mergeStrings(sedimentIDs, newSeds)
 		if !asyncStarted && containsAsyncMarker(data) {
@@ -560,8 +575,8 @@ func (b *Browser) getConversation(ctx context.Context, credential, conversationI
 // 轮询没有 provider 自己的固定超时：任务层传入的 context deadline 是唯一
 // 的等待上限。这样图片生成处于 pending 时可以持续等待，而不会在约 110 秒
 // 后被误判为临时失败并换号。所有等待都可被 context 取消。
-func (b *Browser) pollForImage(ctx context.Context, credential, conversationID string, initialFileIDs, initialSedimentIDs []string) ([]string, []string, error) {
-	return pollForImageWith(ctx, initialFileIDs, initialSedimentIDs,
+func (b *Browser) pollForImage(ctx context.Context, credential, conversationID string, initialFileIDs, initialSedimentIDs []string, exclude map[string]bool) ([]string, []string, error) {
+	return pollForImageWith(ctx, initialFileIDs, initialSedimentIDs, exclude,
 		func(fetchCtx context.Context) (map[string]any, error) {
 			return b.getConversation(fetchCtx, credential, conversationID)
 		}, waitForContext)
@@ -572,9 +587,9 @@ type pollWaiter func(context.Context, time.Duration) error
 
 // pollForImageWith contains the state machine separately from the HTTP client so
 // polling behavior can be tested without a live ChatGPT session.
-func pollForImageWith(ctx context.Context, initialFileIDs, initialSedimentIDs []string, fetch conversationFetcher, wait pollWaiter) ([]string, []string, error) {
-	fileIDs := append([]string{}, initialFileIDs...)
-	sedimentIDs := append([]string{}, initialSedimentIDs...)
+func pollForImageWith(ctx context.Context, initialFileIDs, initialSedimentIDs []string, exclude map[string]bool, fetch conversationFetcher, wait pollWaiter) ([]string, []string, error) {
+	fileIDs := dropIDs(append([]string{}, initialFileIDs...), exclude)
+	sedimentIDs := dropIDs(append([]string{}, initialSedimentIDs...), exclude)
 	initialWait := 2 * time.Second
 	if len(fileIDs) == 0 {
 		initialWait = 8 * time.Second
@@ -609,8 +624,8 @@ func pollForImageWith(ctx context.Context, initialFileIDs, initialSedimentIDs []
 			return nil, nil, err
 		}
 		newFiles, newSeds := extractImageIDs(conv)
-		fileIDs = mergeStrings(fileIDs, newFiles)
-		sedimentIDs = mergeStrings(sedimentIDs, newSeds)
+		fileIDs = mergeStrings(fileIDs, dropIDs(newFiles, exclude))
+		sedimentIDs = mergeStrings(sedimentIDs, dropIDs(newSeds, exclude))
 		// 审核拒绝 fail-fast：助手轮携带拒绝话术且无任何产物，轮询到超时纯属浪费。
 		if len(fileIDs) == 0 && len(sedimentIDs) == 0 &&
 			(conversationRejected(conv) || conversationEndedWithoutImage(conv)) {
@@ -623,8 +638,8 @@ func pollForImageWith(ctx context.Context, initialFileIDs, initialSedimentIDs []
 			conv, err = fetch(ctx)
 			if err == nil {
 				finalFiles, finalSeds := extractImageIDs(conv)
-				fileIDs = mergeStrings(fileIDs, finalFiles)
-				sedimentIDs = mergeStrings(sedimentIDs, finalSeds)
+				fileIDs = mergeStrings(fileIDs, dropIDs(finalFiles, exclude))
+				sedimentIDs = mergeStrings(sedimentIDs, dropIDs(finalSeds, exclude))
 			}
 			return fileIDs, sedimentIDs, nil
 		}
@@ -694,7 +709,10 @@ func (b *Browser) fetchDownloadURL(ctx context.Context, credential, path string)
 }
 
 // resolveImageURLs file id → 签名直链（sediment 走会话附件下载路径）。
-func (b *Browser) resolveImageURLs(ctx context.Context, credential, conversationID string, fileIDs, sedimentIDs []string) ([]string, error) {
+func (b *Browser) resolveImageURLs(ctx context.Context, credential, conversationID string, fileIDs, sedimentIDs []string, exclude map[string]bool) ([]string, error) {
+	// 兜底再剔一次参考图 id：即便上游把原图挂在产物位，也不下载回传。
+	fileIDs = dropIDs(fileIDs, exclude)
+	sedimentIDs = dropIDs(sedimentIDs, exclude)
 	var urls []string
 	for _, fileID := range fileIDs {
 		if fileID == "file_upload" {
