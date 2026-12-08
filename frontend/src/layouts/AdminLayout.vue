@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NIcon } from 'naive-ui'
 import {
@@ -18,6 +18,23 @@ import BrandWordmark from '../components/BrandWordmark.vue'
 
 const route = useRoute()
 const router = useRouter()
+
+const QQ_GROUP = '1106849765'
+const qqCopied = ref(false)
+async function copyQqGroup() {
+  try {
+    await navigator.clipboard.writeText(QQ_GROUP)
+  } catch {
+    const ta = document.createElement('textarea')
+    ta.value = QQ_GROUP
+    document.body.appendChild(ta)
+    ta.select()
+    document.execCommand('copy')
+    ta.remove()
+  }
+  qqCopied.value = true
+  setTimeout(() => { qqCopied.value = false }, 1600)
+}
 
 const navItems = [
   { label: '仪表盘', key: 'dashboard', icon: GridOutline },
@@ -58,6 +75,10 @@ async function logout() {
           <BrandWordmark :height="28" />
         </div>
         <div class="topbar-right">
+          <button type="button" class="qq-chip" title="点击复制 QQ 群号" @click="copyQqGroup">
+            <span class="qq-badge">QQ</span>
+            <span class="qq-text">{{ qqCopied ? '已复制群号' : '交流群 1106849765' }}</span>
+          </button>
           <button type="button" class="logout-btn" @click="logout">
             <n-icon :size="15"><LogOutOutline /></n-icon>
             <span>退出登录</span>
@@ -139,6 +160,23 @@ async function logout() {
 }
 .logout-btn:hover { border-color: #fecaca; color: var(--err); background: var(--err-bg); }
 .logout-btn:active { transform: scale(0.97); }
+.qq-chip {
+  display: flex; align-items: center; gap: 7px;
+  padding: 5px 12px 5px 6px; border-radius: 10px; cursor: pointer;
+  border: 1px solid #bae6fd;
+  background: linear-gradient(135deg, #f0f9ff, #e0f2fe);
+  color: #0369a1;
+  font-family: inherit; font-size: 12.5px; font-weight: 600;
+  transition: all var(--dur) var(--ease);
+}
+.qq-chip:hover { border-color: #7dd3fc; box-shadow: 0 2px 10px -2px rgba(2, 132, 199, 0.25); }
+.qq-chip:active { transform: scale(0.97); }
+.qq-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  height: 22px; padding: 0 6px; border-radius: 7px;
+  background: linear-gradient(135deg, #38bdf8, #0284c7);
+  color: #fff; font-size: 10.5px; font-weight: 800; letter-spacing: 0.02em;
+}
 
 .page-content {
   position: relative;
@@ -232,6 +270,8 @@ async function logout() {
   .page-content { padding: 18px 12px 14px; }
   .topbar-inner { padding: 10px 16px; }
   .logout-btn span { display: none; }
+  .qq-chip .qq-text { display: none; }
+  .qq-chip { padding: 5px 6px; }
   .dock-wrap { padding-left: 8px; padding-right: 8px; }
   .dock {
     --dock-item-w: clamp(44px, calc((100vw - 32px) / 7), 64px);
